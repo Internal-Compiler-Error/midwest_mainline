@@ -882,6 +882,35 @@ mod tests {
         }
     }
 
+    /// `cargo test --release -p midwest_mainline closest_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a timing, for release builds"]
+    fn closest_timing() {
+        for size in [1_000, 10_000, 100_000] {
+            let mut nodes = Nodes::new(NodeId(rand::rng().random()));
+            while nodes.by_id.len() < size {
+                let id = NodeId(rand::rng().random());
+                nodes.insert(id, Contact::new(&id, addr(1), 0));
+            }
+            let targets: Vec<NodeId> = (0..10_000).map(|_| NodeId(rand::rng().random())).collect();
+            for n in [8, 32] {
+                let started = Instant::now();
+                let found: usize = targets.iter().map(|t| nodes.closest(t, n).len()).sum();
+                let per = started.elapsed() / targets.len() as u32;
+                let started = Instant::now();
+                for target in &targets[..100] {
+                    let mut all: Vec<_> = nodes.by_id.keys().collect();
+                    all.sort_by_cached_key(|id| id.dist(target));
+                    std::hint::black_box(&all[..n]);
+                }
+                let sorting = started.elapsed() / 100;
+                println!(
+                    "{size:>7} nodes, closest {n:>2}: {per:?} a lookup ({found} found); sorting them all {sorting:?}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_table_is_saved_and_read_back() {
         let pool = memory_pool();
