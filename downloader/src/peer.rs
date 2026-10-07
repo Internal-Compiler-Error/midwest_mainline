@@ -11,20 +11,21 @@ use crate::wire::{
 };
 use anyhow::Context;
 use bitvec::prelude::*;
-use futures::stream::{SplitSink, SplitStream};
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use juicy_bencode::BencodeItemView;
 use midwest_mainline::message::{compact_addr, parse_compact_addr};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::AbortHandle;
-use tokio_util::codec::Framed;
+use tokio_util::bytes::{Buf, Bytes, BytesMut};
+use tokio_util::codec::{Encoder, FramedRead};
 
 /// The BEP 10 extensions we speak. Each one's value is the message id we ask peers to send it
 /// to us on: entirely our own choice, only the ids peers want from us are negotiated.
@@ -417,8 +418,9 @@ impl Peer {
         } = connected;
         let encrypted = stream.is_encrypted();
         let utp = stream.is_utp();
+        let (source, sink) = tokio::io::split(stream);
         // room for a whole block and then some, so a 16 KiB Piece doesn't grow the buffer
-        let (sink, source) = Framed::with_capacity(stream, BtCodec, 64 * 1024).split();
+        let source = FramedRead::with_capacity(source, BtCodec, 64 * 1024);
         let (outbox, queued) = mpsc::channel(PEER_OUTBOX);
         let unsent = Arc::new(AtomicUsize::new(0));
         let writer = tokio::spawn(write_loop(
@@ -885,8 +887,8 @@ impl Drop for Peer {
     }
 }
 
-type Sink = SplitSink<Framed<PeerStream, BtCodec>, BtMessage>;
-type Source = SplitStream<Framed<PeerStream, BtCodec>>;
+type Sink = WriteHalf<PeerStream>;
+type Source = FramedRead<ReadHalf<PeerStream>, BtCodec>;
 
 async fn read_loop(mut source: Source, addr: SocketAddr, conn: u64, inbox: Inbox) {
     loop {
@@ -898,9 +900,89 @@ async fn read_loop(mut source: Source, addr: SocketAddr, conn: u64, inbox: Inbox
     }
 }
 
-/// Writes everything queued, then flushes once: a burst of Requests or Haves goes out in one
-/// syscall rather than one each. A batch that can't be written within `WRITE_TIMEOUT` ends the
-/// connection, reported to the swarm like a read error.
+/// The bytes one batch of `write_loop` gathers before writing them.
+const WRITE_BATCH: usize = 256 * 1024;
+
+/// One batch of messages, encoded: small messages into a shared buffer, and on a stream that
+/// takes vectored writes, each block's data as it came off the disk, behind its header.
+struct Batch {
+    vectored: bool,
+    encoded: BytesMut,
+    chunks: VecDeque<Bytes>,
+    len: usize,
+    /// the bytes of blocks in it, for `Peer::unsent`
+    blocks: usize,
+}
+
+impl Batch {
+    fn new(vectored: bool) -> Self {
+        Batch {
+            vectored,
+            encoded: BytesMut::with_capacity(64 * 1024),
+            chunks: VecDeque::new(),
+            len: 0,
+            blocks: 0,
+        }
+    }
+
+    fn push(&mut self, msg: BtMessage) -> io::Result<()> {
+        let start = self.encoded.len();
+        match msg {
+            BtMessage::Piece(Piece { index, begin, data }) if self.vectored => {
+                let header = Piece {
+                    index,
+                    begin,
+                    data: Bytes::new(),
+                };
+                BtCodec.encode(BtMessage::Piece(header), &mut self.encoded)?;
+                // the length prefix covers the data that follows separately
+                let prefix = &mut self.encoded[start..start + 4];
+                let length = u32::from_be_bytes(prefix.try_into().expect("4 bytes")) + data.len() as u32;
+                prefix.copy_from_slice(&length.to_be_bytes());
+                self.chunks.push_back(self.encoded.split().freeze());
+                self.blocks += data.len();
+                self.len += self.chunks.back().map_or(0, Bytes::len) + data.len();
+                self.chunks.push_back(data);
+                return Ok(());
+            }
+            BtMessage::Piece(ref piece) => self.blocks += piece.data.len(),
+            _ => {}
+        }
+        BtCodec.encode(msg, &mut self.encoded)?;
+        self.len += self.encoded.len() - start;
+        Ok(())
+    }
+
+    async fn write(&mut self, sink: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
+        if !self.encoded.is_empty() {
+            self.chunks.push_back(self.encoded.split().freeze());
+        }
+        while !self.chunks.is_empty() {
+            let slices: Vec<IoSlice> = self.chunks.iter().take(64).map(|c| IoSlice::new(c)).collect();
+            let mut n = sink.write_vectored(&slices).await?;
+            drop(slices);
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            while n > 0 {
+                let chunk = self.chunks.front_mut().expect("n is at most what's queued");
+                if n < chunk.len() {
+                    chunk.advance(n);
+                    break;
+                }
+                n -= chunk.len();
+                self.chunks.pop_front();
+            }
+        }
+        self.len = 0;
+        Ok(())
+    }
+}
+
+/// Writes everything queued, in batches of up to WRITE_BATCH, then flushes once: a burst of
+/// Requests or Haves goes out in one syscall rather than one each. A block goes out from the
+/// buffer it was read into, not copied into a write buffer first. A batch that can't be
+/// written within `WRITE_TIMEOUT` ends the connection, reported to the swarm like a read error.
 async fn write_loop(
     mut sink: Sink,
     mut queued: mpsc::Receiver<BtMessage>,
@@ -914,24 +996,27 @@ async fn write_loop(
             .await
             .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "write timed out")))
     }
-    let feed = async |sink: &mut Sink, msg: BtMessage| {
-        let block = match &msg {
-            BtMessage::Piece(piece) => piece.data.len(),
-            _ => 0,
-        };
-        sink.feed(msg).await?;
-        unsent.fetch_sub(block, Ordering::Relaxed);
-        io::Result::Ok(())
-    };
+    // without vectored writes, a block written separately would be a syscall of its own
+    // (and on an encrypted stream, a send of its own), so it's copied in like the rest
+    let mut batch = Batch::new(sink.is_write_vectored());
     let written: io::Result<()> = async {
         while let Some(msg) = queued.recv().await {
+            batch.push(msg)?;
             // one timer per batch rather than per message: a burst is hundreds of them
             timed(async {
-                feed(&mut sink, msg).await?;
-                while let Ok(msg) = queued.try_recv() {
-                    feed(&mut sink, msg).await?;
+                loop {
+                    while batch.len < WRITE_BATCH
+                        && let Ok(msg) = queued.try_recv()
+                    {
+                        batch.push(msg)?;
+                    }
+                    let more = batch.len >= WRITE_BATCH;
+                    batch.write(&mut sink).await?;
+                    unsent.fetch_sub(std::mem::take(&mut batch.blocks), Ordering::Relaxed);
+                    if !more {
+                        return sink.flush().await;
+                    }
                 }
-                sink.flush().await
             })
             .await?;
         }
@@ -1590,5 +1675,106 @@ mod test {
         assert!(!peer.stalled(limit));
         tokio::time::sleep(limit * 2).await;
         assert!(peer.stalled(limit), "and then it stops again");
+    }
+
+    /// Takes at most `max` bytes per write, vectored or not.
+    struct Trickle {
+        out: Vec<u8>,
+        max: usize,
+        vectored: bool,
+    }
+
+    impl AsyncWrite for Trickle {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let n = buf.len().min(self.max);
+            self.out.extend_from_slice(&buf[..n]);
+            std::task::Poll::Ready(Ok(n))
+        }
+
+        fn poll_write_vectored(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            bufs: &[IoSlice<'_>],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let mut left = self.max;
+            for buf in bufs {
+                let n = buf.len().min(left);
+                self.out.extend_from_slice(&buf[..n]);
+                left -= n;
+            }
+            std::task::Poll::Ready(Ok(self.max - left))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            self.vectored
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A batch puts the same bytes on the wire as the codec, however the writes are cut, and
+    /// on a stream that takes vectored writes a block goes out of the buffer it came in.
+    #[tokio::test]
+    async fn a_batch_writes_what_the_codec_would_without_copying_blocks() {
+        let block = |index: u32| Piece {
+            index,
+            begin: 16_384,
+            data: Bytes::from((0..16_384).map(|i| (i % 251) as u8).collect::<Vec<_>>()),
+        };
+        let messages = || {
+            vec![
+                BtMessage::Have(Have { checked: 3 }),
+                BtMessage::Piece(block(1)),
+                BtMessage::Piece(block(2)),
+                BtMessage::KeepAlive(KeepAlive),
+                BtMessage::Piece(block(3)),
+            ]
+        };
+        let mut expected = BytesMut::new();
+        for msg in messages() {
+            BtCodec.encode(msg, &mut expected).unwrap();
+        }
+        for vectored in [true, false] {
+            for max in [1, 7, 16_397, usize::MAX] {
+                let mut batch = Batch::new(vectored);
+                let mut data_at = vec![];
+                for msg in messages() {
+                    if let BtMessage::Piece(piece) = &msg {
+                        data_at.push(piece.data.as_ptr());
+                    }
+                    batch.push(msg).unwrap();
+                }
+                assert_eq!(batch.blocks, 3 * 16_384);
+                if vectored {
+                    let queued: Vec<_> = batch.chunks.iter().map(|c| c.as_ptr()).collect();
+                    for at in data_at {
+                        assert!(queued.contains(&at), "a block was copied");
+                    }
+                }
+                let mut sink = Trickle {
+                    out: vec![],
+                    max,
+                    vectored,
+                };
+                batch.write(&mut sink).await.unwrap();
+                assert!(sink.out == expected[..], "vectored {vectored}, {max} at a time");
+            }
+        }
     }
 }

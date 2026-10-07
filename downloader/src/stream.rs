@@ -247,6 +247,26 @@ impl AsyncWrite for PeerStream {
         }
     }
 
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            PeerStream::Tcp(tcp) => Pin::new(tcp).poll_write_vectored(cx, bufs),
+            PeerStream::Utp(utp) => Pin::new(utp).poll_write_vectored(cx, bufs),
+            PeerStream::Encrypted(enc) => Pin::new(enc.as_mut()).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            PeerStream::Tcp(tcp) => tcp.is_write_vectored(),
+            PeerStream::Utp(utp) => utp.is_write_vectored(),
+            PeerStream::Encrypted(enc) => enc.is_write_vectored(),
+        }
+    }
+
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             PeerStream::Tcp(tcp) => Pin::new(tcp).poll_flush(cx),
