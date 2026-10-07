@@ -207,8 +207,8 @@
             <Details
               torrent={selectedTorrent}
               onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
-              onsequential={(on) => selected !== null && api.setSequential(selected, on)}
-              onsuperseed={(on) => selected !== null && api.setSuperSeed(selected, on)}
+              onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
+              onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
               onpeer={(addr) => {
                 traces.focus = addr
                 pane = 'traces'

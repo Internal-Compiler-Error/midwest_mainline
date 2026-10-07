@@ -9,6 +9,7 @@
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
   import PeerTable from './PeerTable.svelte'
+  import { Requested } from './requested.svelte'
   import ProgressBar from './ProgressBar.svelte'
   import TrackerTable from './TrackerTable.svelte'
 
@@ -21,8 +22,8 @@
   }: {
     torrent: TorrentRow
     onselectfiles: (selected: boolean[]) => Promise<void>
-    onsequential: (on: boolean) => void
-    onsuperseed: (on: boolean) => void
+    onsequential: (on: boolean) => Promise<void>
+    onsuperseed: (on: boolean) => Promise<void>
     onpeer?: (addr: string) => void
   } = $props()
 
@@ -42,23 +43,20 @@
     'files' in torrent ? torrent.files.map((f, i) => [f, i] as const).filter(([f]) => !f.pad) : [],
   )
 
-  /** The selection last asked for, until a poll shows it: the torrent applies it a moment
-   * later, and a second click meanwhile must build on the first rather than undo it. */
-  let asked = $state.raw<boolean[] | null>(null)
-  let polled = $derived(isKnown(torrent) ? torrent.files.map((f) => f.selected) : [])
-  let wanted = $derived(asked ?? polled)
-  $effect(() => {
-    if (asked && asked.every((on, i) => on === polled[i])) asked = null
-  })
+  // a second click before a poll shows the first must build on it rather than undo it
+  let polledFiles = $derived(isKnown(torrent) ? torrent.files.map((f) => f.selected) : [])
+  const files = new Requested(
+    () => polledFiles,
+    (asked, polled) => asked.every((on, i) => on === polled[i]),
+  )
+  const sequential = new Requested(() => isKnown(torrent) && torrent.sequential)
+  const superSeed = new Requested(() => isKnown(torrent) && torrent.super_seed)
 
   function toggleFile(index: number, checked: boolean) {
     if (!isKnown(torrent)) return
-    const selected = [...wanted]
+    const selected = [...files.value]
     selected[index] = checked
-    asked = selected
-    onselectfiles(selected).catch(() => {
-      if (asked === selected) asked = null
-    })
+    files.ask(selected, onselectfiles)
   }
 </script>
 
@@ -121,12 +119,12 @@
     </dl>
 
     <div class="flex items-center gap-2">
-      <Switch id="sequential" checked={torrent.sequential} onCheckedChange={(on) => onsequential(on)} />
+      <Switch id="sequential" checked={sequential.value} onCheckedChange={(on) => sequential.ask(on, onsequential)} />
       <Label for="sequential">Sequential download</Label>
       <span class="text-muted-foreground">(pieces in order, for playing while it downloads)</span>
     </div>
     <div class="flex items-center gap-2">
-      <Switch id="super-seed" checked={torrent.super_seed} onCheckedChange={(on) => onsuperseed(on)} />
+      <Switch id="super-seed" checked={superSeed.value} onCheckedChange={(on) => superSeed.ask(on, onsuperseed)} />
       <Label for="super-seed">Super-seeding</Label>
       <span class="text-muted-foreground">(once complete: a piece at a time per peer, for the first seeder)</span>
     </div>
@@ -137,9 +135,9 @@
         {#each shownFiles as [file, i] (file.path)}
           <li class="flex items-center gap-2">
             <Checkbox
-              checked={wanted[i]}
+              checked={files.value[i]}
               onCheckedChange={(checked) => toggleFile(i, checked === true)}
-              title={wanted[i] ? 'skip this file' : 'download this file'}
+              title={files.value[i] ? 'skip this file' : 'download this file'}
             />
             <span class="truncate select-text" title={file.path}>{file.path}</span>
             <span class="ml-auto text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
