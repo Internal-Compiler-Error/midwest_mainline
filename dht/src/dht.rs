@@ -28,6 +28,7 @@ pub mod crawler;
 mod external_ip;
 pub mod item;
 mod query_limit;
+mod quota;
 pub mod routing_table;
 pub mod rpc_manager;
 mod scope;
@@ -67,6 +68,7 @@ use std::{
 use tokio::{net::UdpSocket, task::JoinSet, time::interval};
 use txn_id_generator::TxnIdGenerator;
 
+pub use quota::StoreLimits;
 pub use state::{PEER_LIFETIME, Retention, StoredPeer};
 
 pub(crate) const MIGRATIONS: EmbeddedMigrations = embed_migrations!("../migrations");
@@ -333,6 +335,12 @@ impl DhtSession {
     /// Switching an existing database to `Expire` deletes whatever stale peers it holds.
     pub fn with_retention(mut self, retention: Retention) -> Self {
         self.retention = retention;
+        self
+    }
+
+    /// How much one host may add to the store; [`StoreLimits::default`] unless set
+    pub fn with_store_limits(self, limits: StoreLimits) -> Self {
+        *self.state.store_limits.write().unwrap() = limits;
         self
     }
 

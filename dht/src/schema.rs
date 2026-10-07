@@ -9,6 +9,7 @@ diesel::table! {
         seq -> Nullable<BigInt>,
         sig -> Nullable<Binary>,
         last_put -> BigInt,
+        host -> Nullable<Text>,
     }
 }
 
@@ -43,6 +44,7 @@ diesel::table! {
         swarm -> Binary,
         first_announced -> BigInt,
         seed -> Bool,
+        host -> Nullable<Text>,
     }
 }
 

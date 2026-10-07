@@ -264,6 +264,10 @@ binary) and no DHT, so they run offline.
   nothing; `stored_swarms` stays `[]` for minutes. Use `krpc announce` to exercise the index.
 - **`json_rpc_server` answers 25 queries a second per address** (LAN and loopback exempt),
   so a test from a public address that floods it sees the rest go unanswered.
+- **One host adds 100 rows an hour to the store, 10,000 in all** (a peer in a swarm, a BEP 44
+  item; a host is an IPv4 address or an IPv6 /64, the LAN and loopback exempt): past that an
+  announce or put gets error 201 "Quota Exceeded", announcing again what it holds still works.
+  `DHT_HOST_NEW_PER_HOUR` and `DHT_HOST_MAX_ROWS` change them.
 
 ## Troubleshooting
 

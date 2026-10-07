@@ -8,7 +8,7 @@ use tokio::sync::Semaphore;
 
 use tracing::{trace, warn};
 
-use crate::dht::state::SharedState;
+use crate::dht::state::{Admission, SharedState, over_quota};
 use crate::message::error::KrpcError;
 use crate::message::find_node_get_peers_response::Builder as ResBuilder;
 use crate::message::ping_announce_peer_response::PingAnnouncePeerResponse;
@@ -169,7 +169,8 @@ impl DhtServer {
             return KrpcBody::ErrorResponse(KrpcError::new_protocol());
         }
         match self.state.store_peer(&announce.info_hash(), peer, announce.seed()) {
-            Ok(()) => self.ack(),
+            Ok(Admission::Stored) => self.ack(),
+            Ok(Admission::OverQuota) => KrpcBody::ErrorResponse(over_quota()),
             Err(e) => {
                 warn!("couldn't store an announced peer: {e}");
                 KrpcBody::ErrorResponse(KrpcError::new_server())
@@ -181,7 +182,7 @@ impl DhtServer {
         if !self.state.token_generator.is_valid_token(&from.ip(), put.token()) {
             return KrpcBody::ErrorResponse(KrpcError::new_protocol());
         }
-        match self.state.store_item(put) {
+        match self.state.store_item(put, from.ip()) {
             Ok(()) => self.ack(),
             Err(e) => KrpcBody::ErrorResponse(e),
         }

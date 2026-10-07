@@ -5,15 +5,17 @@
 use diesel::r2d2::{ConnectionManager, Pool};
 use diesel::{SqliteConnection, prelude::*};
 use rand::RngExt;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use crate::dht::quota::{self, NewRows, StoreLimits};
 use crate::dht::routing_table::RoutingTable;
 use crate::dht::rpc_manager::RpcManager;
+use crate::message::error::KrpcError;
 use crate::message::find_node_get_peers_response::{Samples, ScrapeFilters};
 use crate::our_error::{OurError, naur};
-use crate::schema::{peer, swarm};
+use crate::schema::{item, peer, swarm};
 use crate::token_generator::TokenGenerator;
 use crate::types::{Family, InfoHash, NodeId};
 use crate::utils::unix_timestmap_ms;
@@ -45,6 +47,19 @@ pub enum Retention {
     /// [`DhtSession::stored_peers`](crate::dht::DhtSession::stored_peers)). Stale peers still
     /// aren't served to other nodes.
     Forever,
+}
+
+/// What a host past its [`StoreLimits`] is answered with
+pub(crate) fn over_quota() -> KrpcError {
+    KrpcError::new(201, "Quota Exceeded")
+}
+
+/// Whether the store took an announce or a put
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Stored,
+    /// the host is past its [`StoreLimits`]
+    OverQuota,
 }
 
 /// A peer announced to us, as the store remembers it. Timestamps are unix milliseconds.
@@ -84,6 +99,8 @@ pub(crate) struct SharedState {
     pub(crate) sibling: OnceLock<Weak<SharedState>>,
     /// the BEP 51 sample we hand out, and when it was taken
     samples: Mutex<Option<(Instant, Samples)>>,
+    pub(crate) store_limits: RwLock<StoreLimits>,
+    new_rows: Mutex<NewRows>,
 }
 
 impl SharedState {
@@ -102,6 +119,8 @@ impl SharedState {
             rpc_manager,
             sibling: OnceLock::new(),
             samples: Mutex::new(None),
+            store_limits: RwLock::default(),
+            new_rows: Mutex::default(),
         }
     }
 
@@ -230,13 +249,46 @@ impl SharedState {
             .collect()
     }
 
+    /// Whether `ip`'s host may add a row to the store now, under [`StoreLimits`]. Run within the
+    /// transaction that adds it.
+    pub(crate) fn admits(&self, ip: &IpAddr, conn: &mut SqliteConnection) -> Result<bool, diesel::result::Error> {
+        if !quota::limited(ip) {
+            return Ok(true);
+        }
+        let limits = *self.store_limits.read().unwrap();
+        let host = quota::host_of(ip);
+        if !self
+            .new_rows
+            .lock()
+            .unwrap()
+            .take(host, limits.new_per_host_hour, Instant::now())
+        {
+            return Ok(false);
+        }
+        let host = host.to_string();
+        let peers: i64 = peer::table.filter(peer::host.eq(&host)).count().get_result(conn)?;
+        let items: i64 = item::table.filter(item::host.eq(&host)).count().get_result(conn)?;
+        Ok(((peers + items) as u64) < limits.per_host)
+    }
+
     /// Records that `addr` announced itself for `info_hash`, a seed or not (BEP 33). Announcing
-    /// again keeps when it was first seen.
-    pub(crate) fn store_peer(&self, info_hash: &InfoHash, addr: SocketAddr, seed: bool) -> Result<(), OurError> {
+    /// again keeps when it was first seen. A new peer counts against its host's quota.
+    pub(crate) fn store_peer(&self, info_hash: &InfoHash, addr: SocketAddr, seed: bool) -> Result<Admission, OurError> {
         let info_hash = info_hash.as_bytes();
         let now = unix_timestmap_ms();
+        let ip = addr.ip().to_string();
         self.with_conn(|conn| {
-            conn.transaction(|conn| {
+            // immediate: it reads before it writes, and a deferred transaction that does fails at
+            // once when another write gets in between
+            conn.immediate_transaction(|conn| {
+                let this_peer = peer::table
+                    .filter(peer::swarm.eq(info_hash))
+                    .filter(peer::ip_addr.eq(&ip))
+                    .filter(peer::port.eq(i32::from(addr.port())));
+                let known = diesel::select(diesel::dsl::exists(this_peer)).get_result::<bool>(conn)?;
+                if !known && !self.admits(&addr.ip(), conn)? {
+                    return Ok(Admission::OverQuota);
+                }
                 // the peer table references the swarm, so make sure it exists first
                 diesel::insert_into(swarm::table)
                     .values(swarm::info_hash.eq(info_hash))
@@ -244,12 +296,13 @@ impl SharedState {
                     .execute(conn)?;
                 diesel::insert_into(peer::table)
                     .values((
-                        peer::ip_addr.eq(addr.ip().to_string()),
+                        peer::ip_addr.eq(&ip),
                         peer::port.eq(i32::from(addr.port())),
                         peer::swarm.eq(info_hash),
                         peer::first_announced.eq(now),
                         peer::last_announced.eq(now),
                         peer::seed.eq(seed),
+                        peer::host.eq(quota::host_of(&addr.ip()).to_string()),
                     ))
                     .on_conflict((peer::ip_addr, peer::port, peer::swarm))
                     .do_update()
@@ -257,9 +310,8 @@ impl SharedState {
                     .execute(conn)?;
                 let this_address = peer::table
                     .filter(peer::swarm.eq(info_hash))
-                    .filter(peer::ip_addr.eq(addr.ip().to_string()));
+                    .filter(peer::ip_addr.eq(&ip));
                 let ports: Vec<i32> = this_address
-                    .clone()
                     .order((
                         peer::last_announced.desc(),
                         peer::port.eq(i32::from(addr.port())).desc(),
@@ -269,7 +321,7 @@ impl SharedState {
                 if let Some(oldest) = ports.get(MAX_PORTS_PER_ADDRESS..) {
                     diesel::delete(this_address.filter(peer::port.eq_any(oldest))).execute(conn)?;
                 }
-                Ok(())
+                Ok(Admission::Stored)
             })
         })
     }
@@ -452,6 +504,61 @@ mod tests {
             .unwrap();
         assert_eq!(state.stored_peers(&InfoHash([5; 20])).len(), 1);
         assert_eq!(state.stored_peers(&info_hash).len(), MAX_PORTS_PER_ADDRESS + 1);
+    }
+
+    fn limit(state: &SharedState, new_per_host_hour: u32, per_host: u64) {
+        *state.store_limits.write().unwrap() = StoreLimits {
+            new_per_host_hour,
+            per_host,
+        };
+    }
+
+    #[tokio::test]
+    async fn a_host_adds_its_hours_worth_of_peers_and_announces_them_again_freely() {
+        let state = state().await;
+        limit(&state, 10, 1000);
+        let spammer = SocketAddr::from(([8, 8, 8, 8], 6881));
+        let store = |hash: u8, addr: SocketAddr| state.store_peer(&InfoHash([hash; 20]), addr, false).unwrap();
+        let stored = (0..50).filter(|i| store(*i, spammer) == Admission::Stored).count();
+        assert_eq!(stored, 10);
+        assert_eq!(store(0, spammer), Admission::Stored, "an announce again adds nothing");
+        // another address of its /64 is the same host; another host has its own quota
+        let v6 = |i: u16| SocketAddr::new(format!("2001:470:1:2::{i}").parse().unwrap(), 6881);
+        assert_eq!(
+            (0..20).filter(|i| store(*i as u8, v6(*i)) == Admission::Stored).count(),
+            10
+        );
+        assert_eq!(store(49, "9.9.9.9:1".parse().unwrap()), Admission::Stored);
+        // and the LAN has none
+        let lan = SocketAddr::from(([192, 168, 1, 2], 6881));
+        assert!((0..50).all(|i| store(i, lan) == Admission::Stored));
+    }
+
+    #[tokio::test]
+    async fn a_host_holds_so_many_rows_in_all_items_included() {
+        use crate::message::item_queries::PutQuery;
+        use crate::types::Token;
+        let state = state().await;
+        limit(&state, 1000, 5);
+        let host = SocketAddr::from(([1, 1, 1, 1], 6881));
+        let stored = (0..20u8)
+            .filter(|i| state.store_peer(&InfoHash([*i; 20]), host, false).unwrap() == Admission::Stored)
+            .count();
+        assert_eq!(stored, 5);
+        let put = |value: &[u8]| PutQuery::new(NodeId([1; 20]), Token::from_bytes(b"t"), value.to_vec(), None);
+        let refused = state.store_item(&put(b"i1e"), host.ip()).unwrap_err();
+        assert_eq!(refused.code(), 201);
+        assert!(state.store_item(&put(b"i1e"), "2.2.2.2".parse().unwrap()).is_ok());
+        assert!(
+            state.store_item(&put(b"i1e"), host.ip()).is_ok(),
+            "putting what's there again adds nothing"
+        );
+        // its old rows stay, and stay announced
+        assert_eq!(
+            state.store_peer(&InfoHash([0; 20]), host, false).unwrap(),
+            Admission::Stored
+        );
+        assert_eq!(state.stored_swarms(None, 100).len(), 5);
     }
 
     #[tokio::test]

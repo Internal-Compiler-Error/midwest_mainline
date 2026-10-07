@@ -3,7 +3,7 @@ use axum::{Json, Router, extract::State, routing::post};
 use futures::future::join_all;
 use midwest_mainline::{
     dht::{
-        DhtSession, Retention,
+        DhtSession, Retention, StoreLimits,
         crawler::{CrawlStats, Crawler},
     },
     types::{InfoHash, NodeId},
@@ -279,6 +279,27 @@ fn rpc_addr(configured: Option<String>) -> String {
     configured.unwrap_or_else(|| "127.0.0.1:3000".to_string())
 }
 
+/// `name` from the environment, parsed; `None` if it isn't set
+fn env_number<T: std::str::FromStr>(env: &impl Fn(&str) -> Option<String>, name: &str) -> anyhow::Result<Option<T>> {
+    env(name)
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| anyhow!("{name} must be a number, not `{value}`"))
+        })
+        .transpose()
+}
+
+/// What one host may add to the store (see `StoreLimits`): `DHT_HOST_NEW_PER_HOUR` rows an hour
+/// and `DHT_HOST_MAX_ROWS` in all, the library's defaults where unset
+fn store_limits(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<StoreLimits> {
+    let default = StoreLimits::default();
+    Ok(StoreLimits {
+        new_per_host_hour: env_number(&env, "DHT_HOST_NEW_PER_HOUR")?.unwrap_or(default.new_per_host_hour),
+        per_host: env_number(&env, "DHT_HOST_MAX_ROWS")?.unwrap_or(default.per_host),
+    })
+}
+
 #[derive(Clone)]
 struct AppState {
     pub dht: Arc<DhtSession>,
@@ -304,9 +325,15 @@ async fn main() -> anyhow::Result<()> {
     };
     // DHT_READ_ONLY=1: ask, but answer nothing (BEP 43)
     let read_only = env::var("DHT_READ_ONLY").is_ok_and(|v| v == "1");
+    let limits = store_limits(|name| env::var(name).ok())?;
+    info!(
+        "one host adds {} rows an hour to the store, {} in all",
+        limits.new_per_host_hour, limits.per_host
+    );
     let open = |socket| -> anyhow::Result<Arc<DhtSession>> {
         let session = DhtSession::with_stable_id(socket, None, &database_url)?
             .with_retention(retention)
+            .with_store_limits(limits)
             .with_read_only(read_only);
         Ok(Arc::new(session))
     };
@@ -397,6 +424,17 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_limits_come_from_the_environment_or_the_defaults() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string())
+        };
+        assert_eq!(store_limits(env(&[])).unwrap(), StoreLimits::default());
+        let set = store_limits(env(&[("DHT_HOST_NEW_PER_HOUR", "5"), ("DHT_HOST_MAX_ROWS", "70")])).unwrap();
+        assert_eq!((set.new_per_host_hour, set.per_host), (5, 70));
+        assert!(store_limits(env(&[("DHT_HOST_MAX_ROWS", "lots")])).is_err());
+    }
 
     #[test]
     fn the_rpc_listens_on_loopback_unless_told_otherwise() {

@@ -3,6 +3,7 @@
 //! signed by that key over a sequence number that only goes up. Items are stored like peers
 //! are, at the nodes closest to the target, and live two hours unless put again.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use bendy::encoding::Encoder;
@@ -11,7 +12,8 @@ pub use ed25519_dalek::SigningKey;
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 use sha1::{Digest, Sha1};
 
-use crate::dht::state::SharedState;
+use crate::dht::quota::host_of;
+use crate::dht::state::{SharedState, over_quota};
 use crate::message::error::KrpcError;
 use crate::message::find_node_get_peers_response::{Item, ItemSignature};
 use crate::message::item_queries::{PutQuery, Signed};
@@ -132,8 +134,9 @@ impl SharedState {
         Some(Item { value, signature })
     }
 
-    /// Stores what `put` brings, if BEP 44 lets it in; the error is the KRPC error to answer with
-    pub(crate) fn store_item(&self, put: &PutQuery) -> Result<(), KrpcError> {
+    /// Stores what `put` from `from` brings, if BEP 44 lets it in and, for a new item, the host's
+    /// quota does (see `admits`); the error is the KRPC error to answer with
+    pub(crate) fn store_item(&self, put: &PutQuery, from: IpAddr) -> Result<(), KrpcError> {
         let value = put.value();
         if value.len() > MAX_VALUE {
             return Err(KrpcError::new(205, "Message (v field) too big".to_string()));
@@ -141,40 +144,52 @@ impl SharedState {
         if !is_canonical_bencode(value) {
             return Err(KrpcError::new_protocol());
         }
+        let signed = put.signed();
+        if let Some(Signed { key, salt, seq, sig }) = signed {
+            if salt.len() > MAX_SALT {
+                return Err(KrpcError::new(207, "salt (salt field) too big".to_string()));
+            }
+            if !verify(key, salt, *seq, value, sig) {
+                return Err(KrpcError::new(206, "invalid signature".to_string()));
+            }
+        }
+        let target = match signed {
+            Some(Signed { key, salt, .. }) => mutable_target(key, salt),
+            None => immutable_target(value),
+        };
         let mut conn = self.conn.get().map_err(|_| KrpcError::new_server())?;
         let now = unix_timestmap_ms();
-        let Some(Signed { key, salt, seq, sig }) = put.signed() else {
-            diesel::insert_into(item::table)
-                .values((
-                    item::target.eq(immutable_target(value).as_bytes()),
-                    item::value.eq(value),
-                    item::last_put.eq(now),
-                ))
-                .on_conflict(item::target)
-                .do_update()
-                .set(item::last_put.eq(now))
-                .execute(&mut conn)
-                .inspect_err(|e| warn!("couldn't store a BEP 44 item: {e}"))?;
-            return Ok(());
-        };
-        if salt.len() > MAX_SALT {
-            return Err(KrpcError::new(207, "salt (salt field) too big".to_string()));
-        }
-        if !verify(key, salt, *seq, value, sig) {
-            return Err(KrpcError::new(206, "invalid signature".to_string()));
-        }
-        let target = mutable_target(key, salt);
         // immediate: a deferred one that reads first fails at once, busy timeout or not, when
         // another write gets in before its own
         conn.immediate_transaction(|conn| {
-            let stored: Option<(Option<i64>, Vec<u8>)> = item::table
+            let stored: Option<(Option<i64>, Vec<u8>, Option<String>)> = item::table
                 .filter(item::target.eq(target.as_bytes()))
-                .select((item::seq, item::value))
+                .select((item::seq, item::value, item::host))
                 .first(conn)
                 .optional()
                 .inspect_err(|e| warn!("couldn't store a BEP 44 item: {e}"))?;
+            let host = match &stored {
+                Some((_, _, host)) => host.clone(),
+                None if !self.admits(&from, conn)? => return Err(over_quota()),
+                None => Some(host_of(&from).to_string()),
+            };
+            let Some(Signed { key, salt, seq, sig }) = signed else {
+                diesel::insert_into(item::table)
+                    .values((
+                        item::target.eq(target.as_bytes()),
+                        item::value.eq(value),
+                        item::last_put.eq(now),
+                        item::host.eq(host),
+                    ))
+                    .on_conflict(item::target)
+                    .do_update()
+                    .set(item::last_put.eq(now))
+                    .execute(conn)
+                    .inspect_err(|e| warn!("couldn't store a BEP 44 item: {e}"))?;
+                return Ok(());
+            };
             if let Some(cas) = put.cas()
-                && stored.as_ref().and_then(|(seq, _)| *seq) != Some(cas)
+                && stored.as_ref().and_then(|(seq, ..)| *seq) != Some(cas)
             {
                 return Err(KrpcError::new(
                     301,
@@ -182,7 +197,7 @@ impl SharedState {
                 ));
             }
             // the same seq is a refresh of the same value, never a new one
-            if let Some((Some(stored_seq), stored_value)) = &stored
+            if let Some((Some(stored_seq), stored_value, _)) = &stored
                 && (*seq < *stored_seq || (*seq == *stored_seq && stored_value != value))
             {
                 return Err(KrpcError::new(302, "sequence number less than current".to_string()));
@@ -195,6 +210,7 @@ impl SharedState {
                 item::seq.eq(seq),
                 item::sig.eq(sig.as_slice()),
                 item::last_put.eq(now),
+                item::host.eq(host),
             );
             diesel::replace_into(item::table)
                 .values(row)
