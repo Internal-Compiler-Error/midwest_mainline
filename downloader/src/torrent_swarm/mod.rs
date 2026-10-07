@@ -447,7 +447,10 @@ impl TorrentSwarm {
         let mut pex_ticker = interval(PEX_INTERVAL);
 
         loop {
+            let pass_due = self.picker.pass_due;
+            let pass = tokio::time::sleep_until(pass_due.unwrap_or_else(Instant::now).into());
             tokio::select! {
+                _ = pass, if pass_due.is_some() => self.schedule(),
                 Some(Incoming { addr, conn, msg }) = self.incoming.recv() => {
                     // a message from a connection that's already been dropped (possibly
                     // replaced by a newer one to the same address) is stale
@@ -819,6 +822,7 @@ mod test {
         swarm.add_peer(connected);
         swarm.on_peer_message(0, BtMessage::HaveAll(crate::wire::HaveAll));
         swarm.on_peer_message(0, BtMessage::Unchoke(crate::wire::Unchoke));
+        swarm.schedule();
         // two of the three pieces fill the peer's first window: 0 or 2 (each in one file only)
         // is among them
         let held = swarm.in_flight.held_by(addr);

@@ -66,23 +66,24 @@ impl TorrentSwarm {
                     by_us: false,
                 });
             }
+            let addr = self.peers[idx].remote_addr;
             if let Some(piece) = new_piece {
                 self.picker.availability[piece as usize] += 1;
                 self.schedule_peer(idx);
-            } else if choked {
+            } else if choked && choke_changed {
                 // BEP 3: a choke discards our outstanding requests, and nothing more will be
                 // asked of the peer until it unchokes, so its pieces go back on the pile now
                 // for others rather than after a stall timeout
-                let addr = self.peers[idx].remote_addr;
                 for piece in self.in_flight.held_by(addr) {
                     self.release_claim(piece, addr);
                 }
-                self.schedule();
+                self.schedule_soon();
             } else if became_interested {
                 self.unchoke_if_slot_free(idx);
             } else if replaces_bitfield || choke_changed {
-                // an unchoke or a bitfield may have made pieces requestable
-                self.schedule();
+                // an unchoke or a bitfield may have made pieces requestable; a peer flipping
+                // these can't have a pass each time
+                self.schedule_soon();
             }
             if new_piece.is_some() || replaces_bitfield {
                 self.reveal_where_spread();
@@ -181,5 +182,30 @@ impl TorrentSwarm {
             self.release_claim(piece, addr);
             self.schedule();
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::super::test_support::*;
+    use crate::wire::{Choke, HaveAll, Unchoke};
+
+    /// A peer flipping its choke as fast as it can send gets a pass of the scheduler now and
+    /// then, not one per message.
+    #[tokio::test]
+    async fn choke_flapping_is_rescheduled_at_a_limited_rate() {
+        let (mut swarm, _handle, path) = swarm("flap");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(HaveAll));
+        let passes = swarm.picker.passes;
+        for _ in 0..1000 {
+            swarm.on_peer_message(0, BtMessage::Unchoke(Unchoke));
+            swarm.on_peer_message(0, BtMessage::Choke(Choke));
+        }
+        let ran = swarm.picker.passes - passes;
+        assert!(ran < 20, "{ran} passes for 2000 choke changes");
+        assert!(ran > 0 || swarm.picker.pass_due.is_some(), "the changes are acted on");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

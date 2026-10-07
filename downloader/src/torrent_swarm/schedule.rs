@@ -8,7 +8,7 @@ use rand::RngExt;
 use rand::seq::IndexedRandom;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{TorrentSwarm, in_flight::InFlight};
 
@@ -33,7 +33,16 @@ pub(super) struct Picker {
     pub(super) explore_slots: usize,
     /// block requests sent to any peer this session, UCB's `t`
     pub(super) total_picks: usize,
+    /// when `schedule` last ran
+    pub(super) last_pass: Instant,
+    /// a pass `schedule_soon` put off, for the swarm's loop to run then
+    pub(super) pass_due: Option<Instant>,
+    #[cfg(test)]
+    pub(super) passes: usize,
 }
+
+/// The least time between two passes of `schedule` that `schedule_soon` asks for.
+const MIN_PASS_GAP: Duration = Duration::from_millis(50);
 
 impl Picker {
     /// With `missing` of a torrent's `pieces` still to get.
@@ -45,6 +54,10 @@ impl Picker {
             sequential: false,
             exploring: BTreeSet::new(),
             total_picks: 0,
+            last_pass: Instant::now(),
+            pass_due: None,
+            #[cfg(test)]
+            passes: 0,
         }
     }
 }
@@ -71,6 +84,12 @@ impl TorrentSwarm {
     /// furthest from done, up to ENDGAME_RACERS per piece, from the other end; each block
     /// that arrives is cancelled at the other racers (`cancel_duplicates`).
     pub(super) fn schedule(&mut self) {
+        self.picker.last_pass = Instant::now();
+        self.picker.pass_due = None;
+        #[cfg(test)]
+        {
+            self.picker.passes += 1;
+        }
         if self.stat.storage_error.is_some() {
             return;
         }
@@ -82,6 +101,20 @@ impl TorrentSwarm {
         }
         for idx in (0..self.peers.len()).rev() {
             self.refill(idx);
+        }
+    }
+
+    /// `schedule` now, or once MIN_PASS_GAP has passed since the last one: for what a peer
+    /// can repeat at will, like flipping its choke.
+    pub(super) fn schedule_soon(&mut self) {
+        if self.picker.pass_due.is_some() {
+            return;
+        }
+        let due = self.picker.last_pass + MIN_PASS_GAP;
+        if due <= Instant::now() {
+            self.schedule();
+        } else {
+            self.picker.pass_due = Some(due);
         }
     }
 
