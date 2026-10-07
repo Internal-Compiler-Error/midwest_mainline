@@ -129,6 +129,10 @@ impl TorrentSwarm {
     /// BEP 5: the peer runs a DHT node there; pinging it puts it in our routing table, which
     /// is how the table fills from a swarm rather than the routers.
     fn ping_dht_node(&self, idx: usize, port: u16) {
+        // BEP 27: no peer of a private torrent goes into the DHT by way of us
+        if self.torrent.private {
+            return;
+        }
         let addr = self.peers[idx].remote_addr;
         let client = self.shared.dht.borrow().as_ref().and_then(|dht| dht.client_for(&addr));
         if let Some(client) = client {

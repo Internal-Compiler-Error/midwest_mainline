@@ -146,14 +146,18 @@ impl TorrentSwarm {
             let has = Box::from(self.stat.verified.as_raw_slice());
             peer.send_bitfield(BitField { has })?;
         }
-        // BEP 5: a peer that has a DHT node too gets told where ours listens
+        // BEP 5: a peer that has a DHT node too gets told where ours listens, unless the
+        // torrent is private (BEP 27): its peers stay off the DHT
         let dht_port = self
             .shared
             .dht
             .borrow()
             .as_ref()
             .map(|d| d.udp_port_for(&peer.remote_addr));
-        if dht && let Some(port) = dht_port {
+        if dht
+            && !self.torrent.private
+            && let Some(port) = dht_port
+        {
             peer.send_port(port)?;
         }
         // BEP 3: connections start choked; whether to unchoke is the choking algorithm's
@@ -336,5 +340,64 @@ mod test {
         let _better = fake_peer(&handle, &high.to_string()).await;
         assert!(closed(&mut first).await, "a higher rank replaces the idle peer");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// BEP 5's Port both ways with a peer that has a DHT node, as the control, and BEP 27: a
+    /// private torrent's peers are neither told our DHT port nor have theirs pinged, since
+    /// that would put them in our table, and from there in others' lookups.
+    #[tokio::test]
+    async fn a_private_torrent_keeps_its_peers_off_the_dht() {
+        use crate::dht::DhtHandle;
+        use midwest_mainline::dht::DhtSession;
+
+        let dir = std::env::temp_dir().join(format!("downloader-swarm-private-dht-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let db = dir.join("dht.db");
+        let node = Arc::new(DhtSession::with_stable_id(socket, None, db.to_str().unwrap()).unwrap());
+        let running = tokio::spawn({
+            let node = node.clone();
+            async move { node.run().await }
+        });
+        let (_dht_tx, dht) = watch::channel(Some(DhtHandle::of(node.clone())));
+
+        for private in [false, true] {
+            let mut torrent = single_file_torrent();
+            torrent.private = private;
+            let path = dir.join(format!("private-{private}.bin"));
+            torrent.files[0].path = path.clone();
+            let file = std::fs::File::create_new(&path).unwrap();
+            file.set_len(TOTAL as u64).unwrap();
+            let torrent = Arc::new(torrent);
+            let storage = Arc::new(TorrentStorage::new(torrent.clone(), vec![Some(file)]));
+            let verified = bitvec![u8, Msb0; 0; 3].into_boxed_bitslice();
+            let shared = Shared {
+                dht: dht.clone(),
+                ..shared(crate::bt_client::default_settings())
+            };
+            let (swarm, handle) = TorrentSwarm::new(torrent, storage, verified, shared);
+            tokio::spawn(swarm.work_loop());
+
+            let their_node = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let (mut connected, mut peer) = fake_connection("127.0.0.1:7001", false).await;
+            connected.remote_supports_dht = true;
+            handle.peer_connected(connected).await;
+
+            let mut opening = vec![];
+            while !matches!(opening.last(), Some(BtMessage::Interested(_))) {
+                opening.push(peer.next().await.unwrap().unwrap());
+            }
+            let told = opening.iter().any(|m| matches!(m, BtMessage::Port(_)));
+            assert_eq!(told, !private, "our DHT port told (private: {private})");
+
+            let port = their_node.local_addr().unwrap().port();
+            peer.send(BtMessage::Port(crate::wire::Port { port })).await.unwrap();
+            let mut buf = [0; 1500];
+            let pinged = tokio::time::timeout(Duration::from_secs(1), their_node.recv_from(&mut buf)).await;
+            assert_eq!(pinged.is_ok(), !private, "their node pinged (private: {private})");
+        }
+        running.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
