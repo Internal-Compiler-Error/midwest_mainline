@@ -32,6 +32,9 @@ use super::{TxnIdGenerator, external_ip::ExternalIp, query_limit::QueryLimit, sc
 /// BEP 5's `v`, which every message we send carries
 const CLIENT_VERSION: &[u8] = b"MW01";
 
+/// The longest transaction id a query we can't take is answered under; clients use 2 to 4 bytes
+const MAX_REFUSED_TXN_ID: usize = 8;
+
 /// A message and who sent it
 pub type Inbound = (Krpc, SocketAddr);
 /// Who a query went to, and who is waiting for the answer
@@ -154,19 +157,31 @@ impl RpcManager {
                     // interested in the message, not a bug
                     let _ = waiting.send((msg, socket_addr));
                 }
-                // BEP 5: unknown query methods get a 204 Method Unknown error reply, unless
-                // we're read-only (BEP 43) and answer nothing
-                Err(OurError::UnsupportedQuery(txn))
-                    if !self.is_read_only() && limit.allows(socket_addr.ip(), Instant::now()) =>
-                {
-                    let response = Krpc::new(txn, KrpcBody::ErrorResponse(KrpcError::new_method_unknown()));
-                    self.send_msg_background(response, socket_addr);
+                // BEP 5: a query of a method we don't know gets 204 Method Unknown, one we can't
+                // read 203 Protocol Error
+                Err(OurError::UnsupportedQuery(txn)) => {
+                    self.refuse(txn, KrpcError::new_method_unknown(), socket_addr, &mut limit);
+                }
+                Err(OurError::MalformedQuery(txn, e)) => {
+                    debug!("malformed query from {socket_addr}: {e}");
+                    self.refuse(txn, KrpcError::new_protocol(), socket_addr, &mut limit);
                 }
                 Err(e) => {
                     tracing::debug!("ignoring an unparseable packet from {socket_addr}: {e}")
                 }
             }
         }
+    }
+
+    /// Answers a query we couldn't take with `error`, unless we're read-only (BEP 43) and answer
+    /// nothing. Within the querier's query limit and only under a short transaction id, so the
+    /// answer stays under a hundred bytes: a flood sent under someone else's address gets them
+    /// little.
+    fn refuse(&self, txn: TransactionId, error: KrpcError, to: SocketAddr, limit: &mut QueryLimit) {
+        if self.is_read_only() || txn.0.len() > MAX_REFUSED_TXN_ID || !limit.allows(to.ip(), Instant::now()) {
+            return;
+        }
+        self.send_msg_background(Krpc::new(txn, KrpcBody::ErrorResponse(error)), to);
     }
 
     /// Hands `msg` to every subscriber of the inbound queue. A subscriber that lags loses the
@@ -412,6 +427,44 @@ mod tests {
             "expected the client version key, got: {text}"
         );
         assert!(text.contains("2:ip6:"), "expected the BEP 42 ip key, got: {text}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_query_gets_a_203_under_its_transaction_id() {
+        let broker = test_broker().await;
+        spawn_run(&broker);
+        let broker_addr = broker.socket.local_addr().unwrap();
+        let us = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let mut buf = [0u8; 1500];
+        let mut answer = async |packet: &[u8]| {
+            us.send_to(packet, broker_addr).await.unwrap();
+            let heard = timeout(Duration::from_millis(300), us.recv_from(&mut buf)).await;
+            heard.ok().map(|got| Krpc::decode(&buf[..got.unwrap().0]).unwrap())
+        };
+
+        // a find_node without a target
+        let reply = answer(b"d1:ad2:id20:0123456789abcdefghije1:q9:find_node1:t2:xy1:y1:qe")
+            .await
+            .expect("a 203");
+        assert_eq!(reply.txn_id, TransactionId::from_bytes(b"xy"));
+        assert!(matches!(reply.body, KrpcBody::ErrorResponse(e) if e.code() == 203));
+        // an id that isn't 20 bytes, and arguments that aren't a dict
+        for packet in [
+            &b"d1:ad2:id3:abce1:q4:ping1:t2:ab1:y1:qe"[..],
+            b"d1:ai1e1:q4:ping1:t2:ab1:y1:qe",
+        ] {
+            let reply = answer(packet).await.expect("a 203");
+            assert!(matches!(reply.body, KrpcBody::ErrorResponse(e) if e.code() == 203));
+        }
+        // a long transaction id would make a long answer; and what isn't a query is no one's
+        assert!(answer(b"d1:ad2:id3:abce1:q4:ping1:t9:1234567891:y1:qe").await.is_none());
+        assert!(answer(b"d1:rd2:id3:abce1:t2:ab1:y1:re").await.is_none());
+        assert!(
+            answer(b"d1:t2:ab1:y1:qe").await.is_some(),
+            "a query, if not much of one"
+        );
     }
 
     #[tokio::test]

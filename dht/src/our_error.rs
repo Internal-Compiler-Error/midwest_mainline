@@ -11,6 +11,10 @@ pub enum OurError {
     /// carrying the same transaction id
     #[error("unsupported query method")]
     UnsupportedQuery(TransactionId),
+    /// A query whose transaction id could be read but not the rest; BEP 5 answers it with 203
+    /// Protocol Error
+    #[error("malformed query: {1}")]
+    MalformedQuery(TransactionId, eyre::Error),
     #[error(transparent)]
     DecodeError(eyre::Error),
 

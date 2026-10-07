@@ -525,7 +525,8 @@ impl Krpc {
     }
 
     /// The message in `raw`, a packet off the wire. A query of a method we don't know is
-    /// [`OurError::UnsupportedQuery`], so it can be answered with BEP 5's 204.
+    /// [`OurError::UnsupportedQuery`], so it can be answered with BEP 5's 204, and one we can't
+    /// make sense of past its transaction id is [`OurError::MalformedQuery`], for a 203.
     #[instrument(skip_all)]
     pub fn decode(raw: &[u8]) -> Result<Krpc, OurError> {
         let dict = bencode::parse_dict(raw).ok_or_else(|| malformed("not one bencoded dict"))?;
@@ -535,14 +536,19 @@ impl Krpc {
 
         let body = match kind {
             b"q" => {
-                let method = msg.required_bytes("q")?;
-                let args = Fields::required("a", msg.dict("a")?)?;
-                match parse_query(method, Fields::new(args, "query"))? {
-                    Some(body) => body,
-                    None => {
+                let mut query = || {
+                    let method = msg.required_bytes("q")?;
+                    let args = Fields::required("a", msg.dict("a")?)?;
+                    Ok::<_, OurError>((method, parse_query(method, Fields::new(args, "query"))?))
+                };
+                match query() {
+                    Ok((_, Some(body))) => body,
+                    Ok((method, None)) => {
                         debug!("unsupported query method: {}", String::from_utf8_lossy(method));
                         return Err(OurError::UnsupportedQuery(txn_id));
                     }
+                    Err(OurError::DecodeError(e)) => return Err(OurError::MalformedQuery(txn_id, e)),
+                    Err(e) => return Err(e),
                 }
             }
             b"r" => parse_response(Fields::new(Fields::required("r", msg.dict("r")?)?, "response"))?,
