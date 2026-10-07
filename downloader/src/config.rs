@@ -2,6 +2,7 @@
 //! a file from an older version still loads and new settings appear with sensible values.
 
 use crate::paths::default_download_dir;
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
@@ -106,11 +107,13 @@ impl Settings {
 
     /// The settings in `data_dir`, or the defaults if there's no file yet. A file that
     /// doesn't parse is treated as absent rather than blocking startup, and moved aside to
-    /// `settings.json.bad` so the next save doesn't destroy what the user had.
-    pub fn load(data_dir: &Path) -> Self {
+    /// `settings.json.bad` so the next save doesn't destroy what the user had. One that can't
+    /// be read at all (its permissions, say) is an error: it may hold perfectly good settings,
+    /// and `save` leaves it alone until it can be read.
+    pub fn load(data_dir: &Path) -> anyhow::Result<Self> {
         let path = data_dir.join(FILE_NAME);
         match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
                 let bad = path.with_extension("json.bad");
                 match std::fs::rename(&path, &bad) {
                     Ok(()) => tracing::warn!(
@@ -124,14 +127,25 @@ impl Settings {
                     ),
                 }
                 Self::default()
-            }),
-            Err(_) => Self::default(),
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
     }
 
+    /// Writes the settings to `data_dir`, unless a file is there that can't be read: that one
+    /// is the user's to sort out, not to be replaced by whatever this session runs with.
     pub fn save(&self, data_dir: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join(FILE_NAME);
+        if let Err(e) = std::fs::File::open(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            anyhow::bail!(
+                "{} can't be read ({e}), so it isn't overwritten; fix its permissions or remove it",
+                path.display()
+            );
+        }
         let tmp = path.with_extension("json.tmp");
         crate::resume::replace_file(&path, &tmp, &serde_json::to_vec_pretty(self)?)?;
         Ok(())
@@ -173,20 +187,20 @@ mod test {
         let dir = std::env::temp_dir().join(format!("downloader-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(Settings::load(&dir), Settings::default());
+        assert_eq!(Settings::load(&dir).unwrap(), Settings::default());
 
         std::fs::write(dir.join(FILE_NAME), r#"{"listen_port": 7000}"#).unwrap();
-        let loaded = Settings::load(&dir);
+        let loaded = Settings::load(&dir).unwrap();
         assert_eq!(loaded.listen_port, 7000);
         assert_eq!(loaded.max_peers_per_torrent, Settings::default().max_peers_per_torrent);
 
         let mut changed = loaded.clone();
         changed.upload_limit = 12_345;
         changed.save(&dir).unwrap();
-        assert_eq!(Settings::load(&dir), changed);
+        assert_eq!(Settings::load(&dir).unwrap(), changed);
 
         std::fs::write(dir.join(FILE_NAME), "not json").unwrap();
-        assert_eq!(Settings::load(&dir), Settings::default(), "garbage is ignored");
+        assert_eq!(Settings::load(&dir).unwrap(), Settings::default(), "garbage is ignored");
         assert!(!dir.join(FILE_NAME).exists());
         assert_eq!(
             std::fs::read(dir.join("settings.json.bad")).unwrap(),
@@ -194,8 +208,31 @@ mod test {
             "but kept where the next save won't overwrite it"
         );
         changed.save(&dir).unwrap();
-        assert_eq!(Settings::load(&dir), changed);
+        assert_eq!(Settings::load(&dir).unwrap(), changed);
         assert!(!dir.join("settings.json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A settings file that can't be read is an error rather than the defaults, and the next
+    /// save leaves it be.
+    #[test]
+    fn an_unreadable_file_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("downloader-settings-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, r#"{"listen_port": 7000}"#).unwrap();
+        let set_mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(0o000);
+
+        let e = Settings::load(&dir).unwrap_err();
+        assert!(format!("{e:#}").contains(FILE_NAME), "{e:#}");
+        let e = Settings::default().save(&dir).unwrap_err();
+        assert!(e.to_string().contains("isn't overwritten"), "{e}");
+
+        set_mode(0o600);
+        assert_eq!(Settings::load(&dir).unwrap().listen_port, 7000);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

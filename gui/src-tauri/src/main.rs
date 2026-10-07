@@ -184,9 +184,21 @@ fn main() {
     let logs = LogBuffer::new(5_000);
     let telemetry = Telemetry::install(Box::new(logs.layer())).expect("failed to install tracing");
     let data_dir = data_dir();
+    // the session refuses to save over a file it couldn't read, so nothing of it is lost
+    let saved = Settings::load(&data_dir).unwrap_or_else(|e| {
+        tracing::error!("{e:#}; running with the default settings");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("downloader")
+            .set_description(format!(
+                "{e:#}\n\nThe app runs with the default settings, and won't save any until the file can be read."
+            ))
+            .show();
+        Settings::default()
+    });
     let mut session = match Session::new(SessionConfig {
         peer_id: random_peer_id(),
-        settings: Settings::load(&data_dir),
+        settings: saved,
         data_dir,
     }) {
         Ok(session) => session,

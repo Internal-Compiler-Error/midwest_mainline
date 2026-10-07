@@ -126,7 +126,7 @@ fn download(source: String, dir: Option<PathBuf>, seed: bool, super_seed: bool) 
     })?;
 
     let data_dir = data_dir();
-    let settings = Settings::load(&data_dir);
+    let settings = load_settings(&data_dir);
     let root = dir.unwrap_or_else(|| settings.download_dir.clone());
     let mut session = match Session::new(SessionConfig {
         peer_id: random_peer_id(),
@@ -146,6 +146,15 @@ fn download(source: String, dir: Option<PathBuf>, seed: bool, super_seed: bool) 
     // stops the swarms (resume data is written on the way out) and the runtime
     session.shutdown();
     Ok(status)
+}
+
+/// The user's settings, or the defaults if they can't be read; the command line never saves
+/// them, so the file stays as it is either way.
+fn load_settings(data_dir: &Path) -> Settings {
+    Settings::load(data_dir).unwrap_or_else(|e| {
+        tracing::warn!("{e:#}; carrying on with the default settings");
+        Settings::default()
+    })
 }
 
 /// Adds `source` to the session, or picks it up from its resume file, and gets it going.
@@ -245,7 +254,7 @@ fn publish(key_file: &Path, target: &str, salt: &[u8]) -> anyhow::Result<()> {
     let data_dir = data_dir();
     let session = Session::new(SessionConfig {
         peer_id: random_peer_id(),
-        settings: Settings::load(&data_dir),
+        settings: load_settings(&data_dir),
         data_dir,
     })?;
     let published = session.publish_update(&signing, salt, &version, Duration::from_secs(90))?;
