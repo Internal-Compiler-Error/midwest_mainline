@@ -300,12 +300,15 @@ impl Loader {
     }
 }
 
-/// What changes what a torrent is doing; the user's, except `Shutdown` and `RatioReached`.
+/// What changes what a torrent is doing; the user's, except `Shutdown` and the two the
+/// running torrent comes to by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Pause,
     /// a pause by the seeding ratio limit
     RatioReached,
+    /// it has something to download again, and no slot to do it in
+    Requeue,
     Unpause,
     Recheck,
     Remove {
@@ -541,7 +544,7 @@ impl TorrentTask {
                     Command::Act(Action::Unpause) => pause_asked = Some(false),
                     Command::Set(switch) => switched.push(switch),
                     // there's nothing on disk to check yet, nor any ratio
-                    Command::Act(Action::Recheck | Action::RatioReached) => {}
+                    Command::Act(Action::Recheck | Action::RatioReached | Action::Requeue) => {}
                 },
             }
         };
@@ -676,6 +679,7 @@ impl TorrentTask {
                 Action::RatioReached => paused = Some(PauseReason::RatioReached),
                 Action::Unpause => paused = None,
                 Action::Recheck => check = true,
+                Action::Requeue => {}
                 Action::Remove { .. } | Action::Shutdown => break action,
             }
         };
@@ -810,7 +814,7 @@ impl TorrentTask {
                         return Some((path.clone(), action == Action::Recheck));
                     }
                 }
-                Some(Action::Pause | Action::RatioReached) | None => {}
+                Some(Action::Pause | Action::RatioReached | Action::Requeue) | None => {}
             }
         }
     }
@@ -861,11 +865,11 @@ impl TorrentTask {
         (resumed, checked): (&mut bool, &mut bool),
         peers: &mut Vec<std::net::SocketAddr>,
     ) -> anyhow::Result<(Action, Option<TorrentSwarmStats>)> {
-        // held while downloading; released on completion so seeding never counts
-        let mut slot = match verified.all() {
-            true => None,
-            false => match self.wait_for_slot(torrent, root, verified).await {
-                Ok(permit) => Some(permit),
+        // held while something wanted is missing, so seeding never counts
+        let mut slot = match self.wanted_missing(torrent, verified) {
+            false => None,
+            true => match self.wait_for_slot(torrent, root, verified).await {
+                Ok(permit) => permit,
                 Err(action) => return Ok((action, None)),
             },
         };
@@ -944,6 +948,13 @@ impl TorrentTask {
                     completion_told = true;
                     self.bus.emit(Event::TorrentCompleted { info_hash: *info_hash });
                 }
+            } else if slot.is_none() {
+                // more files were selected: downloading again takes a slot like any download,
+                // and without a free one the torrent waits its turn
+                match self.slots.try_acquire() {
+                    Some(permit) => slot = Some(permit),
+                    None => break Ok(Action::Requeue),
+                }
             }
             // a torrent that comes back already over its ratio stops before waiting for
             // anything to change
@@ -989,13 +1000,20 @@ impl TorrentTask {
         Ok((action?, Some(last)))
     }
 
-    /// Waits for an active-download slot, showing the torrent as queued meanwhile.
+    /// Whether a piece of the selected files isn't verified yet: what makes it a download.
+    fn wanted_missing(&self, torrent: &Torrent, verified: &BitSlice<u8, Msb0>) -> bool {
+        let wanted = torrent.wanted_pieces(&self.controls.selected.borrow());
+        wanted.iter_ones().any(|piece| !verified[piece])
+    }
+
+    /// Waits for an active-download slot, showing the torrent as queued meanwhile. `None` if
+    /// a selection change leaves nothing to download, for it to seed without one.
     async fn wait_for_slot(
         &mut self,
         torrent: &Arc<Torrent>,
         root: &Path,
         verified: &BitBox<u8, Msb0>,
-    ) -> Result<SlotPermit, Action> {
+    ) -> Result<Option<SlotPermit>, Action> {
         let slots = self.slots.clone();
         let acquire = slots.acquire();
         tokio::pin!(acquire);
@@ -1003,6 +1021,9 @@ impl TorrentTask {
             info_hash: torrent.info_hash,
         });
         loop {
+            if !self.wanted_missing(torrent, verified) {
+                return Ok(None);
+            }
             // again after a selection change, which changes what's wanted
             let wanted = torrent.wanted_pieces(&self.controls.selected.borrow());
             let _ = self.phase.send(Phase::Queued {
@@ -1010,7 +1031,7 @@ impl TorrentTask {
                 stats: TorrentSwarmStats::for_verified(torrent, verified.clone(), wanted),
             });
             tokio::select! {
-                permit = &mut acquire => return Ok(permit),
+                permit = &mut acquire => return Ok(Some(permit)),
                 action = self.controls.next(None) => match action {
                     Some(Action::Unpause) | None => {}
                     Some(action) => return Err(action),
@@ -2125,6 +2146,16 @@ impl Slots {
         }
     }
 
+    /// A slot if one is free and nobody is waiting for it.
+    fn try_acquire(self: &Arc<Self>) -> Option<SlotPermit> {
+        let mut state = self.state.lock().unwrap();
+        if state.taken < state.limit && state.waiting.is_empty() {
+            state.taken += 1;
+            return Some(SlotPermit { slots: self.clone() });
+        }
+        None
+    }
+
     #[cfg(test)]
     fn taken(&self) -> usize {
         self.state.lock().unwrap().taken
@@ -2998,6 +3029,49 @@ mod test {
         drop(f);
         drop(h.await.unwrap());
         assert_eq!(slots.taken(), 0);
+    }
+
+    /// A torrent with every piece of its selected files seeds without a slot; selecting more
+    /// makes it a download again, which waits for a slot like any other.
+    #[test]
+    fn selecting_more_files_takes_a_slot_again() {
+        use crate::torrent::fixtures;
+        let dir = scratch("reselect");
+        let root = dir.join("downloads");
+        let files = [(&["a"][..], vec![1; 16384]), (&["b"][..], vec![2; 16384])];
+        let torrent = crate::parse_torrent(&fixtures::torrent_file("pkg", &files, 16384, true)).unwrap();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::write(root.join("pkg/a"), [1u8; 16384]).unwrap();
+        File::create(root.join("pkg/b")).unwrap().set_len(16384).unwrap();
+        let mut data = ResumeData::from_torrent(&torrent, &root, bits![u8, Msb0; 1, 0]);
+        data.selected = vec![true, false];
+        let path = dir.join("resume").join(ResumeData::file_name(&torrent.info_hash));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        data.write(&path).unwrap();
+
+        let mut config = test_config(&dir);
+        config.settings.max_active_downloads = 1;
+        let mut session = Session::new(config).unwrap();
+        let seeding = session.resume(&path);
+        wait_for(
+            &mut session,
+            seeding,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
+        );
+        let other = session.add(write_torrent_file(&dir).display().to_string(), &root);
+        wait_for(&mut session, other, |s| matches!(s, Some(TorrentState::Downloading(_))));
+
+        session.select_files(seeding, vec![true, true]);
+        wait_for(&mut session, seeding, |s| matches!(s, Some(TorrentState::Queued(_))));
+        assert_eq!(session.slots.taken(), 1);
+        session.pause(other);
+        wait_for(
+            &mut session,
+            seeding,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if !p.completed),
+        );
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// One data directory, one session: the second one is refused while the first runs, and
