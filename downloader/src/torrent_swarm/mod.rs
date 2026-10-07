@@ -348,6 +348,7 @@ impl TorrentSwarm {
             bus: shared.events.clone(),
             external: shared.external.clone(),
             v2: torrent.hybrid_v2_hash(),
+            goodbye: Default::default(),
         });
         shared.events.emit(Event::PiecesKnown {
             info_hash: torrent.info_hash,

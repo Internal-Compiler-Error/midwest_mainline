@@ -22,6 +22,7 @@ use midwest_mainline::message::parse_compact_addr;
 use midwest_mainline::types::InfoHash;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -89,6 +90,23 @@ impl Row {
     }
 }
 
+/// Whether a torrent's announcers say goodbye (event=stopped) to their trackers when they
+/// stop, as they do unless `skip` is called first.
+#[derive(Clone, Default)]
+pub(crate) struct Goodbye(Arc<AtomicBool>);
+
+impl Goodbye {
+    /// For announcers whose torrent lives on in other announcers, who announced it as
+    /// started to the same trackers: a goodbye could reach a tracker after their hello.
+    pub fn skip(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn wanted(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// A torrent to announce: its hashes, where to announce them, and what its announcers share.
 pub(crate) struct Announcing {
     pub info_hash: InfoHash,
@@ -108,6 +126,7 @@ pub(crate) struct Announcing {
     pub bus: EventBus,
     /// where trackers' BEP 24 `external ip` goes
     pub external: ExternalAddress,
+    pub goodbye: Goodbye,
 }
 
 /// What one announcer works with: the hash it announces, and the rest of `Announcing` that
@@ -121,6 +140,7 @@ struct Announcer {
     shutdown: CancellationToken,
     bus: EventBus,
     external: ExternalAddress,
+    goodbye: Goodbye,
 }
 
 /// Where one announcer gets its peers.
@@ -159,6 +179,7 @@ pub(crate) fn spawn_announcers(torrent: Announcing) -> watch::Receiver<Vec<Track
         shutdown,
         bus,
         external,
+        goodbye,
     } = torrent;
     let per_hash = |label: &str| {
         std::iter::once((label.to_owned(), info_hash))
@@ -220,6 +241,7 @@ pub(crate) fn spawn_announcers(torrent: Announcing) -> watch::Receiver<Vec<Track
             shutdown: shutdown.clone(),
             bus: bus.clone(),
             external: external.clone(),
+            goodbye: goodbye.clone(),
         };
         match source {
             Source::Dht => {
@@ -289,6 +311,7 @@ mod test {
             bus: EventBus::new(),
             external: Default::default(),
             v2: None,
+            goodbye: Goodbye::default(),
         }
     }
 
@@ -303,6 +326,7 @@ mod test {
             shutdown: torrent.shutdown,
             bus: torrent.bus,
             external: torrent.external,
+            goodbye: torrent.goodbye,
         }
     }
 

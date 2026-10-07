@@ -12,8 +12,7 @@
 //! Peers come from the magnet's trackers and from the DHT, which is how a magnet with no
 //! trackers at all still resolves.
 
-use crate::announcer::Announcing;
-use crate::announcer::spawn_announcers;
+use crate::announcer::{Announcing, Goodbye, spawn_announcers};
 use crate::defs::Identity;
 use crate::dht::DhtWatch;
 use crate::events::{Event, EventBus};
@@ -102,6 +101,7 @@ pub async fn fetch(
     // (however it ends) stops them without cancelling anything the caller still needs
     let announcers = shutdown.child_token();
     let _stop_announcers = announcers.clone().drop_guard();
+    let goodbye = Goodbye::default();
     spawn_announcers(Announcing {
         trackers: magnet.trackers.clone(),
         // whether it's private (BEP 27) is in the metadata this fetches
@@ -118,6 +118,7 @@ pub async fn fetch(
         // trackers' word on our address before there's a client to tell; it isn't kept
         external: Default::default(),
         v2: magnet.hybrid_v2_hash(),
+        goodbye: goodbye.clone(),
     });
 
     let started = Instant::now();
@@ -193,6 +194,8 @@ pub async fn fetch(
     let torrent_file = build_torrent_file(&raw_info, &magnet.trackers);
     let mut torrent = parse_torrent(&torrent_file).context("metadata fetched from peers didn't parse as a torrent")?;
     torrent.web_seeds = magnet.web_seeds.clone();
+    // the swarm takes the torrent from here, and announces it as started to these trackers
+    goodbye.skip();
     Ok(Fetched {
         torrent,
         peers: tried.into_iter().collect(),
@@ -734,20 +737,37 @@ mod test {
     /// A barely-HTTP tracker that answers every announce with a compact peer list containing
     /// exactly `peers`, in order.
     async fn spawn_http_tracker_with(peers: Vec<SocketAddr>) -> String {
+        spawn_recording_http_tracker(peers).await.0
+    }
+
+    /// `spawn_http_tracker_with`, which also passes on the `event` of every announce, "" for
+    /// none.
+    async fn spawn_recording_http_tracker(peers: Vec<SocketAddr>) -> (String, mpsc::UnboundedReceiver<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let compact: Vec<u8> = peers.iter().flat_map(midwest_mainline::message::compact_addr).collect();
+        let (events_tx, events) = mpsc::unbounded_channel();
 
         tokio::spawn(async move {
             while let Ok((mut tcp, _)) = listener.accept().await {
                 let compact = compact.clone();
+                let events_tx = events_tx.clone();
                 tokio::spawn(async move {
-                    // read just enough to get past the request head; we don't care what it says
+                    // the request line comes in the first read
                     let mut buf = [0u8; 4096];
-                    let _ = tcp.read(&mut buf).await;
+                    let n = tcp.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let line = head.lines().next().unwrap_or_default();
+                    let event = line
+                        .split(['?', '&', ' '])
+                        .find_map(|param| param.strip_prefix("event="))
+                        .unwrap_or_default();
+                    if line.starts_with("GET /announce") {
+                        let _ = events_tx.send(event.to_string());
+                    }
 
                     let mut body = format!("d8:intervali1800e5:peers{}:", compact.len()).into_bytes();
                     body.extend_from_slice(&compact);
@@ -764,7 +784,7 @@ mod test {
             }
         });
 
-        format!("http://{addr}/announce")
+        (format!("http://{addr}/announce"), events)
     }
 
     /// Resolves a magnet for `raw_info` that names `tracker`, with no DHT.
@@ -808,6 +828,52 @@ mod test {
         assert_eq!(torrent.raw_info, raw_info);
         assert_eq!(torrent.total_size, 12);
         assert_eq!(torrent.files.len(), 1);
+    }
+
+    /// A fetch that hands its torrent over says no goodbye to its trackers: the swarm's
+    /// event=started goes to the same ones, and the stopped could land after it. One that is
+    /// cancelled does say it.
+    #[tokio::test]
+    async fn a_handed_over_fetch_says_no_goodbye() {
+        let raw_info = sample_info_dict();
+        let peer = spawn_metadata_peer(raw_info.clone(), UT_METADATA_ID).await;
+        let (tracker, mut events) = spawn_recording_http_tracker(vec![peer]).await;
+        resolve(&raw_info, tracker, Duration::from_secs(20)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut seen = vec![];
+        while let Ok(event) = events.try_recv() {
+            seen.push(event);
+        }
+        assert_eq!(seen, ["started"]);
+
+        let (tracker, mut events) = spawn_recording_http_tracker(vec![]).await;
+        let magnet = MagnetLink {
+            info_hash: InfoHash::from_bytes(&[9; 20]),
+            info_hash_v2: None,
+            display_name: None,
+            trackers: vec![tracker],
+            web_seeds: vec![],
+            peers: vec![],
+            select_only: None,
+            feed: None,
+        };
+        let shutdown = CancellationToken::new();
+        let fetching = fetch(
+            &magnet,
+            Arc::new(test_identity()),
+            shutdown.clone(),
+            crate::dht::Dht::none(),
+            crate::utp::none(),
+            EventBus::new(),
+        );
+        let cancel = async {
+            assert_eq!(events.recv().await.unwrap(), "started");
+            shutdown.cancel();
+        };
+        let (fetched, ()) = tokio::join!(fetching, cancel);
+        assert!(fetched.is_err());
+        let goodbye = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
+        assert_eq!(goodbye.unwrap().unwrap(), "stopped");
     }
 
     /// However many peers the trackers and the DHT name, a fetch keeps MAX_PEERS of them.

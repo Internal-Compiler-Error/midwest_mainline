@@ -148,7 +148,7 @@ pub(super) async fn run(mut tracker: Tracker, mut client: Client) {
         }
     }
     // best effort: we're on our way out regardless
-    if announced_once && client.connected() {
+    if announced_once && client.connected() && tracker.announcer.goodbye.wanted() {
         let _ = tokio::time::timeout(STOPPED_TIMEOUT, client.announce(&tracker, AnnounceEvent::Stopped)).await;
     }
 }
