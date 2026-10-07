@@ -547,6 +547,11 @@ async fn welcome(
 /// Opens (and, `fresh`, creates and sizes) the files of `torrent` under `root`; `None` for the
 /// ones that live only in the piece stream (BEP 47 padding, symlinks, which are made here).
 fn open_files(torrent: &Torrent, root: &Path, fresh: bool) -> anyhow::Result<Vec<Option<File>>> {
+    // checked before anything is created: making the directories of a resumed torrent whose
+    // drive isn't mounted would put an empty copy where the mount point is
+    if !fresh && !root.is_dir() {
+        bail!("{} isn't there; is its drive mounted?", root.display());
+    }
     let mut files = vec![];
     for entry in &torrent.files {
         let (size, relative, attr) = (&entry.len, &entry.path, &entry.attr);
@@ -558,7 +563,7 @@ fn open_files(torrent: &Torrent, root: &Path, fresh: bool) -> anyhow::Result<Vec
             files.push(None);
             continue;
         }
-        if let Some(dir) = file.parent() {
+        if fresh && let Some(dir) = file.parent() {
             fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         // never truncated: a fresh add may be over the very data the torrent describes,
@@ -571,9 +576,6 @@ fn open_files(torrent: &Torrent, root: &Path, fresh: bool) -> anyhow::Result<Vec
             .open(&file);
         let f = match opened {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !root.is_dir() => {
-                bail!("{} isn't there; is its drive mounted?", root.display())
-            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 bail!("{} is gone; a recheck downloads what's missing again", file.display())
             }

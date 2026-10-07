@@ -3344,6 +3344,7 @@ mod test {
         session.unpause(ids[0]);
         wait_for(&mut session, ids[0], |s| matches!(s, Some(TorrentState::Failed { .. })));
         assert_eq!(std::fs::read_dir(dir.join("resume")).unwrap().count(), 1);
+        assert!(!root.exists(), "a failed retry makes nothing where the drive should be");
 
         std::fs::rename(&elsewhere, &root).unwrap();
         session.unpause(ids[0]);
