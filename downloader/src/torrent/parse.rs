@@ -392,11 +392,15 @@ fn parse_info<'a>(mut info: Dict<'a>) -> anyhow::Result<Info<'a>> {
 
 /// Renames files whose path an earlier file already has on disk (`a.txt` becomes `a.1.txt`), as
 /// libtorrent does: two entries writing one file would overwrite each other's verified pieces.
-/// On macOS's and Windows' case-insensitive disks, paths differing only in case are the same.
+/// On macOS's and Windows' case-insensitive disks, paths differing only in case are the same,
+/// and on macOS's also ones differing only in Unicode normalization (NFC and NFD).
 fn give_each_file_its_own_path(files: &mut [TorrentFile]) {
+    use unicode_normalization::UnicodeNormalization;
     let key = |path: &Path| {
         let path = path.to_string_lossy();
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if cfg!(target_os = "macos") {
+            path.to_lowercase().nfd().collect()
+        } else if cfg!(target_os = "windows") {
             path.to_lowercase()
         } else {
             path.into_owned()

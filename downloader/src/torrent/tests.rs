@@ -843,3 +843,38 @@ fn files_sharing_a_path_get_one_each() {
     assert_eq!(paths, folded);
     assert_eq!(t.files[1].raw_path, ["t", "a.txt"]);
 }
+
+/// macOS's disks treat a name in NFC and the same name in NFD as one file: "é" as one code
+/// point, and as "e" and a combining accent, in a directory and in a file name.
+#[test]
+fn files_differing_only_in_unicode_normalization_get_one_each() {
+    let (nfc, nfd) = ("\u{e9}", "e\u{301}");
+    let mut info = b"d5:filesl".to_vec();
+    for (dir, file) in [(nfc, "x"), (nfd, "x"), ("d", nfc), ("d", nfd)] {
+        info.extend_from_slice(format!("d6:lengthi4e4:pathl{}:{dir}{}:{file}ee", dir.len(), file.len()).as_bytes());
+    }
+    info.extend_from_slice(b"e4:name1:t12:piece lengthi16e6:pieces20:01234567890123456789e");
+    let t = parse_torrent(&crate::metadata::build_torrent_file(&info, &[])).unwrap();
+    let paths: Vec<_> = t.files.iter().map(|f| f.path.to_str().unwrap()).collect();
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            paths,
+            [
+                format!("t/{nfc}/x"),
+                format!("t/{nfd}/x.1"),
+                format!("t/d/{nfc}"),
+                format!("t/d/{nfd}.1")
+            ]
+        );
+    } else {
+        assert_eq!(
+            paths,
+            [
+                format!("t/{nfc}/x"),
+                format!("t/{nfd}/x"),
+                format!("t/d/{nfc}"),
+                format!("t/d/{nfd}")
+            ]
+        );
+    }
+}
