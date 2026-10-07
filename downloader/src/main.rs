@@ -6,8 +6,8 @@
 use anyhow::Context;
 use downloader::feed::{FeedKey, Version};
 use downloader::{
-    ResumeData, Session, SessionConfig, Settings, Telemetry, TorrentId, TorrentState, data_dir, is_magnet_uri,
-    parse_magnet, parse_torrent, random_peer_id,
+    PauseReason, ResumeData, Session, SessionConfig, Settings, Telemetry, TorrentId, TorrentState, data_dir,
+    is_magnet_uri, parse_magnet, parse_torrent, random_peer_id,
 };
 use midwest_mainline::dht::item::SigningKey;
 use midwest_mainline::types::InfoHash;
@@ -211,8 +211,13 @@ fn report_until_done(session: &mut Session, id: TorrentId, seed: bool, interrupt
             tracing::info!("{} is complete in {}", p.name, p.root);
             return 0;
         }
-        // the session stops a complete torrent once it has seeded to the ratio limit
-        if p.completed && matches!(state, TorrentState::Paused(_)) {
+        if matches!(
+            state,
+            TorrentState::Paused {
+                reason: PauseReason::RatioReached,
+                ..
+            }
+        ) {
             tracing::info!("{} has seeded to the ratio limit", p.name);
             return 0;
         }

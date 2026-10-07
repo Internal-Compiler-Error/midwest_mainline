@@ -57,9 +57,13 @@ pub enum TorrentState {
     /// Running: downloading, or seeding once `Progress::completed`, which is the same thing to
     /// a front end (peers, rates, the pause button) but for the label
     Downloading(Progress),
-    /// Stopped by the user, or by the seeding ratio limit: no connections, files and
-    /// progress kept, ready to `unpause`
-    Paused(Progress),
+    /// Stopped by the user, or by the seeding ratio limit (`reason` says which): no
+    /// connections, files and progress kept, ready to `unpause`
+    Paused {
+        #[serde(flatten)]
+        progress: Progress,
+        reason: PauseReason,
+    },
     /// Waiting for one of `Settings::max_active_downloads` slots; starts by itself
     Queued(Progress),
     /// Re-hashing the files on disk (`recheck`); goes back to downloading or paused after
@@ -79,10 +83,22 @@ impl TorrentState {
     /// queued.
     pub fn progress(&self) -> Option<&Progress> {
         match self {
-            TorrentState::Downloading(p) | TorrentState::Paused(p) | TorrentState::Queued(p) => Some(p),
+            TorrentState::Downloading(p) | TorrentState::Paused { progress: p, .. } | TorrentState::Queued(p) => {
+                Some(p)
+            }
             TorrentState::Resolving { .. } | TorrentState::Checking { .. } | TorrentState::Failed { .. } => None,
         }
     }
+}
+
+/// What stopped a paused torrent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseReason {
+    User,
+    /// it's complete and has uploaded `Settings::seed_ratio_limit` times its size; unpausing
+    /// stops it again at once unless the limit has been raised past its ratio
+    RatioReached,
 }
 
 /// A flat snapshot of download progress, in the units a UI wants to display.
@@ -196,7 +212,7 @@ struct Resolved {
     /// created), and it has been away a while, so a key it follows is polled soon
     resumed: bool,
     /// start paused rather than downloading
-    paused: bool,
+    paused: Option<PauseReason>,
     /// peers already known for it, handed to the swarm right away
     peers: Vec<std::net::SocketAddr>,
     /// one flag per file
@@ -218,7 +234,7 @@ impl Resolved {
             torrent,
             root,
             resumed: false,
-            paused: false,
+            paused: None,
             peers,
             uploaded: 0,
             modes: Modes::default(),
@@ -250,7 +266,11 @@ impl Resolved {
             root: data.root,
             verified: data.verified,
             resumed: true,
-            paused: data.paused,
+            paused: match (data.paused, data.ratio_reached) {
+                (false, _) => None,
+                (true, false) => Some(PauseReason::User),
+                (true, true) => Some(PauseReason::RatioReached),
+            },
             peers: vec![],
             uploaded: data.uploaded,
             modes: data.modes,
@@ -280,13 +300,17 @@ impl Loader {
     }
 }
 
-/// What changes what a torrent is doing; the user's, except `Shutdown`.
+/// What changes what a torrent is doing; the user's, except `Shutdown` and `RatioReached`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Pause,
+    /// a pause by the seeding ratio limit
+    RatioReached,
     Unpause,
     Recheck,
-    Remove { delete_files: bool },
+    Remove {
+        delete_files: bool,
+    },
     Shutdown,
 }
 
@@ -516,13 +540,15 @@ impl TorrentTask {
                     Command::Act(Action::Pause) => pause_asked = Some(true),
                     Command::Act(Action::Unpause) => pause_asked = Some(false),
                     Command::Set(switch) => switched.push(switch),
-                    // there's nothing on disk to check yet
-                    Command::Act(Action::Recheck) => {}
+                    // there's nothing on disk to check yet, nor any ratio
+                    Command::Act(Action::Recheck | Action::RatioReached) => {}
                 },
             }
         };
         let mut resolved = resolved.map(|mut resolved| {
-            resolved.paused = pause_asked.unwrap_or(resolved.paused);
+            if let Some(pause) = pause_asked {
+                resolved.paused = pause.then_some(PauseReason::User);
+            }
             switched.into_iter().for_each(|switch| resolved.switch(switch));
             resolved
         });
@@ -562,7 +588,7 @@ impl TorrentTask {
         });
         tracing::info!("retrying {}", path.display());
         let mut resolved = tokio::task::spawn_blocking(move || Resolved::read(&path)).await??;
-        resolved.paused &= recheck;
+        resolved.paused = resolved.paused.filter(|_| recheck);
         Ok(resolved)
     }
 
@@ -621,13 +647,15 @@ impl TorrentTask {
                     Ok(pause_asked) => {
                         resumed = true;
                         checked = true;
-                        paused = pause_asked.unwrap_or(paused);
+                        if let Some(pause) = pause_asked {
+                            paused = pause.then_some(PauseReason::User);
+                        }
                         continue;
                     }
                     Err(action) => action,
                 }
-            } else if paused {
-                self.wait_while_paused(&torrent, &root, &verified, last_stats.take())
+            } else if let Some(reason) = paused {
+                self.wait_while_paused(&torrent, &root, &verified, last_stats.take(), reason)
                     .await
             } else {
                 match self
@@ -635,7 +663,7 @@ impl TorrentTask {
                     .await
                 {
                     Ok((action, stats)) => {
-                        if action == Action::Pause {
+                        if matches!(action, Action::Pause | Action::RatioReached) {
                             last_stats = stats;
                         }
                         action
@@ -644,8 +672,9 @@ impl TorrentTask {
                 }
             };
             match action {
-                Action::Pause => paused = true,
-                Action::Unpause => paused = false,
+                Action::Pause => paused = Some(PauseReason::User),
+                Action::RatioReached => paused = Some(PauseReason::RatioReached),
+                Action::Unpause => paused = None,
                 Action::Recheck => check = true,
                 Action::Remove { .. } | Action::Shutdown => break action,
             }
@@ -781,7 +810,7 @@ impl TorrentTask {
                         return Some((path.clone(), action == Action::Recheck));
                     }
                 }
-                Some(Action::Pause) | None => {}
+                Some(Action::Pause | Action::RatioReached) | None => {}
             }
         }
     }
@@ -919,7 +948,7 @@ impl TorrentTask {
             // a torrent that comes back already over its ratio stops before waiting for
             // anything to change
             if self.seeded_enough(torrent, &ratio_stats.borrow_and_update()) {
-                break Ok(Action::Pause);
+                break Ok(Action::RatioReached);
             }
             tokio::select! {
                 action = self.controls.next(Some((&self.client, info_hash))) => match action {
@@ -937,12 +966,12 @@ impl TorrentTask {
                         };
                     }
                     if self.seeded_enough(torrent, &ratio_stats.borrow()) {
-                        break Ok(Action::Pause);
+                        break Ok(Action::RatioReached);
                     }
                 }
                 _ = self.settings.changed() => {
                     if self.seeded_enough(torrent, &stats.borrow()) {
-                        break Ok(Action::Pause);
+                        break Ok(Action::RatioReached);
                     }
                 }
             }
@@ -1063,6 +1092,7 @@ impl TorrentTask {
         root: &Path,
         verified: &BitBox<u8, Msb0>,
         last_stats: Option<TorrentSwarmStats>,
+        reason: PauseReason,
     ) -> Action {
         let mut stats = last_stats.unwrap_or_else(|| {
             let wanted = torrent.wanted_pieces(&self.controls.selected.borrow());
@@ -1078,13 +1108,14 @@ impl TorrentTask {
             let _ = self.phase.send(Phase::Paused {
                 shown: self.shown(torrent, root),
                 stats: stats.clone(),
+                reason,
             });
-            let saved = self.save_paused(torrent, root, verified).await;
+            let saved = self.save_paused(torrent, root, verified, reason).await;
             tokio::select! {
                 action = self.controls.next(None) => match action {
                     Some(Action::Pause) | None => {}
                     Some(Action::Shutdown) if !saved => {
-                        self.save_paused(torrent, root, verified).await;
+                        self.save_paused(torrent, root, verified, reason).await;
                         return Action::Shutdown;
                     }
                     Some(action) => return action,
@@ -1097,8 +1128,16 @@ impl TorrentTask {
     }
 
     /// Writes the resume file marked paused; returns whether that worked.
-    async fn save_paused(&mut self, torrent: &Arc<Torrent>, root: &Path, verified: &BitBox<u8, Msb0>) -> bool {
-        let saved = crate::resume::save_paused(torrent, root, &self.resume_dir, self.resume_inputs(), verified).await;
+    async fn save_paused(
+        &mut self,
+        torrent: &Arc<Torrent>,
+        root: &Path,
+        verified: &BitBox<u8, Msb0>,
+        reason: PauseReason,
+    ) -> bool {
+        let inputs = self.resume_inputs();
+        let ratio_reached = reason == PauseReason::RatioReached;
+        let saved = crate::resume::save_paused(torrent, root, &self.resume_dir, inputs, verified, ratio_reached).await;
         if let Some(persisted) = &saved {
             self.persisted = persisted.clone();
         }
@@ -1174,6 +1213,7 @@ enum Phase {
         shown: Shown,
         /// the last stats before the swarm was stopped
         stats: TorrentSwarmStats,
+        reason: PauseReason,
     },
     Queued {
         shown: Shown,
@@ -1869,7 +1909,10 @@ impl Entry {
                 progress.trackers = trackers.borrow().iter().map(tracker_info).collect();
                 TorrentState::Downloading(progress)
             }
-            Phase::Paused { shown, stats } => TorrentState::Paused(self.idle(&shown, &stats)),
+            Phase::Paused { shown, stats, reason } => TorrentState::Paused {
+                progress: self.idle(&shown, &stats),
+                reason,
+            },
             Phase::Queued { shown, stats } => TorrentState::Queued(self.idle(&shown, &stats)),
         }
     }
@@ -2188,9 +2231,8 @@ mod json {
 mod test {
     use super::*;
 
-    #[test]
-    fn fraction_is_clamped_and_total() {
-        let mut p = Progress {
+    fn blank_progress() -> Progress {
+        Progress {
             info_hash: String::new(),
             name: String::new(),
             root: String::new(),
@@ -2210,7 +2252,12 @@ mod test {
             super_seed: false,
             trackers: vec![],
             feed: None,
-        };
+        }
+    }
+
+    #[test]
+    fn fraction_is_clamped_and_total() {
+        let mut p = blank_progress();
         // a zero-piece torrent must not divide by zero
         assert_eq!(p.fraction(), 0.0);
 
@@ -2236,6 +2283,18 @@ mod test {
             json(&resolving),
             serde_json::json!({"kind": "resolving", "source": "s", "elapsed_ms": 1500})
         );
+        let paused = json(&TorrentState::Paused {
+            progress: Progress {
+                name: "n".into(),
+                ..blank_progress()
+            },
+            reason: PauseReason::RatioReached,
+        });
+        assert_eq!(
+            (&paused["kind"], &paused["reason"], &paused["name"]),
+            (&"paused".into(), &"ratio_reached".into(), &"n".into())
+        );
+        assert_eq!(json(&PauseReason::User), "user");
         let tracker = TrackerInfo {
             url: "udp://t".into(),
             state: TrackerState::Failed("timed out".into()),
@@ -2436,11 +2495,14 @@ mod test {
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
 
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         assert!(root.join("session.bin").exists(), "pausing keeps the files");
-        let Some((_, TorrentState::Paused(progress))) = session.torrents().into_iter().find(|(i, _)| *i == id) else {
+        let Some((_, TorrentState::Paused { progress, reason })) =
+            session.torrents().into_iter().find(|(i, _)| *i == id)
+        else {
             panic!()
         };
+        assert_eq!(reason, PauseReason::User);
         assert_eq!((progress.total_pieces, progress.download_bps), (3, 0.0));
         assert_eq!(
             progress.files.len(),
@@ -2457,7 +2519,7 @@ mod test {
         assert!(files[0].paused);
         let ids = session.resume_all();
         assert_eq!(ids.len(), 1);
-        wait_for(&mut session, ids[0], |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, ids[0], |s| matches!(s, Some(TorrentState::Paused { .. })));
         assert!(session.resumable().is_empty(), "resumed torrents aren't offered again");
 
         session.unpause(ids[0]);
@@ -2497,14 +2559,14 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), &root);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
 
         std::fs::write(root.join("session.bin"), [7u8; 40]).unwrap();
         session.recheck(id);
         wait_for(
             &mut session,
             id,
-            |s| matches!(s, Some(TorrentState::Paused(p)) if p.completed),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.completed),
         );
         session.shutdown();
 
@@ -2530,7 +2592,7 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), &root);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         // the data vanishes under a paused torrent; unpausing can't open it
         std::fs::remove_dir_all(&root).unwrap();
         session.unpause(id);
@@ -2563,7 +2625,7 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), &root);
         // straight away, before the task has had a chance to parse the file
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         session.unpause(id);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.shutdown();
@@ -2591,7 +2653,7 @@ mod test {
         let set_mode = |mode| std::fs::set_permissions(&resume_dir, std::fs::Permissions::from_mode(mode)).unwrap();
         set_mode(0o500);
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         std::thread::sleep(Duration::from_millis(200));
         set_mode(0o700);
         session.shutdown();
@@ -2616,7 +2678,7 @@ mod test {
 
         let mut session = Session::new(test_config(&dir)).unwrap();
         let id = session.resume(&path);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         session.unpause(id);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Failed { .. })));
 
@@ -2701,13 +2763,13 @@ mod test {
 
         // only some of it lost: what survived is kept
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         std::fs::write(root.join("session.bin"), [7u8; 16]).unwrap();
         session.recheck(id);
         wait_for(
             &mut session,
             id,
-            |s| matches!(s, Some(TorrentState::Paused(p)) if p.verified_pieces == 1),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.verified_pieces == 1),
         );
         session.unpause(id);
         wait_for(
@@ -2730,7 +2792,7 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), &root);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         session.shutdown();
 
         let mut session = Session::new(test_config(&dir)).unwrap();
@@ -2744,7 +2806,8 @@ mod test {
     }
 
     /// A complete torrent whose lifetime upload total is over the ratio limit stops seeding
-    /// as soon as it starts; raising the limit lets it seed again.
+    /// as soon as it starts, paused by the limit rather than the user, which it still is after
+    /// a restart; raising the limit lets it seed again.
     #[test]
     fn seeding_stops_at_the_ratio_limit() {
         let dir = scratch("ratio");
@@ -2760,15 +2823,34 @@ mod test {
         let path = resume_dir.join(ResumeData::file_name(&torrent.info_hash));
         data.write(&path).unwrap();
 
-        let mut config = test_config(&dir);
-        config.settings.seed_ratio_limit = 1.5;
-        let mut session = Session::new(config).unwrap();
+        let config = || {
+            let mut config = test_config(&dir);
+            config.settings.seed_ratio_limit = 1.5;
+            config
+        };
+        let mut session = Session::new(config()).unwrap();
         let id = session.resume(&path);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
-        let Some((_, TorrentState::Paused(progress))) = session.torrents().into_iter().find(|(i, _)| *i == id) else {
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
+        let Some((_, TorrentState::Paused { progress, reason })) =
+            session.torrents().into_iter().find(|(i, _)| *i == id)
+        else {
             panic!()
         };
         assert_eq!((progress.uploaded, progress.ratio()), (80, 2.0));
+        assert_eq!(reason, PauseReason::RatioReached);
+        session.shutdown();
+
+        let mut session = Session::new(config()).unwrap();
+        let id = session.resume_all()[0];
+        wait_for(&mut session, id, |s| {
+            matches!(
+                s,
+                Some(TorrentState::Paused {
+                    reason: PauseReason::RatioReached,
+                    ..
+                })
+            )
+        });
 
         let mut settings = session.settings();
         settings.seed_ratio_limit = 3.0;
@@ -2947,13 +3029,13 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), &root);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         session.shutdown();
         std::fs::rename(&root, &elsewhere).unwrap();
 
         let mut session = Session::new(test_config(&dir)).unwrap();
         let ids = session.resume_all();
-        wait_for(&mut session, ids[0], |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, ids[0], |s| matches!(s, Some(TorrentState::Paused { .. })));
         session.unpause(ids[0]);
         wait_for(&mut session, ids[0], |s| matches!(s, Some(TorrentState::Failed { .. })));
         // nothing to retry with yet: it fails again, and the resume file is still there
@@ -2988,7 +3070,7 @@ mod test {
             |s| matches!(s, Some(TorrentState::Downloading(p)) if p.sequential && p.super_seed),
         );
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         session.shutdown();
 
         let mut session = Session::new(test_config(&dir)).unwrap();
@@ -2996,7 +3078,7 @@ mod test {
         wait_for(
             &mut session,
             ids[0],
-            |s| matches!(s, Some(TorrentState::Paused(p)) if p.sequential && p.super_seed),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.sequential && p.super_seed),
         );
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
@@ -3012,14 +3094,14 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
 
         session.set_sequential(id, true);
         session.select_files(id, vec![false]);
         wait_for(
             &mut session,
             id,
-            |s| matches!(s, Some(TorrentState::Paused(p)) if p.sequential && !p.files[0].selected),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.sequential && !p.files[0].selected),
         );
         let path = list_resume_files(&dir.join("resume"))[0].path.clone();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -3066,7 +3148,7 @@ mod test {
         wait_for(
             &mut session,
             id,
-            |s| matches!(s, Some(TorrentState::Paused(p)) if p.feed.as_ref() == Some(&feed)),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.feed.as_ref() == Some(&feed)),
         );
         session.shutdown();
         assert_eq!(ResumeData::read(&path).unwrap().feed, Some(feed));
@@ -3275,7 +3357,7 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), &root);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.pause(id);
-        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused(_))));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         std::fs::write(root.join("session.bin"), [7u8; 40]).unwrap();
 
         let dup = session.add(torrent_file.display().to_string(), &root);
@@ -3286,7 +3368,7 @@ mod test {
         wait_for(
             &mut session,
             id,
-            |s| matches!(s, Some(TorrentState::Paused(p)) if p.completed),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.completed),
         );
         session.shutdown();
         assert_eq!(Session::new(test_config(&dir)).unwrap().resumable().len(), 1);

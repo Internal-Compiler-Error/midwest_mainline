@@ -42,6 +42,8 @@ pub struct ResumeData {
     pub verified: BitBox<u8, Msb0>,
     /// the user paused it; resuming the session leaves it paused rather than starting it
     pub paused: bool,
+    /// with `paused`: it was the seeding ratio limit that stopped it, not the user
+    pub ratio_reached: bool,
     /// one flag per file, whether the user wants it; stored as the indices of the ones they
     /// don't (`skip`)
     pub selected: Vec<bool>,
@@ -75,6 +77,7 @@ impl ResumeData {
             root: std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf()),
             verified: verified.to_bitvec().into_boxed_bitslice(),
             paused: false,
+            ratio_reached: false,
             modes: Modes::default(),
             selected: vec![true; torrent.files.len()],
             uploaded: 0,
@@ -124,6 +127,7 @@ impl ResumeData {
         if let Some(layers) = &self.piece_layers {
             dict.raw(b"piece layers", layers);
         }
+        dict.flag(b"ratio reached", self.paused && self.ratio_reached);
         dict.bytes(b"root", self.root.as_os_str().as_encoded_bytes());
         dict.flag(b"sequential", self.modes.sequential);
         if self.selected.contains(&false) {
@@ -172,6 +176,7 @@ impl ResumeData {
         let root = PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(root));
         let mut flag = |key: &[u8]| matches!(dict.remove(key), Some(BencodeItemView::Integer(1)));
         let paused = flag(b"paused");
+        let ratio_reached = paused && flag(b"ratio reached");
         let modes = Modes {
             sequential: flag(b"sequential"),
             super_seed: flag(b"super seed"),
@@ -231,6 +236,7 @@ impl ResumeData {
             root,
             verified: verified.into_boxed_bitslice(),
             paused,
+            ratio_reached,
             selected,
             uploaded,
             modes,
@@ -470,17 +476,20 @@ pub(crate) async fn keep_saving(
     save_every(torrent, root, stats, inputs, dir, shutdown, (SETTLE, COUNTERS)).await
 }
 
-/// Writes `dir/<info hash>.resume` once, marked paused, for a torrent stopped at `verified`.
-/// Returns the bitfield the file holds afterwards, or `None` if the write failed.
+/// Writes `dir/<info hash>.resume` once, marked paused (by the ratio limit with
+/// `ratio_reached`), for a torrent stopped at `verified`. Returns the bitfield the file holds
+/// afterwards, or `None` if the write failed.
 pub(crate) async fn save_paused(
     torrent: &Arc<Torrent>,
     root: &Path,
     dir: &Path,
     inputs: ResumeInputs,
     verified: &BitSlice<u8, Msb0>,
+    ratio_reached: bool,
 ) -> Option<BitBox<u8, Msb0>> {
     let mut data = inputs.snapshot(verified, 0).to_data(torrent, root);
     data.paused = true;
+    data.ratio_reached = ratio_reached;
     let path = dir.join(ResumeData::file_name(&torrent.info_hash));
     save_in_background(torrent, &path, data, &inputs.persisted).await
 }
@@ -810,6 +819,12 @@ mod test {
             ..data.clone()
         };
         assert!(ResumeData::decode(&paused.encode()).unwrap().paused);
+        let by_ratio = ResumeData {
+            ratio_reached: true,
+            ..paused.clone()
+        };
+        assert_eq!(ResumeData::decode(&by_ratio.encode()).unwrap(), by_ratio);
+        assert!(!paused.encode().windows(13).any(|w| w == b"ratio reached"));
 
         let skipping = ResumeData {
             selected: vec![false],

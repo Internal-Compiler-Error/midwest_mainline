@@ -91,10 +91,15 @@ export function peerFlags(p: Peer): string {
   return flags
 }
 
+/** What stopped a paused torrent: the user, or the seed ratio limit (it's complete and has
+ * uploaded `seed_ratio_limit` times its size; unpausing stops it again unless the limit is
+ * raised past its ratio). */
+export type PauseReason = 'user' | 'ratio_reached'
+
 export type TorrentRow = { id: TorrentId } & (
   | { kind: 'resolving'; source: string; elapsed_ms: number }
   | ({ kind: 'downloading' } & Progress)
-  | ({ kind: 'paused' } & Progress)
+  | ({ kind: 'paused'; reason: PauseReason } & Progress)
   | ({ kind: 'queued' } & Progress)
   | { kind: 'checking'; name: string; checked_pieces: number; total_pieces: number }
   | { kind: 'failed'; source: string; error: string }
