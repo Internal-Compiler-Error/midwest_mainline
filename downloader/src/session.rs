@@ -426,6 +426,9 @@ struct FeedUpdate {
     /// the predecessor's file selection and modes, carried over
     selected: Vec<bool>,
     modes: Modes,
+    /// told whether the update took over; dropped untold if it never resolved, for the
+    /// predecessor to follow on
+    taken: tokio::sync::oneshot::Sender<bool>,
 }
 
 type Claimed = Arc<Claims>;
@@ -1042,7 +1045,8 @@ impl TorrentTask {
 
     /// Polls the key the torrent follows (BEP 46), if it follows one, until it names a newer
     /// version, which goes to the session to add; once that resolves, this torrent is marked
-    /// superseded and only seeds. Stops when the returned guard is dropped.
+    /// superseded and only seeds. One that fails to resolve is asked for again at a later
+    /// poll. Stops when the returned guard is dropped.
     fn follow(&self, torrent: &Arc<Torrent>, root: &Path, soon: bool) -> Option<tokio_util::sync::DropGuard> {
         let feed = self.feed.borrow().clone().filter(|f| f.superseded.is_none())?;
         let stop = CancellationToken::new();
@@ -1061,30 +1065,42 @@ impl TorrentTask {
                     feed_tx.send_replace(Some(feed));
                 }
             };
+            let hand_off = |found: Found| {
+                let update = found.version.info_hash;
+                tracing::info!(
+                    "{}: its BEP 46 key {} is at seq {} now, naming {update}; adding that",
+                    torrent.name,
+                    feed.key.public_hex(),
+                    found.seq,
+                );
+                bus.emit(Event::TorrentUpdateFound {
+                    info_hash: torrent.info_hash,
+                    update,
+                    seq: found.seq,
+                });
+                let (taken_tx, taken) = tokio::sync::oneshot::channel();
+                let sent = updates.send(FeedUpdate {
+                    previous: torrent.clone(),
+                    root: root.clone(),
+                    key: feed.key.clone(),
+                    found,
+                    previous_feed: feed_tx.clone(),
+                    selected: selected.borrow().clone(),
+                    modes: *modes.borrow(),
+                    taken: taken_tx,
+                });
+                let name = torrent.name.clone();
+                async move {
+                    let took = sent.is_ok() && taken.await.unwrap_or(false);
+                    if !took {
+                        tracing::info!("{name}: its update {update} didn't resolve; asking the key again later");
+                    }
+                    took
+                }
+            };
             let schedule = crate::feed::Schedule::standard(!soon);
-            let found = crate::feed::follow(dht, feed_tx.subscribe(), set, torrent.info_hash, schedule).await?;
-            tracing::info!(
-                "{}: its BEP 46 key {} is at seq {} now, naming {}; adding that",
-                torrent.name,
-                feed.key.public_hex(),
-                found.seq,
-                found.version.info_hash
-            );
-            bus.emit(Event::TorrentUpdateFound {
-                info_hash: torrent.info_hash,
-                update: found.version.info_hash,
-                seq: found.seq,
-            });
-            let _ = updates.send(FeedUpdate {
-                previous: torrent,
-                root,
-                key: feed.key,
-                found,
-                previous_feed: feed_tx,
-                selected: selected.borrow().clone(),
-                modes: *modes.borrow(),
-            });
-            Some(())
+            let info_hash = torrent.info_hash;
+            crate::feed::follow(dht, feed_tx.subscribe(), set, info_hash, schedule, hand_off).await;
         };
         tokio::spawn(stop.clone().run_until_cancelled_owned(follow));
         Some(stop.drop_guard())
@@ -1511,9 +1527,8 @@ impl Session {
     /// watch [`Session::torrents`] for what happens next. Adding a torrent that's already in
     /// the session shows up as a failed entry, not a second copy.
     ///
-    /// A magnet for a torrent whose entry has failed is taken as asking for it again: an
-    /// entry with a resume file is rechecked (downloading whatever went missing, in its own
-    /// root) and its id returned; one without is dropped, its files left alone, for the new one.
+    /// A magnet for a torrent whose entry has failed is taken as asking for it again, see
+    /// `retry_failed`.
     pub fn add(&mut self, source: impl Into<String>, root: impl Into<PathBuf>) -> TorrentId {
         let source = source.into();
         let root = root.into();
@@ -1522,17 +1537,8 @@ impl Session {
         }
         let magnet = crate::magnet::parse_magnet(&source).ok();
         let info_hash = magnet.as_ref().map(|m| m.info_hash);
-        if let Some(info_hash) = info_hash
-            && let Some(failed) = self.failed_holder(info_hash)
-        {
-            if self.resume_dir.join(ResumeData::file_name(&info_hash)).exists() {
-                self.recheck(failed);
-                return failed;
-            }
-            if let Some(entry) = self.torrents.remove(&failed) {
-                self.claimed.leaving(failed);
-                let _ = entry.commands.send(Command::Act(Action::Shutdown));
-            }
+        if let Some(retried) = info_hash.and_then(|info_hash| self.retry_failed(info_hash)) {
+            return retried;
         }
         let loader = self.loader();
         self.launch(source.clone(), info_hash, None, |cancel| async move {
@@ -1570,7 +1576,8 @@ impl Session {
 
     /// Adds the newer version a followed key named, next to its predecessor (in a directory of
     /// its own if the names clash), starting from whichever of the predecessor's files it
-    /// shares. Nothing happens if the session has it already.
+    /// shares. Nothing happens if the session has it already, unless as a failed entry,
+    /// which is retried like a magnet for it would be.
     fn add_update(&mut self, update: FeedUpdate) -> Option<TorrentId> {
         let FeedUpdate {
             previous,
@@ -1580,19 +1587,22 @@ impl Session {
             previous_feed,
             selected,
             modes,
+            taken,
         } = update;
         let supersede = move |seq| {
             previous_feed.send_modify(|feed| {
                 if let Some(feed) = feed {
                     feed.superseded = Some(seq);
                 }
-            })
+            });
+            let _ = taken.send(true);
         };
         let info_hash = found.version.info_hash;
-        if self.torrents.values().any(|e| e.info_hash() == Some(info_hash)) {
+        let retried = self.retry_failed(info_hash);
+        if retried.is_some() || self.torrents.values().any(|e| e.info_hash() == Some(info_hash)) {
             tracing::info!("{info_hash}, the BEP 46 update of {}, is here already", previous.name);
             supersede(found.seq);
-            return None;
+            return retried;
         }
         let source = crate::feed::magnet_uri(
             &key,
@@ -1738,6 +1748,22 @@ impl Session {
             self.claimed.leaving(id);
             let _ = entry.commands.send(Command::Act(Action::Remove { delete_files }));
         }
+    }
+
+    /// Takes a failed entry holding `info_hash`, if there is one, as asked for again: one with
+    /// a resume file is rechecked (downloading whatever went missing, in its own root) and its
+    /// id returned; one without is dropped, its files left alone, to make way for a new one.
+    fn retry_failed(&mut self, info_hash: InfoHash) -> Option<TorrentId> {
+        let failed = self.failed_holder(info_hash)?;
+        if self.resume_dir.join(ResumeData::file_name(&info_hash)).exists() {
+            self.recheck(failed);
+            return Some(failed);
+        }
+        if let Some(entry) = self.torrents.remove(&failed) {
+            self.claimed.leaving(failed);
+            let _ = entry.commands.send(Command::Act(Action::Shutdown));
+        }
+        None
     }
 
     /// The failed entry that has `info_hash` to itself, if one does.
@@ -3246,6 +3272,50 @@ mod test {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// What a predecessor following a key hands the session when the key names `info_hash`,
+    /// with the predecessor's feed and where it hears back whether the update took.
+    fn feed_update(
+        previous: &Arc<Torrent>,
+        root: PathBuf,
+        info_hash: InfoHash,
+    ) -> (
+        FeedUpdate,
+        watch::Sender<Option<Feed>>,
+        tokio::sync::oneshot::Receiver<bool>,
+    ) {
+        let signing = midwest_mainline::dht::item::SigningKey::from_bytes(&[1; 32]);
+        let version = crate::feed::Version::v1(info_hash);
+        let value = crate::feed::item_value(&version);
+        let previous_feed = watch::channel(Some(Feed {
+            key: FeedKey::of(&signing, b""),
+            seq: Some(1),
+            superseded: None,
+        }))
+        .0;
+        let (taken, told) = tokio::sync::oneshot::channel();
+        let update = FeedUpdate {
+            previous: previous.clone(),
+            root,
+            key: FeedKey::of(&signing, b""),
+            found: Found {
+                seq: 2,
+                version,
+                item: midwest_mainline::dht::item::MutableItem {
+                    key: signing.verifying_key().to_bytes(),
+                    salt: vec![],
+                    seq: 2,
+                    sig: midwest_mainline::dht::item::sign(&signing, b"", 2, &value),
+                    value,
+                },
+            },
+            previous_feed: previous_feed.clone(),
+            selected: vec![true; previous.files.len()],
+            modes: Modes::default(),
+            taken,
+        };
+        (update, previous_feed, told)
+    }
+
     /// A newer version a key names joins the session as an entry of its own, once; its
     /// predecessor is superseded only once the newer one has resolved
     #[test]
@@ -3256,53 +3326,15 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         let previous = Arc::new(crate::parse_torrent(&std::fs::read(&torrent_file).unwrap()).unwrap());
-        let signing = midwest_mainline::dht::item::SigningKey::from_bytes(&[1; 32]);
-        let update = |info_hash: InfoHash, previous_feed: watch::Sender<Option<Feed>>| {
-            let version = crate::feed::Version::v1(info_hash);
-            let value = crate::feed::item_value(&version);
-            FeedUpdate {
-                previous: previous.clone(),
-                root: dir.join("downloads"),
-                key: FeedKey::of(&signing, b""),
-                found: Found {
-                    seq: 2,
-                    version,
-                    item: midwest_mainline::dht::item::MutableItem {
-                        key: signing.verifying_key().to_bytes(),
-                        salt: vec![],
-                        seq: 2,
-                        sig: midwest_mainline::dht::item::sign(&signing, b"", 2, &value),
-                        value,
-                    },
-                },
-                previous_feed,
-                selected: vec![true],
-                modes: Modes::default(),
-            }
-        };
-        let following = || {
-            watch::channel(Some(Feed {
-                key: FeedKey::of(&signing, b""),
-                seq: Some(1),
-                superseded: None,
-            }))
-            .0
-        };
-        let here_already = following();
-        session
-            .updates
-            .0
-            .send(update(previous.info_hash, here_already.clone()))
-            .unwrap();
+
+        let (update, here_already, told) = feed_update(&previous, dir.join("downloads"), previous.info_hash);
+        session.updates.0.send(update).unwrap();
         assert_eq!(session.torrents().len(), 1, "the session has that one already");
         assert_eq!(here_already.borrow().as_ref().unwrap().superseded, Some(2));
+        assert_eq!(told.blocking_recv(), Ok(true));
 
-        let unresolved = following();
-        session
-            .updates
-            .0
-            .send(update(InfoHash([5; 20]), unresolved.clone()))
-            .unwrap();
+        let (update, unresolved, mut told) = feed_update(&previous, dir.join("downloads"), InfoHash([5; 20]));
+        session.updates.0.send(update).unwrap();
         let torrents = session.torrents();
         assert_eq!(torrents.len(), 2);
         let (_, added) = &torrents[1];
@@ -3319,6 +3351,33 @@ mod test {
             None,
             "while the update resolves, its predecessor is still the follower"
         );
+        assert!(told.try_recv().is_err());
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An update that never resolves leaves its predecessor following the key, told so; when
+    /// the key names it again it's tried afresh, not added as a second failed entry.
+    #[test]
+    fn an_update_that_fails_leaves_its_predecessor_following() {
+        let dir = scratch("update-fails");
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        // no trackers and no DHT: its metadata can't be fetched
+        let info = crate::torrent::fixtures::info("pkg", &[(&["f"][..], vec![1; 3])], 16384, true);
+        let previous = Arc::new(crate::parse_torrent(&crate::metadata::build_torrent_file(&info, &[])).unwrap());
+
+        let (update, following, told) = feed_update(&previous, dir.join("downloads"), InfoHash([5; 20]));
+        session.updates.0.send(update).unwrap();
+        let failed = session.torrents()[0].0;
+        wait_for(&mut session, failed, |s| matches!(s, Some(TorrentState::Failed { .. })));
+        assert!(told.blocking_recv().is_err(), "the predecessor hears it didn't take");
+        assert_eq!(following.borrow().as_ref().unwrap().superseded, None);
+
+        let (update, _following, _told) = feed_update(&previous, dir.join("downloads"), InfoHash([5; 20]));
+        session.updates.0.send(update).unwrap();
+        let torrents = session.torrents();
+        assert_eq!(torrents.len(), 1, "{torrents:?}");
+        assert_ne!(torrents[0].0, failed);
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }

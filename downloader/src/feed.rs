@@ -320,24 +320,30 @@ impl Schedule {
 
 /// Polls `feed`'s key for as long as the torrent `current` follows it, putting each item found
 /// again to keep it alive. A higher seq that names `current` too only moves the feed's seq on;
-/// one that names another torrent is returned, for the caller to hand off. Returns `None` if
-/// there's no DHT or the feed was superseded or dropped.
-pub(crate) async fn follow(
+/// one that names another torrent goes to `hand_off`, which says whether the newer version
+/// took over. One that didn't (its metadata never came, say) is handed off again at a later
+/// poll, backing off as after polls that found nothing. Returns once a hand-off took, or if
+/// there's no DHT, or the feed was superseded or dropped.
+pub(crate) async fn follow<HandOff: Future<Output = bool>>(
     dht: DhtWatch,
     feed: watch::Receiver<Option<Feed>>,
     feed_tx: impl Fn(Feed),
     current: InfoHash,
     schedule: Schedule,
-) -> Option<Found> {
-    let clients = clients(dht).await.ok()?;
+    mut hand_off: impl FnMut(Found) -> HandOff,
+) {
+    let Ok(clients) = clients(dht).await else {
+        return;
+    };
     let mut wait = schedule.first;
     let mut failures = 0;
     loop {
         tokio::time::sleep(wait).await;
-        let mut following = feed.borrow().clone().filter(|f| f.superseded.is_none())?;
+        let Some(mut following) = feed.borrow().clone().filter(|f| f.superseded.is_none()) else {
+            return;
+        };
         match lookup(&clients, &following.key, None).await {
             Some(found) if following.seq.is_none_or(|seq| found.seq >= seq) => {
-                failures = 0;
                 let stored = keep_alive(&clients, &found.item).await;
                 tracing::debug!(
                     "BEP 46 key {} at seq {}, put again at {stored} nodes",
@@ -345,11 +351,16 @@ pub(crate) async fn follow(
                     found.seq
                 );
                 if found.version.info_hash != current {
-                    return Some(found);
-                }
-                if following.seq != Some(found.seq) {
-                    following.seq = Some(found.seq);
-                    feed_tx(following);
+                    if hand_off(found).await {
+                        return;
+                    }
+                    failures += 1;
+                } else {
+                    failures = 0;
+                    if following.seq != Some(found.seq) {
+                        following.seq = Some(found.seq);
+                        feed_tx(following);
+                    }
                 }
             }
             // older than what we follow: a node that missed the newer puts
@@ -519,8 +530,11 @@ mod test {
             poll: Duration::from_millis(100),
             retry: Duration::from_millis(100),
         };
+        // the first hand-off doesn't take, so the version is handed off again
+        let (handed_tx, mut handed) = tokio::sync::mpsc::unbounded_channel();
         let following = tokio::spawn({
             let feed_tx = feed_tx.clone();
+            let mut attempts = 0;
             follow(
                 dht.clone(),
                 feed_rx.clone(),
@@ -529,6 +543,11 @@ mod test {
                 },
                 first.info_hash,
                 schedule,
+                move |found| {
+                    attempts += 1;
+                    handed_tx.send(found).unwrap();
+                    std::future::ready(attempts > 1)
+                },
             )
         });
         let mut seqs = feed_rx.clone();
@@ -543,12 +562,15 @@ mod test {
 
         let published = publish(&pub_clients, &signing, b"salt", &second).await.unwrap();
         assert_eq!(published.seq, 2);
-        let update = tokio::time::timeout(Duration::from_secs(10), following)
+        tokio::time::timeout(Duration::from_secs(10), following)
             .await
             .unwrap()
-            .unwrap()
             .unwrap();
-        assert_eq!((update.seq, update.version), (2, second));
+        for _ in 0..2 {
+            let update = handed.recv().await.unwrap();
+            assert_eq!((update.seq, update.version), (2, second));
+        }
+        assert!(handed.try_recv().is_err(), "a hand-off that took ends the following");
 
         // a superseded feed isn't followed
         feed_tx.send_replace(Some(Feed {
@@ -556,11 +578,15 @@ mod test {
             seq: Some(1),
             superseded: Some(2),
         }));
-        let stopped = follow(dht, feed_rx, |_| {}, first.info_hash, schedule);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), stopped).await.unwrap(),
-            None
+        let stopped = follow(
+            dht,
+            feed_rx,
+            |_| {},
+            first.info_hash,
+            schedule,
+            |_| async { panic!("handed off") },
         );
+        tokio::time::timeout(Duration::from_secs(5), stopped).await.unwrap();
         drop(dht_tx);
         std::fs::remove_dir_all(&dir).unwrap();
     }
