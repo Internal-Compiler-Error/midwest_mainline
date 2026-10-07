@@ -394,8 +394,8 @@ struct TorrentTask {
     controls: Controls,
     /// the session's active-download slots, see `Settings::max_active_downloads`
     slots: Arc<Slots>,
-    /// known before resolving for a magnet or a resume file; names the resume file to
-    /// delete if removal comes before the torrent is known
+    /// known before resolving for a magnet or a resume file (read first thing, see `run`);
+    /// names the resume file to delete if removal comes before the torrent is known
     info_hash: Option<InfoHash>,
     /// the resume file this came from, if it did: what a failed torrent is retried from
     /// when its info hash isn't known (the file doesn't parse)
@@ -510,6 +510,18 @@ impl TorrentTask {
         F: FnOnce(CancellationToken) -> Fut,
         Fut: Future<Output = anyhow::Result<Resolved>>,
     {
+        if self.info_hash.is_none()
+            && let Some(path) = self.resume_path.clone()
+        {
+            let read = tokio::task::spawn_blocking(move || ResumeSummary::read(&path)).await;
+            self.info_hash = read.ok().and_then(Result::ok).map(|summary| summary.info_hash);
+            let known = self.info_hash;
+            self.phase.send_modify(|phase| {
+                if let Phase::Resolving { info_hash, .. } = phase {
+                    *info_hash = known;
+                }
+            });
+        }
         // a magnet or resume file names its torrent up front, so a duplicate fails at once
         let mut claim = None;
         if let Some(info_hash) = self.info_hash {
@@ -591,6 +603,7 @@ impl TorrentTask {
     async fn reload(&mut self, path: PathBuf, recheck: bool) -> anyhow::Result<Resolved> {
         let _ = self.phase.send(Phase::Resolving {
             started: Instant::now(),
+            info_hash: self.info_hash,
         });
         tracing::info!("retrying {}", path.display());
         let mut resolved = tokio::task::spawn_blocking(move || Resolved::read(&path)).await??;
@@ -1239,6 +1252,8 @@ impl Shown {
 enum Phase {
     Resolving {
         started: Instant,
+        /// once known, for a resume file `Session::resume` left to the task to read
+        info_hash: Option<InfoHash>,
     },
     Downloading {
         shown: Shown,
@@ -1300,8 +1315,8 @@ pub struct SessionStatus {
 /// The session's side of one torrent; the task that actually runs it holds the other side.
 struct Entry {
     source: String,
-    /// known up front for a resume file or a magnet, so `resumable` can leave running
-    /// torrents out; a `.torrent` file's is only known once it has been parsed
+    /// known up front for a magnet and `resume_all`'s resume files, so `resumable` can leave
+    /// running torrents out; see `Entry::info_hash` for the rest
     info_hash: Option<InfoHash>,
     phase: watch::Receiver<Phase>,
     commands: mpsc::UnboundedSender<Command>,
@@ -1641,14 +1656,13 @@ impl Session {
     /// Picks a download back up from a resume file (see `ResumeData`), in the root it was
     /// started in. A torrent that was paused when its file was last written comes back paused.
     /// One that fails, even for a file that doesn't parse, stays listed as failed, and unpause
-    /// or recheck tries the file again.
+    /// or recheck tries the file again. The file is read by the torrent's task, not here.
     pub fn resume(&mut self, path: impl AsRef<Path>) -> TorrentId {
-        let path = path.as_ref().to_path_buf();
-        let info_hash = ResumeSummary::read(&path).ok().map(|s| s.info_hash);
-        self.resume_known(path, info_hash)
+        self.resume_known(path.as_ref().to_path_buf(), None)
     }
 
-    /// `resume` for a file whose info hash has been read already, if it could be.
+    /// `resume` for a file whose info hash has been read already, if it could be; the task
+    /// reads it again if not.
     fn resume_known(&mut self, path: PathBuf, info_hash: Option<InfoHash>) -> TorrentId {
         self.launch(
             path.display().to_string(),
@@ -1671,7 +1685,7 @@ impl Session {
     /// already in the session. What a client does at startup. A file that doesn't parse
     /// becomes a failed entry with the reason, rather than the torrent silently vanishing.
     pub fn resume_all(&mut self) -> Vec<TorrentId> {
-        let sources: HashSet<String> = self.torrents.values().map(|e| e.source.clone()).collect();
+        let sources = self.sources();
         let running: HashSet<InfoHash> = self.torrents.values().filter_map(Entry::info_hash).collect();
         let (readable, broken): (Vec<_>, Vec<_>) = scan_resume_files(&self.resume_dir)
             .into_iter()
@@ -1679,7 +1693,9 @@ impl Session {
         let mut readable: Vec<ResumeSummary> = readable
             .into_iter()
             .filter_map(|(_, read)| read.ok())
-            .filter(|summary| !running.contains(&summary.info_hash))
+            .filter(|summary| {
+                !running.contains(&summary.info_hash) && !sources.contains(&summary.path.display().to_string())
+            })
             .collect();
         readable.sort_by(|a, b| a.name.cmp(&b.name));
         let mut ids: Vec<TorrentId> = readable
@@ -1696,11 +1712,18 @@ impl Session {
 
     /// The resume files in this session's resume dir for torrents it isn't running.
     pub fn resumable(&self) -> Vec<ResumeSummary> {
+        let sources = self.sources();
         let running: HashSet<InfoHash> = self.torrents.values().filter_map(Entry::info_hash).collect();
         list_resume_files(&self.resume_dir)
             .into_iter()
-            .filter(|f| !running.contains(&f.info_hash))
+            .filter(|f| !running.contains(&f.info_hash) && !sources.contains(&f.path.display().to_string()))
             .collect()
+    }
+
+    /// What the entries were added from; for a resume file whose task hasn't read it yet,
+    /// the only sign it's in the session.
+    fn sources(&self) -> HashSet<String> {
+        self.torrents.values().map(|e| e.source.clone()).collect()
     }
 
     /// Stops a torrent's connections and announces, keeping its files and progress. Only a
@@ -1801,6 +1824,7 @@ impl Session {
 
         let (phase_tx, phase_rx) = watch::channel(Phase::Resolving {
             started: Instant::now(),
+            info_hash,
         });
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
         self.torrents.insert(
@@ -1919,10 +1943,12 @@ impl Drop for Session {
 }
 
 impl Entry {
-    /// Known up front for a magnet or a resume file, and for anything else once it's running.
+    /// Known up front for a magnet, for a resume file once its task has read it, and for
+    /// anything else once it's running.
     fn info_hash(&self) -> Option<InfoHash> {
         self.info_hash.or_else(|| match &*self.phase.borrow() {
             Phase::Failed { holds, .. } => *holds,
+            Phase::Resolving { info_hash, .. } => *info_hash,
             phase => phase.torrent().map(|t| t.info_hash),
         })
     }
@@ -1934,7 +1960,7 @@ impl Entry {
                 source: self.source.clone(),
                 error,
             },
-            Phase::Resolving { started } => TorrentState::Resolving {
+            Phase::Resolving { started, .. } => TorrentState::Resolving {
                 source: self.source.clone(),
                 elapsed: started.elapsed(),
             },
@@ -2735,6 +2761,9 @@ mod test {
 
         let mut session = Session::new(test_config(&dir)).unwrap();
         let id = session.resume(&path);
+        // whether or not its task has read the file yet
+        assert!(session.resumable().is_empty());
+        assert!(session.resume_all().is_empty(), "resumed once");
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         session.unpause(id);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Failed { .. })));
@@ -2947,6 +2976,43 @@ mod test {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `resume` returns at once, whatever the file is like to read: here a pipe that gives
+    /// nothing for a second, then junk.
+    #[test]
+    fn resume_leaves_reading_the_file_to_the_task() {
+        let dir = scratch("resume-slow");
+        let fifo = dir.join("slow.resume");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::thread::spawn({
+            let fifo = fifo.clone();
+            move || {
+                std::thread::sleep(Duration::from_secs(1));
+                // one writer for each time the file is opened for reading
+                while let Ok(mut pipe) = File::options().write(true).open(&fifo) {
+                    let _ = std::io::Write::write_all(&mut pipe, b"junk");
+                }
+            }
+        });
+
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let started = Instant::now();
+        let id = session.resume(&fifo);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Failed { .. })));
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }
