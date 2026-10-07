@@ -120,6 +120,8 @@ const QUESTIONABLE_AFTER: Duration = Duration::from_secs(15 * 60);
 const REFRESH_PER_BUCKET: usize = 32;
 /// How often at most the table's changes are written out, as one transaction
 const PERSIST_EVERY: Duration = Duration::from_secs(1);
+/// How long `flush` waits for a write: one batch, unless the database is busy
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Changes that make a batch be written early
 const PERSIST_BATCH: usize = 4096;
 /// Pings at once to nodes that would join the table if they answered (see `vet`)
@@ -250,7 +252,6 @@ fn prefix_range(target: &NodeId, prefix: usize) -> (NodeId, NodeId) {
 enum Change {
     Node(NodeId, Option<Contact>),
     /// write what's pending now, and say so
-    #[cfg(test)]
     Flush(std_mpsc::Sender<()>),
 }
 
@@ -266,7 +267,6 @@ fn persist(db: Db, table: i32, our_id: NodeId, changes: std_mpsc::Receiver<Chang
                 Change::Node(id, contact) => {
                     batch.insert(id, contact);
                 }
-                #[cfg(test)]
                 Change::Flush(done) => {
                     write(&db, table, &our_id, std::mem::take(&mut batch));
                     let _ = done.send(());
@@ -440,6 +440,15 @@ impl RoutingTable {
 
     fn nodes(&self) -> std::sync::MutexGuard<'_, Nodes> {
         self.nodes.lock().unwrap()
+    }
+
+    /// Writes what the table changed so far out now, rather than within the second, and waits
+    /// for that (`FLUSH_TIMEOUT` at most)
+    pub fn flush(&self) {
+        let (done, flushed) = std_mpsc::channel();
+        if self.changes.send(Change::Flush(done)).is_ok() && flushed.recv_timeout(FLUSH_TIMEOUT).is_err() {
+            warn!("the routing table's last changes may not be saved");
+        }
     }
 
     /// Writes `id` as `contact` (or its removal) out, in the next batch
@@ -828,13 +837,6 @@ mod tests {
 
         fn last_heard(&self, id: &NodeId, at: i64) {
             self.nodes().by_id.get_mut(id).expect("in the table").last_contacted = at;
-        }
-
-        /// Waits for what the table changed so far to be written out
-        fn flush(&self) {
-            let (done, flushed) = std_mpsc::channel();
-            self.changes.send(Change::Flush(done)).unwrap();
-            flushed.recv().unwrap();
         }
     }
 

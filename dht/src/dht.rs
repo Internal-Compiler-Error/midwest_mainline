@@ -553,6 +553,19 @@ impl DhtSession {
     pub fn handle(&self) -> DhtClient {
         self.client.clone()
     }
+
+    /// Saves the routing table's latest changes now; they're otherwise written within a
+    /// second. For a process on its way out that won't drop the session; dropping it saves them
+    /// too. Blocks on the database, briefly.
+    pub fn flush(&self) {
+        self.routing_table.flush();
+    }
+}
+
+impl Drop for DhtSession {
+    fn drop(&mut self) {
+        self.flush();
+    }
 }
 
 #[cfg(test)]
@@ -831,6 +844,26 @@ mod lifecycle_tests {
         }
         assert!(answered, "the ping waited behind the flood");
         drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_routing_tables_last_changes_are_saved_when_the_session_goes() {
+        let dir = scratch_dir("flush");
+        let db = dir.join("dht.db");
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let session = DhtSession::with_stable_id(socket, None, db.to_str().unwrap()).unwrap();
+        // a task of the node's still holds the table, as one does while the process exits
+        let table = session.routing_table.clone();
+        session
+            .routing_table
+            .add(NodeId([0xAB; 20]), "10.0.0.1:6881".parse().unwrap());
+        drop(session);
+
+        let mut conn = SqliteConnection::establish(db.to_str().unwrap()).unwrap();
+        let saved: i64 = crate::schema::node::table.count().get_result(&mut conn).unwrap();
+        assert_eq!(saved, 1);
+        drop(table);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
