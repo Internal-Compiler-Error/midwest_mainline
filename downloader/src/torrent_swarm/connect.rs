@@ -370,7 +370,7 @@ mod test {
             let file = std::fs::File::create_new(&path).unwrap();
             file.set_len(TOTAL as u64).unwrap();
             let torrent = Arc::new(torrent);
-            let storage = Arc::new(TorrentStorage::new(torrent.clone(), vec![Some(file)]));
+            let storage = Arc::new(TorrentStorage::new(torrent.clone(), std::path::Path::new("")));
             let verified = bitvec![u8, Msb0; 0; 3].into_boxed_bitslice();
             let shared = Shared {
                 dht: dht.clone(),

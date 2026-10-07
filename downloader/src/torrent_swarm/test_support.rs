@@ -81,7 +81,7 @@ pub(super) fn swarm_with_web_seeds(
     }
 
     let torrent = Arc::new(torrent);
-    let storage = Arc::new(TorrentStorage::new(torrent.clone(), vec![Some(file)]));
+    let storage = Arc::new(TorrentStorage::new(torrent.clone(), std::path::Path::new("")));
     let verified = bitvec![u8, Msb0; seeding as u8; 3].into_boxed_bitslice();
     let (settings_tx, settings) = watch::channel(settings);
     std::mem::forget(settings_tx);
@@ -121,7 +121,6 @@ pub(super) fn two_file_swarm(name: &str) -> (TorrentSwarm, TorrentSwarmHandle, P
     let dir = std::env::temp_dir().join(format!("downloader-swarm-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut handles = vec![];
     for crate::TorrentFile { len: size, path, .. } in &mut torrent.files {
         *path = dir.join(path.file_name().unwrap());
         let file = std::fs::File::options()
@@ -132,10 +131,9 @@ pub(super) fn two_file_swarm(name: &str) -> (TorrentSwarm, TorrentSwarmHandle, P
             .open(&path)
             .unwrap();
         file.set_len(*size).unwrap();
-        handles.push(Some(file));
     }
     let torrent = Arc::new(torrent);
-    let storage = Arc::new(TorrentStorage::new(torrent.clone(), handles));
+    let storage = Arc::new(TorrentStorage::new(torrent.clone(), std::path::Path::new("")));
     let verified = bitvec![u8, Msb0; 0; 3].into_boxed_bitslice();
     let shared = shared(crate::bt_client::default_settings());
     let (swarm, handle) = TorrentSwarm::new(torrent, storage, verified, shared);

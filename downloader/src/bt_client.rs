@@ -279,10 +279,10 @@ impl BtClient {
                 info_hash: torrent.info_hash,
             }
         };
-        let files = open_files(&torrent, root, fresh)?;
+        lay_down_files(&torrent, root, fresh)?;
 
         let torrent = Arc::new(torrent);
-        let storage = TorrentStorage::new(torrent.clone(), files);
+        let storage = TorrentStorage::new(torrent.clone(), root);
         let storage = Arc::new(storage);
 
         let shared = Shared {
@@ -544,15 +544,15 @@ async fn welcome(
         .await;
 }
 
-/// Opens (and, `fresh`, creates and sizes) the files of `torrent` under `root`; `None` for the
-/// ones that live only in the piece stream (BEP 47 padding, symlinks, which are made here).
-fn open_files(torrent: &Torrent, root: &Path, fresh: bool) -> anyhow::Result<Vec<Option<File>>> {
+/// Checks (and, `fresh`, creates and sizes) the files of `torrent` under `root`, one at a
+/// time: storage opens them as it needs them. The ones that live only in the piece stream
+/// (BEP 47 padding, symlinks) aren't files; symlinks are made here.
+fn lay_down_files(torrent: &Torrent, root: &Path, fresh: bool) -> anyhow::Result<()> {
     // checked before anything is created: making the directories of a resumed torrent whose
     // drive isn't mounted would put an empty copy where the mount point is
     if !fresh && !root.is_dir() {
         bail!("{} isn't there; is its drive mounted?", root.display());
     }
-    let mut files = vec![];
     for entry in &torrent.files {
         let (size, relative, attr) = (&entry.len, &entry.path, &entry.attr);
         let file = root.join(relative);
@@ -560,7 +560,6 @@ fn open_files(torrent: &Torrent, root: &Path, fresh: bool) -> anyhow::Result<Vec
             if let Some(target) = &attr.symlink {
                 make_symlink(torrent, root, relative, target);
             }
-            files.push(None);
             continue;
         }
         if fresh && let Some(dir) = file.parent() {
@@ -598,10 +597,8 @@ fn open_files(torrent: &Torrent, root: &Path, fresh: bool) -> anyhow::Result<Vec
                 );
             }
         }
-        files.push(Some(f));
     }
-
-    Ok(files)
+    Ok(())
 }
 
 /// A torrent's place in `BtClient::adding`, given up when the add is done either way.

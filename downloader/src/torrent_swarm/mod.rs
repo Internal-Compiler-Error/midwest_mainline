@@ -688,7 +688,7 @@ mod test {
         let file = std::fs::File::create(&torrent.files[0].path).unwrap();
         file.set_len(TOTAL as u64).unwrap();
         let torrent = Arc::new(torrent);
-        let storage = Arc::new(TorrentStorage::new(torrent.clone(), vec![Some(file)]));
+        let storage = Arc::new(TorrentStorage::new(torrent.clone(), std::path::Path::new("")));
         let shared = shared(crate::bt_client::default_settings());
         let client = shared.shutdown.clone();
         let (swarm, handle) =

@@ -1,29 +1,31 @@
 //! Re-hashing a torrent's files on disk, for "force recheck": what a client does when the
 //! resume data can't be trusted (a crash mid-write, files copied in from elsewhere).
 
+use crate::storage::{FilePool, PooledFiles};
 use crate::torrent::Torrent;
 use bitvec::prelude::*;
 use rayon::prelude::*;
-use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Which pieces under `root` hash correctly. A file that's missing or too short fails every
 /// piece touching it; padding reads as the zeros it stands for. `progress` gets the count of
 /// pieces checked so far, now and then.
-pub fn check_files(torrent: &Torrent, root: &Path, mut progress: impl FnMut(usize)) -> BitBox<u8, Msb0> {
-    // opened once, read-only
-    let files: Vec<Slot> = torrent
-        .files
-        .iter()
-        .map(|file| match &file.attr {
-            attr if attr.pad => Slot::Zeros,
-            attr if attr.symlink.is_some() => Slot::Missing,
-            _ => File::open(root.join(&file.path)).map_or(Slot::Missing, Slot::File),
-        })
-        .collect();
+pub fn check_files(torrent: &Torrent, root: &Path, progress: impl FnMut(usize)) -> BitBox<u8, Msb0> {
+    check_files_with(torrent, root, FilePool::global(), progress)
+}
+
+/// `check_files` with its handles out of `pool`.
+pub fn check_files_with(
+    torrent: &Torrent,
+    root: &Path,
+    pool: Arc<FilePool>,
+    mut progress: impl FnMut(usize),
+) -> BitBox<u8, Msb0> {
+    let files = PooledFiles::new(pool, root, false);
 
     // every core hashes, each with its own buffer; the caller's thread only reports progress,
     // so `progress` needn't be thread-safe
@@ -56,21 +58,15 @@ pub fn check_files(torrent: &Torrent, root: &Path, mut progress: impl FnMut(usiz
     good.into_iter().collect::<BitVec<u8, Msb0>>().into_boxed_bitslice()
 }
 
-enum Slot {
-    File(File),
-    Zeros,
-    Missing,
-}
-
 /// Fills `buf` from the torrent's files as one long stream starting at `start`; false if any
 /// of it is missing.
-fn read_at(torrent: &Torrent, files: &[Slot], start: u64, buf: &mut [u8]) -> bool {
+fn read_at(torrent: &Torrent, files: &PooledFiles, start: u64, buf: &mut [u8]) -> bool {
     let mut filled = 0;
     for (file, within) in torrent.file_segments(start..start + buf.len() as u64) {
         let chunk = &mut buf[filled..filled + (within.end - within.start) as usize];
-        match &files[file] {
-            Slot::File(f) if f.read_exact_at(chunk, within.start).is_ok() => {}
-            Slot::Zeros => chunk.fill(0),
+        match files.get(torrent, file) {
+            Ok(Some(f)) if f.read_exact_at(chunk, within.start).is_ok() => {}
+            Ok(None) if torrent.files[file].attr.pad => chunk.fill(0),
             _ => return false,
         }
         filled += chunk.len();
@@ -121,6 +117,15 @@ mod test {
         let verified = check_files(&torrent, &dir, |n| reported.push(n));
         assert_eq!(verified.iter().by_vals().collect::<Vec<_>>(), [true, true, false]);
         assert_eq!(reported.last(), Some(&3));
+
+        let pool = Arc::new(FilePool::new(1));
+        let verified = check_files_with(&torrent, &dir, pool.clone(), |_| {});
+        assert_eq!(
+            verified.iter().by_vals().collect::<Vec<_>>(),
+            [true, true, false],
+            "one file open at a time"
+        );
+        assert_eq!(pool.open_files(), 0, "closed once the check is done");
 
         // b gone: the straddling piece 1 and piece 2 fail, piece 0 still passes
         std::fs::remove_file(dir.join("check/b")).unwrap();

@@ -1,23 +1,166 @@
 use crate::torrent::Torrent;
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
+use std::collections::HashMap;
 use std::fs::File;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
 
-/// Manages file I/O operations for torrent pieces
-#[derive(Debug)]
+/// The open file handles of every torrent's storage and recheck, the least recently used
+/// closed first. One budget for the whole process rather than one per torrent: what runs out
+/// is the process's descriptors, which peer sockets need too, and a torrent of tens of
+/// thousands of files would take them all if it kept every file open (Linux's soft limit is
+/// often 1024, the hard one 4096).
+///
+/// A handle in the pool is found under a read lock, so the disk threads don't queue on each
+/// other for it; the write lock is only for opening and closing.
+pub struct FilePool {
+    open: RwLock<HashMap<(u64, usize), Entry>>,
+    capacity: usize,
+    /// counts opens: an entry's `used` is the count when it was last used, its age
+    clock: AtomicU64,
+    next_owner: AtomicU64,
+}
+
+struct Entry {
+    file: Arc<File>,
+    used: AtomicU64,
+}
+
+/// A quarter of the descriptor limit (which `Session::new` raises to the hard one), at least
+/// 32 and at most 4096; libtorrent gets by with 40, and the rest is for sockets.
+static POOL: LazyLock<Arc<FilePool>> = LazyLock::new(|| {
+    let limit = rlimit::getrlimit(rlimit::Resource::NOFILE).map_or(1024, |(soft, _)| soft);
+    Arc::new(FilePool::new((limit / 4).clamp(32, 4096) as usize))
+});
+
+impl FilePool {
+    pub fn new(capacity: usize) -> Self {
+        assert!(capacity > 0, "a pool holds a file");
+        FilePool {
+            open: RwLock::new(HashMap::with_capacity(capacity)),
+            capacity,
+            clock: AtomicU64::new(0),
+            next_owner: AtomicU64::new(0),
+        }
+    }
+
+    pub fn global() -> Arc<FilePool> {
+        POOL.clone()
+    }
+
+    fn get(&self, key: (u64, usize)) -> Option<Arc<File>> {
+        let open = self.open.read().unwrap();
+        let entry = open.get(&key)?;
+        entry.used.store(self.clock.load(Ordering::Relaxed), Ordering::Relaxed);
+        Some(entry.file.clone())
+    }
+
+    /// Adds a handle just opened. A full pool first closes its least recently used sixteenth,
+    /// so the scan for them is rare.
+    fn insert(&self, key: (u64, usize), file: Arc<File>) {
+        let mut closed = vec![];
+        let mut open = self.open.write().unwrap();
+        if open.len() >= self.capacity && !open.contains_key(&key) {
+            let mut ages: Vec<(u64, (u64, usize))> = open
+                .iter()
+                .map(|(&key, entry)| (entry.used.load(Ordering::Relaxed), key))
+                .collect();
+            let n = (self.capacity / 16).max(1);
+            ages.select_nth_unstable(n - 1);
+            closed.extend(ages[..n].iter().filter_map(|(_, key)| open.remove(key)));
+        }
+        let used = AtomicU64::new(self.clock.fetch_add(1, Ordering::Relaxed) + 1);
+        open.insert(key, Entry { file, used });
+        drop(open);
+        // closed outside the lock; one still in use closes once that use is done
+        drop(closed);
+    }
+
+    #[cfg(test)]
+    pub fn open_files(&self) -> usize {
+        self.open.read().unwrap().len()
+    }
+}
+
+/// One torrent's files under its download root, opened from the pool as they're used.
+/// Padding and symlinks have no bytes on disk: they're never opened.
+pub struct PooledFiles {
+    pool: Arc<FilePool>,
+    owner: u64,
+    root: PathBuf,
+    write: bool,
+}
+
+impl PooledFiles {
+    pub fn new(pool: Arc<FilePool>, root: &Path, write: bool) -> Self {
+        let owner = pool.next_owner.fetch_add(1, Ordering::Relaxed);
+        PooledFiles {
+            pool,
+            owner,
+            root: root.to_path_buf(),
+            write,
+        }
+    }
+
+    /// The handle of `torrent`'s file `index`, opened if the pool doesn't hold it; `None` for
+    /// one without bytes on disk.
+    pub fn get(&self, torrent: &Torrent, index: usize) -> anyhow::Result<Option<Arc<File>>> {
+        let entry = &torrent.files[index];
+        if entry.attr.virtual_file() {
+            return Ok(None);
+        }
+        let key = (self.owner, index);
+        if let Some(file) = self.pool.get(key) {
+            return Ok(Some(file));
+        }
+        let path = self.root.join(&entry.path);
+        let file = File::options()
+            .read(true)
+            .write(self.write)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        let file = Arc::new(file);
+        self.pool.insert(key, file.clone());
+        Ok(Some(file))
+    }
+}
+
+impl Drop for PooledFiles {
+    fn drop(&mut self) {
+        let mut open = self.pool.open.write().unwrap();
+        open.retain(|&(owner, _), _| owner != self.owner);
+    }
+}
+
+/// Reads and writes a torrent's pieces across its files.
 pub struct TorrentStorage {
     torrent: Arc<Torrent>,
-    /// one per entry of the torrent's files; `None` for padding and symlinks, which have no
-    /// bytes on disk: padding reads as zeros and is never written
-    files: Vec<Option<File>>,
+    files: PooledFiles,
+}
+
+impl std::fmt::Debug for TorrentStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TorrentStorage")
+            .field("torrent", &self.torrent.name)
+            .field("root", &self.files.root)
+            .finish()
+    }
 }
 
 impl TorrentStorage {
-    pub fn new(torrent: Arc<Torrent>, files: Vec<Option<File>>) -> TorrentStorage {
-        debug_assert_eq!(files.len(), torrent.files.len());
-        TorrentStorage { torrent, files }
+    /// Storage for files already laid down under `root`, out of the process's pool of handles.
+    pub fn new(torrent: Arc<Torrent>, root: &Path) -> TorrentStorage {
+        Self::with_pool(torrent, root, FilePool::global())
+    }
+
+    pub fn with_pool(torrent: Arc<Torrent>, root: &Path, pool: Arc<FilePool>) -> TorrentStorage {
+        TorrentStorage {
+            torrent,
+            files: PooledFiles::new(pool, root, true),
+        }
     }
 
     /// The byte range of `piece` in the conceptual single file all the torrent's files form.
@@ -43,7 +186,7 @@ impl TorrentStorage {
         let mut at = 0;
         for (file, within) in self.torrent.file_segments(range) {
             let len = (within.end - within.start) as usize;
-            if let Some(file) = &self.files[file] {
+            if let Some(file) = self.files.get(&self.torrent, file)? {
                 file.write_all_at(&data[at..at + len], within.start)?;
             }
             at += len;
@@ -73,7 +216,7 @@ impl TorrentStorage {
         let mut at = 0;
         for (file, within) in self.torrent.file_segments(range) {
             let len = (within.end - within.start) as usize;
-            if let Some(file) = &self.files[file] {
+            if let Some(file) = self.files.get(&self.torrent, file)? {
                 file.read_exact_at(&mut buf[at..at + len], within.start)?;
             }
             at += len;
@@ -87,10 +230,15 @@ mod test {
     use super::*;
     use crate::metadata::build_torrent_file;
     use crate::torrent::parse_torrent;
+    use rayon::prelude::*;
 
     /// A three-file torrent (sizes 10, 25, 15 = 50 bytes, 16-byte pieces) whose files hold
     /// the bytes 0..50 in order, so any range read must come back as that arithmetic sequence.
     fn storage(name: &str) -> TorrentStorage {
+        storage_in(name, FilePool::global())
+    }
+
+    fn storage_in(name: &str, pool: Arc<FilePool>) -> TorrentStorage {
         let sizes = [10usize, 25, 15];
         let total: usize = sizes.iter().sum();
         let content: Vec<u8> = (0..total as u8).collect();
@@ -113,15 +261,36 @@ mod test {
         let dir = std::env::temp_dir().join(format!("downloader-storage-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut files = vec![];
         let mut offset = 0;
         for (i, crate::TorrentFile { len: size, path, .. }) in torrent.files.iter_mut().enumerate() {
             *path = dir.join(format!("f{i}.bin"));
             std::fs::write(&*path, &content[offset..offset + *size as usize]).unwrap();
             offset += *size as usize;
-            files.push(Some(File::options().read(true).write(true).open(&*path).unwrap()));
         }
-        TorrentStorage::new(Arc::new(torrent), files)
+        TorrentStorage::with_pool(Arc::new(torrent), Path::new(""), pool)
+    }
+
+    /// A pool of two handles serves a torrent of three files, closing the least recently
+    /// used, and closes the torrent's handles when its storage goes.
+    #[test]
+    fn keeps_no_more_files_open_than_the_pool_holds() {
+        let pool = Arc::new(FilePool::new(2));
+        let storage = storage_in("pool", pool.clone());
+        let other = storage_in("pool-other", pool.clone());
+        for _ in 0..2 {
+            for piece in 0..4 {
+                let start = piece * 16;
+                let expected: Vec<u8> = (start..(start + 16).min(50)).collect();
+                assert_eq!(&*storage.read_piece(piece as u32).unwrap(), &expected[..]);
+                assert!(pool.open_files() <= 2);
+            }
+        }
+        storage.write_piece(0, &[1; 16]).unwrap();
+        assert_eq!(&*other.read_block(0, 0, 2).unwrap(), &[0, 1]);
+        assert_eq!(&*storage.read_block(0, 0, 2).unwrap(), &[1, 1]);
+        assert_eq!(pool.open_files(), 2);
+        drop(storage);
+        assert_eq!(pool.open_files(), 1, "only the other torrent's file is left open");
     }
 
     #[test]
@@ -173,7 +342,6 @@ mod test {
         let dir = std::env::temp_dir().join(format!("downloader-storage-big-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut files = vec![];
         for (i, crate::TorrentFile { len: size, path, .. }) in torrent.files.iter_mut().enumerate() {
             *path = dir.join(format!("f{i}.bin"));
             let file = File::options()
@@ -185,10 +353,9 @@ mod test {
                 .unwrap();
             // sparse, so this costs no disk space
             file.set_len(*size).unwrap();
-            files.push(Some(file));
         }
         let last = dir.join("f2.bin");
-        let storage = TorrentStorage::new(Arc::new(torrent), files);
+        let storage = TorrentStorage::new(Arc::new(torrent), Path::new(""));
 
         // the last piece starts at 5 GiB: the final MiB of f1, then all of f2
         let piece: Vec<u8> = (0..2 * MIB).map(|i| (i / MIB) as u8 + 1).collect();
@@ -207,11 +374,9 @@ mod test {
         let dir = std::env::temp_dir().join(format!("downloader-storage-pad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut files = vec![];
         for (i, crate::TorrentFile { len: size, path, .. }) in torrent.files.iter_mut().enumerate() {
             *path = dir.join(format!("f{i}"));
             if i == 1 {
-                files.push(None);
                 continue;
             }
             let file = File::options()
@@ -222,9 +387,8 @@ mod test {
                 .open(&*path)
                 .unwrap();
             file.set_len(*size).unwrap();
-            files.push(Some(file));
         }
-        let storage = TorrentStorage::new(Arc::new(torrent), files);
+        let storage = TorrentStorage::new(Arc::new(torrent), Path::new(""));
         storage.write_piece(0, &[7; 16]).unwrap();
         storage.write_piece(1, &[9; 10]).unwrap();
         assert_eq!(std::fs::read(dir.join("f0")).unwrap(), [7; 10]);
@@ -232,5 +396,94 @@ mod test {
         assert_eq!(std::fs::read(dir.join("f2")).unwrap(), [9; 10]);
         assert_eq!(&*storage.read_block(0, 8, 8).unwrap(), &[7, 7, 0, 0, 0, 0, 0, 0]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Throughput of a torrent of many small files and of one of a few big ones: every piece
+    /// written in random order, and again, every 16 KiB block read in random order, then a
+    /// recheck.
+    /// `cargo test --release -p downloader --lib storage::test::throughput -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn throughput() {
+        for (name, files, file_len, piece) in [
+            ("many", 20_000usize, 20_000u64, 256 << 10),
+            ("some", 800, 500_000, 256 << 10),
+            ("few", 4, 256 << 20, 1 << 20),
+        ] {
+            let total = files as u64 * file_len;
+            let pieces = total.div_ceil(piece);
+            let mut info = b"d5:filesl".to_vec();
+            for i in 0..files {
+                let segment = format!("f{i}");
+                info.extend_from_slice(format!("d6:lengthi{file_len}e4:pathl{}:{segment}ee", segment.len()).as_bytes());
+            }
+            let content: Vec<u8> = (0..piece).map(|i| (i * 7 % 251) as u8).collect();
+            let hashes: Vec<u8> = (0..pieces)
+                .flat_map(|p| {
+                    let len = (total - p * piece).min(piece) as usize;
+                    <sha1::Sha1 as sha1::Digest>::digest(&content[..len]).to_vec()
+                })
+                .collect();
+            info.extend_from_slice(
+                format!("e4:name5:bench12:piece lengthi{piece}e6:pieces{}:", hashes.len()).as_bytes(),
+            );
+            info.extend_from_slice(&hashes);
+            info.push(b'e');
+            let torrent = parse_torrent(&build_torrent_file(&info, &[])).unwrap();
+            let dir = std::env::temp_dir().join(format!("downloader-storage-bench-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("bench")).unwrap();
+            for file in &torrent.files {
+                File::create(dir.join(&file.path)).unwrap().set_len(file.len).unwrap();
+            }
+            let torrent = Arc::new(torrent);
+            let storage = bench_storage(&torrent, &dir);
+
+            let mut order: Vec<u32> = (0..pieces as u32).collect();
+            rand::seq::SliceRandom::shuffle(&mut order[..], &mut rand::rng());
+            let start = std::time::Instant::now();
+            for &p in &order {
+                let len = torrent.nth_piece_size(p).unwrap();
+                storage.write_piece(p, &content[..len]).unwrap();
+            }
+            let write = start.elapsed();
+            rand::seq::SliceRandom::shuffle(&mut order[..], &mut rand::rng());
+            let start = std::time::Instant::now();
+            for &p in &order {
+                let len = torrent.nth_piece_size(p).unwrap();
+                storage.write_piece(p, &content[..len]).unwrap();
+            }
+            let rewrite = start.elapsed();
+            let mut blocks: Vec<(u32, u32)> = (0..pieces as u32)
+                .flat_map(|p| {
+                    let len = torrent.nth_piece_size(p).unwrap() as u32;
+                    (0..len).step_by(16384).map(move |b| (p, b))
+                })
+                .collect();
+            rand::seq::SliceRandom::shuffle(&mut blocks[..], &mut rand::rng());
+            let start = std::time::Instant::now();
+            blocks.par_iter().for_each(|&(p, b)| {
+                let len = (torrent.nth_piece_size(p).unwrap() as u32 - b).min(16384);
+                storage.read_block(p, b, len).unwrap();
+            });
+            let read = start.elapsed();
+            let start = std::time::Instant::now();
+            assert!(crate::check::check_files(&torrent, &dir, |_| {}).all());
+            let check = start.elapsed();
+            let mib = total as f64 / (1 << 20) as f64;
+            println!(
+                "{name}: {files} files, {mib:.0} MiB: write {:.0} MiB/s, again {:.0} MiB/s, read {:.0} MiB/s, recheck {:.0} MiB/s",
+                mib / write.as_secs_f64(),
+                mib / rewrite.as_secs_f64(),
+                mib / read.as_secs_f64(),
+                mib / check.as_secs_f64()
+            );
+            drop(storage);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    fn bench_storage(torrent: &Arc<Torrent>, dir: &std::path::Path) -> TorrentStorage {
+        TorrentStorage::new(torrent.clone(), dir)
     }
 }
