@@ -78,6 +78,9 @@ const BOOTSTRAP_STRAGGLERS: Duration = Duration::from_millis(300);
 /// up after; the table goes on growing from every lookup afterwards
 const BOOTSTRAP_ENOUGH: usize = 32;
 const BOOTSTRAP_RETRIES: usize = 3;
+/// Saved nodes a start pings beside the routers, the ones heard from last: plenty for
+/// BOOTSTRAP_ENOUGH of them to answer after a few days away, a burst of 25 KB
+const BOOTSTRAP_SAVED: usize = 256;
 /// SQLite connections a node keeps: more than the server answers from the store at once (see
 /// `server`), so lookups, the crawler and the table's writer get one too
 const DB_CONNECTIONS: u32 = 16;
@@ -360,41 +363,77 @@ impl DhtSession {
         self.addr
     }
 
-    /// Bootstraps from those of `known_nodes` in this node's address family; the rest are
-    /// skipped. Every one is pinged; once the first answers (and the others had a moment to),
-    /// lookups of our own id and two random ones fill the table. Slow or dead routers don't
-    /// hold that up.
+    /// Bootstraps from those of `known_nodes` in this node's address family (the rest are
+    /// skipped) and from the routing table saved last time. The routers and the
+    /// BOOTSTRAP_SAVED saved nodes heard from last are pinged at once; a saved node that doesn't
+    /// answer is marked failed (the table's refresh drops it at its next miss). Once the first
+    /// answers (and the others had a moment to), lookups of our own id and two random ones fill
+    /// the table. Slow or dead routers don't hold that up, and when enough saved nodes answer,
+    /// bootstrap is done without waiting for the lookups, which go on in the background.
     pub async fn bootstrap(&self, known_nodes: Vec<SocketAddr>) -> Result<(), OurError> {
         let client = self.handle();
-        let mut pings: FuturesUnordered<_> = known_nodes
+        let routers = known_nodes
             .into_iter()
             .filter(|c| Family::of(c) == self.family())
-            .map(|contact| {
+            .map(|router| (router, None));
+        let saved = self.routing_table.most_recent(BOOTSTRAP_SAVED);
+        let saved_count = saved.len();
+        let saved = saved.into_iter().map(|node| (node.end_point(), Some(node.id())));
+        let mut pings: FuturesUnordered<_> = routers
+            .chain(saved)
+            .map(|(contact, saved)| {
                 let client = client.clone();
+                let table = self.routing_table.clone();
                 // spawned, so a ping still in flight when the lookup starts adds its node later
                 tokio::spawn(async move {
-                    info!("bootstrapping with {contact}");
-                    let pinged = client.ping(contact).await;
-                    if let Err(e) = &pinged {
-                        info!("bootstrap node {contact} didn't answer: {e}");
+                    if saved.is_none() {
+                        info!("bootstrapping with {contact}");
                     }
-                    pinged
+                    let pinged = client.ping(contact).await;
+                    match (saved, &pinged) {
+                        (None, Err(e)) => info!("bootstrap node {contact} didn't answer: {e}"),
+                        (Some(id), Err(_)) => table.mark_failed(&id),
+                        // another node at the address now
+                        (Some(id), Ok(answered)) if *answered != id => {
+                            table.evict(&id);
+                            table.add(*answered, contact);
+                        }
+                        _ => {}
+                    }
+                    pinged.is_ok()
                 })
             })
             .collect();
         let started = tokio::time::Instant::now();
+        let mut answered = 0;
         while let Some(pinged) = pings.next().await {
-            if matches!(pinged, Ok(Ok(_))) {
-                let _ =
-                    tokio::time::timeout(BOOTSTRAP_STRAGGLERS, async { while pings.next().await.is_some() {} }).await;
+            if matches!(pinged, Ok(true)) {
+                answered += 1;
+                let stragglers = async {
+                    while let Some(pinged) = pings.next().await {
+                        answered += usize::from(matches!(pinged, Ok(true)));
+                    }
+                };
+                let _ = tokio::time::timeout(BOOTSTRAP_STRAGGLERS, stragglers).await;
                 break;
             }
         }
-        info!("bootstrap routers answered in {:?}", started.elapsed());
+        info!(
+            "{answered} of the routers and {saved_count} saved nodes answered in {:?}",
+            started.elapsed()
+        );
         // our own neighbourhood, and two random ones beside it: routers hand out a node or
         // three, and if those are dead one lookup dead-ends where three rarely all do
         let random = || NodeId(rand::rng().random());
-        futures::future::join_all([client.our_id(), random(), random()].map(|target| client.find_node(target))).await;
+        let targets = [client.our_id(), random(), random()];
+        if answered >= BOOTSTRAP_ENOUGH {
+            let client = client.clone();
+            tokio::spawn(async move {
+                futures::future::join_all(targets.map(|target| client.find_node(target))).await;
+            });
+        } else {
+            futures::future::join_all(targets.map(|target| client.find_node(target))).await;
+        }
         // still next to nothing: the routers' few referrals were all dead; they hand out
         // others for other targets
         let mut known = self.node_count();
@@ -802,7 +841,7 @@ mod lifecycle_tests {
     use crate::message::Krpc;
     use crate::message::get_peers_query::GetPeersQuery;
     use crate::message::ping_query::PingQuery;
-    use crate::test_support::{node, scratch_dir};
+    use crate::test_support::{node, node_of, scratch_dir};
     use crate::types::TransactionId;
 
     #[tokio::test(flavor = "multi_thread")]
@@ -844,6 +883,34 @@ mod lifecycle_tests {
         }
         assert!(answered, "the ping waited behind the flood");
         drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_whose_routers_are_dead_comes_up_from_the_saved_table_at_once() {
+        let dir = scratch_dir("warm-start");
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let x = node(&dir, "x", loopback).await;
+        let us = node(&dir, "us", loopback).await;
+        us.session.bootstrap(vec![x.session.local_addr()]).await.unwrap();
+        assert_eq!(us.session.node_count(), 1);
+        us.session.flush();
+        drop(us);
+
+        // a router that never answers, and a table saved with X in it
+        let silent_router = UdpSocket::bind(loopback).await.unwrap();
+        let socket = UdpSocket::bind(loopback).await.unwrap();
+        let db = dir.join("us.db");
+        let us = node_of(Arc::new(
+            DhtSession::with_stable_id(socket, None, db.to_str().unwrap()).unwrap(),
+        ));
+        let started = std::time::Instant::now();
+        us.session
+            .bootstrap(vec![silent_router.local_addr().unwrap()])
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(us.session.routing_table.contains(&x.session.handle().our_id()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

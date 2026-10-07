@@ -108,6 +108,10 @@ $D krpc get_peers f45add9d1a5185d8588df7dd6cd89993dd0174fa   # 'values': ['7f000
 $D dht-down
 ```
 
+A start on a warm `dht.db` pings the 256 saved nodes heard from last beside the routers and is
+up in ~0.3 s once 32 answer (routers dead or not; a cold start takes ~8 s); `dht.log` says
+"N of the routers and 256 saved nodes answered".
+
 `$D dht-up expire` runs the same node as a normal one; it stores and serves the test announce
 the same way, and deletes stale peers on a timer. The node's log (DEBUG, fixed in
 `json_rpc_server`) is `$RUN_DIR/dht.log`.

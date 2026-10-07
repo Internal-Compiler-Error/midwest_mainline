@@ -560,6 +560,19 @@ impl RoutingTable {
         self.nodes().closest(&target, total.into())
     }
 
+    /// The `n` nodes heard from last, most recent first
+    pub fn most_recent(&self, n: usize) -> Vec<NodeInfo> {
+        let nodes = self.nodes();
+        let mut all: Vec<(&NodeId, &Contact)> = nodes.by_id.iter().collect();
+        let recent = |(_, c): &(&NodeId, &Contact)| std::cmp::Reverse(c.last_contacted);
+        if all.len() > n && n > 0 {
+            all.select_nth_unstable_by_key(n - 1, recent);
+        }
+        all.truncate(n);
+        all.sort_unstable_by_key(recent);
+        all.into_iter().map(|(id, c)| NodeInfo::new(*id, c.addr)).collect()
+    }
+
     pub fn find_exact(&self, target: &NodeId) -> Option<NodeInfo> {
         let contact = *self.nodes().by_id.get(target)?;
         Some(NodeInfo::new(*target, contact.addr))
