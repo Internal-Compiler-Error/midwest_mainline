@@ -236,6 +236,9 @@ pub(crate) enum SwarmEvent {
         to: SocketAddr,
         reply: BtMessage,
     },
+    /// a file's Merkle tree is built (see `HashTrees::answer`): the answers to the requests
+    /// that waited for it
+    HashTreeBuilt(Vec<(SocketAddr, crate::wire::Hashes)>),
     /// a web seed's job (see `start_web_job`) fetched a block
     WebSeedBlock {
         seed: usize,
@@ -503,6 +506,7 @@ impl TorrentSwarm {
                 outcome,
             } => self.piece_done(piece, senders, outcome),
             SwarmEvent::HashesRead { to, reply } => self.hashes_read(to, reply),
+            SwarmEvent::HashTreeBuilt(answers) => self.hash_tree_built(answers),
             SwarmEvent::WebSeedBlock { seed, job, block } => self.web_block_arrived(seed, job, block),
             SwarmEvent::WebSeedDone { seed, job, outcome } => self.web_job_done(seed, job, outcome),
             SwarmEvent::DialFailed(addr) => self.dial_failed(addr),

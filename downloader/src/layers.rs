@@ -11,6 +11,7 @@ use crate::torrent::Torrent;
 use crate::wire::{HashRequest, Hashes};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Hashes per request; libtorrent asks for (and expects to be asked for) 512.
@@ -204,22 +205,84 @@ fn hashes(req: &HashRequest, mut node: impl FnMut(u32, usize) -> Hash) -> Hashes
     }
 }
 
-/// Answers a peer's hash request for the piece layer of a file we have it for, or a layer
-/// above it; `trees` caches each file's tree above its piece layer. Requests below the piece
-/// layer need the data (see `pieces_for`).
-pub fn answer(torrent: &Torrent, trees: &mut BTreeMap<usize, Vec<Vec<Hash>>>, req: &HashRequest) -> Option<Hashes> {
+/// A request at or above the piece layer, checked against the shape of its file's tree: the
+/// file, and how many layers above the piece layer `req.base` is.
+fn locate(torrent: &Torrent, req: &HashRequest) -> Option<(usize, usize)> {
     let file = torrent.file_with_root(&req.root)?;
-    let layer = torrent.layer(file)?;
+    let width = torrent.layer(file)?.len().next_power_of_two();
     let up = req.base.checked_sub(piece_layer_base(torrent))? as usize;
-    let tree = trees.entry(file).or_insert_with(|| {
-        let pad = merkle::zero_subtree(piece_layer_base(torrent));
-        merkle::layers_above(layer, pad)
-    });
-    let height = (tree.len() - 1).checked_sub(up)? as u32;
-    if !well_formed(req, tree[up].len(), height) {
-        return None;
+    let height = (width.trailing_zeros() as usize).checked_sub(up)? as u32;
+    well_formed(req, width >> up, height).then_some((file, up))
+}
+
+/// `file`'s tree above (and including) its piece layer, which must be known.
+fn build_tree(torrent: &Torrent, file: usize) -> Vec<Vec<Hash>> {
+    let layer = torrent.layer(file).expect("a located request's file has a layer");
+    merkle::layers_above(layer, merkle::zero_subtree(piece_layer_base(torrent)))
+}
+
+fn from_tree(tree: &[Vec<Hash>], up: usize, req: &HashRequest) -> Hashes {
+    hashes(req, |level, i| tree[up + level as usize][i])
+}
+
+enum Tree {
+    /// on the blocking pool; the requests that came meanwhile, with their `locate`d level
+    Building(Vec<(SocketAddr, HashRequest, usize)>),
+    Built(Arc<Vec<Vec<Hash>>>),
+}
+
+/// Per file, the Merkle tree above its piece layer that requests at or above the piece layer
+/// are answered from. Built once, for the first such request, off the event loop: a file of
+/// a couple of million pieces takes tens of milliseconds.
+#[derive(Default)]
+pub struct HashTrees(Arc<Mutex<BTreeMap<usize, Tree>>>);
+
+/// What became of a hash request handed to `HashTrees::answer`.
+pub enum Answer<B> {
+    /// the answer, or `None` for a reject
+    Now(Option<Hashes>),
+    /// its tree is being built; the build that's under way answers it
+    Queued,
+    /// run this on the blocking pool: it builds the tree and answers this request and the
+    /// ones queued meanwhile, peer by peer
+    Build(B),
+}
+
+impl HashTrees {
+    /// Answers `to`'s request for the piece layer of a file we have it for, or a layer above
+    /// it. Requests below the piece layer need the data (see `pieces_for`).
+    pub fn answer(
+        &self,
+        torrent: &Arc<Torrent>,
+        to: SocketAddr,
+        req: HashRequest,
+    ) -> Answer<impl FnOnce() -> Vec<(SocketAddr, Hashes)> + Send + 'static> {
+        let Some((file, up)) = locate(torrent, &req) else {
+            return Answer::Now(None);
+        };
+        let mut trees = self.0.lock().unwrap();
+        match trees.get_mut(&file) {
+            Some(Tree::Built(tree)) => return Answer::Now(Some(from_tree(tree, up, &req))),
+            Some(Tree::Building(queued)) => {
+                queued.push((to, req, up));
+                return Answer::Queued;
+            }
+            None => {}
+        }
+        trees.insert(file, Tree::Building(vec![(to, req, up)]));
+        let (trees, torrent) = (self.0.clone(), torrent.clone());
+        Answer::Build(move || {
+            let tree = Arc::new(build_tree(&torrent, file));
+            let queued = trees.lock().unwrap().insert(file, Tree::Built(tree.clone()));
+            let Some(Tree::Building(queued)) = queued else {
+                unreachable!("only the build takes a tree out of Building");
+            };
+            queued
+                .into_iter()
+                .map(|(to, req, up)| (to, from_tree(&tree, up, &req)))
+                .collect()
+        })
     }
-    Some(hashes(req, |level, i| tree[up + level as usize][i]))
 }
 
 /// Where a file's tree hashes data rather than the piece layer: from the leaves up to its
@@ -358,6 +421,56 @@ mod test {
         SocketAddr::from(([10, 0, 0, n], 6881))
     }
 
+    /// `HashTrees::answer`, with any build run right here.
+    fn answer(t: &Torrent, trees: &HashTrees, req: &HashRequest) -> Option<Hashes> {
+        match trees.answer(&Arc::new(t.clone()), addr(1), *req) {
+            Answer::Now(answer) => answer,
+            Answer::Queued => panic!("nothing else is building"),
+            Answer::Build(build) => build().pop().map(|(_, hashes)| hashes),
+        }
+    }
+
+    /// The first request at or above the piece layer hands back the build of its file's tree;
+    /// those that come while it runs wait for it, and once it's done they're answered at once.
+    #[test]
+    fn builds_each_tree_once_off_the_caller() {
+        let files = files();
+        let t = Arc::new(parse_torrent(&fixtures::torrent_file("v2", &files, P, false)).unwrap());
+        let req = |root, index| HashRequest {
+            root,
+            base: 1,
+            index,
+            length: 2,
+            proof_layers: 0,
+        };
+        let (big, more) = (fixtures::root(&files[0].1), fixtures::root(&files[3].1));
+        let trees = HashTrees::default();
+        let Answer::Build(build) = trees.answer(&t, addr(1), req(big, 0)) else {
+            panic!("the first request builds");
+        };
+        assert!(matches!(trees.answer(&t, addr(2), req(big, 2)), Answer::Queued));
+        assert!(
+            matches!(trees.answer(&t, addr(3), req(big, 3)), Answer::Now(None)),
+            "malformed"
+        );
+        let Answer::Build(build_more) = trees.answer(&t, addr(2), req(more, 4)) else {
+            panic!("another file builds its own");
+        };
+
+        let layer = fixtures::layer(&files[0].1, P);
+        let pad = merkle::zero_subtree(1);
+        let answered: Vec<_> = build().into_iter().map(|(to, h)| (to, h.hashes.to_vec())).collect();
+        assert_eq!(
+            answered,
+            [(addr(1), vec![layer[0], layer[1]]), (addr(2), vec![layer[2], pad])]
+        );
+        let Answer::Now(Some(again)) = trees.answer(&t, addr(3), req(big, 0)) else {
+            panic!("built");
+        };
+        assert_eq!(&*again.hashes, &[layer[0], layer[1]]);
+        assert_eq!(build_more().len(), 1);
+    }
+
     /// Every layer of `data`'s tree from the leaves up, straight from BEP 52's definition.
     fn full_tree(data: &[u8]) -> Vec<Vec<Hash>> {
         let mut leaves = merkle::leaves(data);
@@ -377,7 +490,7 @@ mod test {
 
     fn answer_on(t: &Torrent, data: &[u8], req: &HashRequest) -> Option<Vec<Hash>> {
         if pieces_for(t, req).is_none() {
-            return answer(t, &mut BTreeMap::new(), req).map(|h| h.hashes.to_vec());
+            return answer(t, &HashTrees::default(), req).map(|h| h.hashes.to_vec());
         }
         let read = |piece: u32| {
             let start = piece as usize * P;
@@ -462,7 +575,7 @@ mod test {
         let layer = fixtures::layer(&files[0].1, P);
         assert_eq!(layer.len(), 3);
         let pad = merkle::zero_subtree(1);
-        let mut trees = BTreeMap::new();
+        let trees = HashTrees::default();
         let req = |index, length, proof_layers| HashRequest {
             root: fixtures::root(&files[0].1),
             base: 1,
@@ -471,11 +584,11 @@ mod test {
             proof_layers,
         };
 
-        let whole = answer(&t, &mut trees, &req(0, 4, 0)).unwrap();
+        let whole = answer(&t, &trees, &req(0, 4, 0)).unwrap();
         assert_eq!(&*whole.hashes, &[layer[0], layer[1], layer[2], pad]);
 
         // the second half, proven by its uncle: the two make the root
-        let half = answer(&t, &mut trees, &req(2, 2, 1)).unwrap();
+        let half = answer(&t, &trees, &req(2, 2, 1)).unwrap();
         assert_eq!(half.hashes.len(), 3);
         assert_eq!(&half.hashes[..2], &[layer[2], pad]);
         let uncle = merkle::pair(&layer[0], &layer[1]);
@@ -486,19 +599,16 @@ mod test {
         );
 
         assert!(
-            answer(&t, &mut trees, &req(1, 2, 0)).is_none(),
+            answer(&t, &trees, &req(1, 2, 0)).is_none(),
             "index not a multiple of length"
         );
-        assert!(
-            answer(&t, &mut trees, &req(0, 3, 0)).is_none(),
-            "length not a power of two"
-        );
-        assert!(answer(&t, &mut trees, &req(0, 8, 0)).is_none(), "past the layer");
-        assert!(answer(&t, &mut trees, &req(0, 2, 2)).is_none(), "proof past the root");
+        assert!(answer(&t, &trees, &req(0, 3, 0)).is_none(), "length not a power of two");
+        assert!(answer(&t, &trees, &req(0, 8, 0)).is_none(), "past the layer");
+        assert!(answer(&t, &trees, &req(0, 2, 2)).is_none(), "proof past the root");
         assert!(
             answer(
                 &t,
-                &mut trees,
+                &trees,
                 &HashRequest {
                     base: 0,
                     ..req(0, 2, 0)
@@ -510,7 +620,7 @@ mod test {
         assert!(
             answer(
                 &t,
-                &mut trees,
+                &trees,
                 &HashRequest {
                     root: [7; 32],
                     ..req(0, 2, 0)

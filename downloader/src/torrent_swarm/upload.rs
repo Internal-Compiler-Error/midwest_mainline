@@ -2,15 +2,14 @@
 //! choking algorithm, ut_metadata pieces and BEP 52 hash requests.
 
 use crate::events::Event;
-use crate::layers::{self, MAX_HASH_READS};
-use crate::merkle::Hash;
+use crate::layers::{self, Answer, MAX_HASH_READS};
 use crate::peer::parse_ut_metadata_request;
 use crate::settings::{
     MAX_QUEUED_UPLOADS, MAX_SERVED_BLOCK, MAX_UNCHOKED_PEERS, METADATA_PIECE_SIZE, OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS,
 };
-use crate::wire::{BlockRef, BtMessage, HashRequest, Piece};
+use crate::wire::{BlockRef, BtMessage, HashRequest, Hashes, Piece};
 use rand::seq::IndexedRandom;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use tracing::warn;
 
@@ -30,8 +29,7 @@ pub(super) struct Uploads {
     pub(super) held: VecDeque<(SocketAddr, Piece)>,
     /// hash requests being answered from data on disk, at most `MAX_HASH_READS`
     pub(super) hash_reads: usize,
-    /// per file, the Merkle tree above its piece layer, built for the first hash request
-    pub(super) hash_trees: BTreeMap<usize, Vec<Vec<Hash>>>,
+    pub(super) hash_trees: layers::HashTrees,
 }
 
 /// Regular (non-optimistic) upload slots for `interested` peers. A handful of slots reciprocates
@@ -73,9 +71,24 @@ impl TorrentSwarm {
                 }
                 BtMessage::HashReject(req)
             }
-            None => match layers::answer(&self.torrent, &mut self.uploads.hash_trees, &req) {
-                Some(hashes) => BtMessage::Hashes(hashes),
-                None => BtMessage::HashReject(req),
+            None => match self
+                .uploads
+                .hash_trees
+                .answer(&self.torrent, self.peers[idx].remote_addr, req)
+            {
+                Answer::Now(Some(hashes)) => BtMessage::Hashes(hashes),
+                Answer::Now(None) => BtMessage::HashReject(req),
+                Answer::Queued => return,
+                Answer::Build(build) => {
+                    let events = self.events_tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let answers = build();
+                        if let Some(events) = events.upgrade() {
+                            let _ = events.blocking_send(SwarmEvent::HashTreeBuilt(answers));
+                        }
+                    });
+                    return;
+                }
             },
         };
         if self.peers[idx].send(reply).is_err() {
@@ -206,6 +219,17 @@ impl TorrentSwarm {
 
     pub(super) fn hashes_read(&mut self, to: SocketAddr, reply: BtMessage) {
         self.uploads.hash_reads -= 1;
+        self.send_hash_reply(to, reply);
+    }
+
+    /// The answers to the requests that waited for a file's tree to be built.
+    pub(super) fn hash_tree_built(&mut self, answers: Vec<(SocketAddr, Hashes)>) {
+        for (to, hashes) in answers {
+            self.send_hash_reply(to, BtMessage::Hashes(hashes));
+        }
+    }
+
+    fn send_hash_reply(&mut self, to: SocketAddr, reply: BtMessage) {
         if let Some(idx) = self.peer_index(to)
             && self.peers[idx].send(reply).is_err()
         {
