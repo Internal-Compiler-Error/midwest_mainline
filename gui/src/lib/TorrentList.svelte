@@ -48,6 +48,7 @@
       case 'queued':
         return 'queued'
       case 'paused':
+        if (t.reason === 'ratio_reached') return 'seeded to limit'
         return t.completed ? 'paused, done' : 'paused'
       case 'downloading':
         return t.completed ? 'seeding' : 'downloading'

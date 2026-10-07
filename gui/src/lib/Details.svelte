@@ -80,9 +80,22 @@
   {:else}
     <div class="flex items-center gap-3">
       <h2 class="text-base font-semibold">
-        <Flip text={torrent.kind === 'paused' ? 'Paused' : torrent.kind === 'queued' ? 'Queued' : torrent.completed ? 'Seeding' : 'Downloading'} />
+        <Flip
+          text={torrent.kind === 'paused'
+            ? torrent.reason === 'ratio_reached'
+              ? 'Seeded to limit'
+              : 'Paused'
+            : torrent.kind === 'queued'
+              ? 'Queued'
+              : torrent.completed
+                ? 'Seeding'
+                : 'Downloading'}
+        />
       </h2>
       {#if torrent.completed}<span class="text-emerald-600 dark:text-emerald-400">✔ complete</span>{/if}
+      {#if torrent.kind === 'paused' && torrent.reason === 'ratio_reached'}
+        <span class="text-muted-foreground">(raise the seed ratio limit in Settings to keep seeding)</span>
+      {/if}
     </div>
     <ProgressBar fraction={fraction(torrent.verified_pieces, torrent.total_pieces)} done={torrent.completed} tall />
     <div class="text-muted-foreground"><Num value={torrent.verified_pieces} /> / {torrent.total_pieces} pieces verified</div>
