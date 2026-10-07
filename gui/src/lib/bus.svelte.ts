@@ -27,7 +27,15 @@ function keepLast<T>(list: T[], item: T, max: number): T[] {
   return [...list, item].slice(-max)
 }
 
+/** A peer is one connection in one torrent: the same address can be in several swarms. An
+ * event without the torrent's hash falls back to the address alone. */
+function peerKey(info_hash: string | undefined, addr: string): string {
+  return info_hash ? `${info_hash} ${addr}` : addr
+}
+
 export interface PeerRecord {
+  /** what `Insights.peers` holds it under */
+  key: string
   addr: string
   info_hash: string
   client: string
@@ -206,7 +214,7 @@ export class Insights {
         map.order[e.piece] = map.arrived
         this.pieces.set(e.info_hash, { ...map })
         for (const addr of e.peers) {
-          const p = this.peers.get(addr)
+          const p = this.peers.get(peerKey(e.info_hash, addr))
           if (p) p.pieces += 1
         }
         break
@@ -248,7 +256,9 @@ export class Insights {
         break
       case 'peer_connected': {
         const client = e.client || 'unknown'
-        this.peers.set(e.addr, {
+        const key = peerKey(e.info_hash, e.addr)
+        this.peers.set(key, {
+          key,
           addr: e.addr,
           info_hash: e.info_hash,
           client,
@@ -273,30 +283,30 @@ export class Insights {
         break
       }
       case 'peer_disconnected': {
-        const p = this.peers.get(e.addr)
+        const p = this.peers.get(peerKey(e.info_hash, e.addr))
         if (p) this.leave({ ...p, left_at: e.at_ms, reason: e.reason, downloaded: e.downloaded, uploaded: e.uploaded })
         bump(this.disconnects, e.reason)
         break
       }
       case 'choke_changed': {
-        const p = this.peers.get(e.addr)
-        if (p) this.peers.set(e.addr, { ...p, ...(e.by_us ? { choked_them: e.choked } : { choked_us: e.choked }) })
+        const p = this.peers.get(peerKey(e.info_hash, e.addr))
+        if (p) this.peers.set(p.key, { ...p, ...(e.by_us ? { choked_them: e.choked } : { choked_us: e.choked }) })
         break
       }
       case 'peer_picked': {
         // a first pick has no finite bonus (the peer is picked first regardless); shown as
         // a bar taller than any real one
         const explore = e.explore ?? 1.5
-        const p = this.peers.get(e.addr)
-        if (p) this.peers.set(e.addr, { ...p, picks: e.picked_count, exploit: e.exploit, explore })
+        const p = this.peers.get(peerKey(e.info_hash, e.addr))
+        if (p) this.peers.set(p.key, { ...p, picks: e.picked_count, exploit: e.exploit, explore })
         this.newPicks.push({ at: e.at_ms, addr: e.addr, exploit: e.exploit, explore })
         break
       }
       case 'peer_sample': {
-        const p = this.peers.get(e.addr)
+        const p = this.peers.get(peerKey(e.info_hash, e.addr))
         if (!p) break
         const history = [...p.history, e.rx_bps].slice(-PEER_HISTORY)
-        this.peers.set(e.addr, {
+        this.peers.set(p.key, {
           ...p,
           rx_bps: e.rx_bps,
           downloaded: e.downloaded,
@@ -320,11 +330,11 @@ export class Insights {
   }
 
   private leave(gone: PeerRecord) {
-    this.peers.set(gone.addr, { ...gone, rx_bps: 0 })
-    this.departed.push(gone.addr)
+    this.peers.set(gone.key, { ...gone, rx_bps: 0 })
+    this.departed.push(gone.key)
     while (this.departed.length > DEPARTED_KEPT) {
-      const addr = this.departed.shift()!
-      if (this.peers.get(addr)?.left_at !== null) this.peers.delete(addr)
+      const key = this.departed.shift()!
+      if (this.peers.get(key)?.left_at !== null) this.peers.delete(key)
     }
   }
 

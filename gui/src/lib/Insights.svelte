@@ -128,7 +128,7 @@
         xAxis: { type: 'category', data: [...Array(60).keys()].map((i) => `${i - 59}s`), axisLabel: { interval: 19 } },
         yAxis: { type: 'value', axisLabel: { formatter: rateTick }, splitNumber: 3 },
         series: top.map((p) => ({
-          id: p.addr,
+          id: p.key,
           name: short(p.addr),
           type: 'line',
           smooth: true,
