@@ -127,6 +127,8 @@ export class Insights {
    * per batch, since a busy swarm sends hundreds of either a second */
   private newPicks: Pick[] = []
   private ratesChanged = false
+  /** peers whose `pieces` went up in place this batch: set again once, at its end */
+  private recounted = new Set<string>()
 
   private queued: Stamped[] = []
   private flush: ReturnType<typeof setTimeout> | null = null
@@ -143,6 +145,11 @@ export class Insights {
 
   private take(batch: Stamped[]) {
     for (const e of batch) this.one(e)
+    for (const key of this.recounted) {
+      const p = this.peers.get(key)
+      if (p) this.peers.set(key, { ...p })
+    }
+    this.recounted.clear()
     this.feed = this.feed.concat(batch).slice(-FEED_LINES)
     this.received += batch.length
     if (this.newPicks.length) {
@@ -215,7 +222,9 @@ export class Insights {
         this.pieces.set(e.info_hash, { ...map })
         for (const addr of e.peers) {
           const p = this.peers.get(peerKey(e.info_hash, addr))
-          if (p) p.pieces += 1
+          if (!p) continue
+          p.pieces += 1
+          this.recounted.add(p.key)
         }
         break
       }
