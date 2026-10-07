@@ -16,6 +16,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::{UdpSocket, lookup_host};
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -32,6 +33,8 @@ const BOOTSTRAP_NODES: [&str; 6] = [
     // IPv6 only
     "router.silotis.us:6881",
 ];
+
+const ROUTER_DNS_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The running nodes, one per address family.
 #[derive(Clone)]
@@ -217,16 +220,30 @@ fn bind6(port: u16) -> std::io::Result<UdpSocket> {
     })
 }
 
-async fn bootstrap(session: &DhtSession, session6: Option<&DhtSession>) {
+/// The routers' addresses, each name given `within` to resolve: the system resolver has no
+/// deadline of its own, and one stuck name held up the bootstrap, so the node never came up.
+async fn resolve_routers<F, I>(lookup: impl Fn(&'static str) -> F, within: Duration) -> Vec<SocketAddr>
+where
+    F: Future<Output = std::io::Result<I>>,
+    I: Iterator<Item = SocketAddr>,
+{
+    let lookup = &lookup;
+    let resolved = futures::future::join_all(
+        BOOTSTRAP_NODES.map(|host| async move { (host, tokio::time::timeout(within, lookup(host)).await) }),
+    );
     let mut routers = Vec::new();
-    let resolved =
-        futures::future::join_all(BOOTSTRAP_NODES.map(|host| async move { (host, lookup_host(host).await) }));
     for (host, addrs) in resolved.await {
         match addrs {
-            Ok(addrs) => routers.extend(addrs),
-            Err(e) => tracing::debug!("couldn't resolve DHT router {host}: {e}"),
+            Ok(Ok(addrs)) => routers.extend(addrs),
+            Ok(Err(e)) => tracing::debug!("couldn't resolve DHT router {host}: {e}"),
+            Err(_) => tracing::debug!("DHT router {host} didn't resolve within {within:?}"),
         }
     }
+    routers
+}
+
+async fn bootstrap(session: &DhtSession, session6: Option<&DhtSession>) {
+    let routers = resolve_routers(lookup_host, ROUTER_DNS_TIMEOUT).await;
     let has = |family| routers.iter().any(|r| Family::of(r) == family);
     if !has(Family::V4) {
         warn!("no IPv4 DHT bootstrap router resolved; relying on the saved routing table");
@@ -245,4 +262,27 @@ async fn bootstrap(session: &DhtSession, session6: Option<&DhtSession>) {
         }
     };
     tokio::join!(v4, v6);
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// A router whose name never resolves doesn't keep the bootstrap from the others.
+    #[tokio::test]
+    async fn a_stuck_router_name_is_skipped() {
+        let lookup = |host: &'static str| async move {
+            if host == BOOTSTRAP_NODES[0] {
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![SocketAddr::from(([192, 0, 2, 1], 6881))].into_iter())
+        };
+        let routers = tokio::time::timeout(
+            Duration::from_secs(5),
+            resolve_routers(lookup, Duration::from_millis(50)),
+        )
+        .await
+        .expect("held up by the stuck name");
+        assert_eq!(routers.len(), BOOTSTRAP_NODES.len() - 1);
+    }
 }
