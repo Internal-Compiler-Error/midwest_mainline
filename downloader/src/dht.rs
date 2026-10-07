@@ -164,6 +164,7 @@ async fn run(
         None => None,
     };
     let handle = DhtHandle { v4, v6 };
+    let nodes: Vec<Arc<DhtSession>> = handle.nodes().cloned().collect();
 
     // the nodes' own tasks must be running before any query can get an answer
     let runners: Vec<_> = handle
@@ -192,6 +193,8 @@ async fn run(
     for runner in runners {
         runner.abort();
     }
+    // the routing tables save in batches; the command line exits without dropping them
+    let _ = tokio::task::spawn_blocking(move || nodes.iter().for_each(|node| node.flush())).await;
 }
 
 async fn bind(port: u16) -> std::io::Result<UdpSocket> {
