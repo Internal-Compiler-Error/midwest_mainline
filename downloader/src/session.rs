@@ -412,6 +412,7 @@ struct TorrentTask {
     feed: watch::Sender<Option<Feed>>,
     /// where a followed key's newer version goes, for the session to add
     updates: mpsc::UnboundedSender<FeedUpdate>,
+    readds: mpsc::UnboundedSender<Readd>,
 }
 
 /// A newer version of a torrent that follows a DHT key (BEP 46), for the session to add.
@@ -439,9 +440,17 @@ struct Claims {
     /// the entry holding each, and whether it has been removed and is only cleaning up
     held: std::sync::Mutex<HashMap<InfoHash, (TorrentId, bool)>>,
     released: Notify,
+    /// the entries showing a failure, see `FailedMark`
+    failed: std::sync::Mutex<HashSet<TorrentId>>,
 }
 
 impl Claims {
+    /// Whether the entry holding `info_hash` is one that failed.
+    fn held_by_failed(&self, info_hash: InfoHash) -> bool {
+        let holder = self.held.lock().unwrap().get(&info_hash).map(|(id, _)| *id);
+        holder.is_some_and(|id| self.failed.lock().unwrap().contains(&id))
+    }
+
     /// The entry is gone from the session; one that wants its torrent waits for it to finish.
     fn leaving(&self, id: TorrentId) {
         for (holder, leaving) in self.held.lock().unwrap().values_mut() {
@@ -490,6 +499,39 @@ impl Drop for Claim {
         self.claimed.held.lock().unwrap().remove(&self.info_hash);
         self.claimed.released.notify_waiters();
     }
+}
+
+/// Marks an entry failed in `Claims` for as long as it's kept.
+struct FailedMark {
+    claimed: Claimed,
+    id: TorrentId,
+}
+
+impl FailedMark {
+    fn new(claimed: &Claimed, id: TorrentId) -> Self {
+        claimed.failed.lock().unwrap().insert(id);
+        Self {
+            claimed: claimed.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for FailedMark {
+    fn drop(&mut self) {
+        self.claimed.failed.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// A `.torrent` file's entry that, once the file was parsed, found its torrent held by a
+/// failed entry: the session takes it as asking for that one again (see
+/// `Session::retry_failed`), and `proceed` is told whether this entry is to go on with the
+/// torrent. Dropped untold if the session dropped the entry, the failed one having been
+/// rechecked in its place.
+struct Readd {
+    id: TorrentId,
+    info_hash: InfoHash,
+    proceed: tokio::sync::oneshot::Sender<bool>,
 }
 
 /// What of a failed torrent belongs to its entry, to clean up on removal and retry from.
@@ -576,8 +618,16 @@ impl TorrentTask {
             let (error, owned) = match resolved {
                 Err(e) => (format!("{e:#}"), Owned::Unresolved),
                 Ok(resolved) => {
+                    let info_hash = resolved.torrent.info_hash;
                     if claim.is_none() {
-                        claim = Claim::take(&self.claimed, self.id, resolved.torrent.info_hash).await;
+                        claim = Claim::take(&self.claimed, self.id, info_hash).await;
+                        if claim.is_none() && self.claimed.held_by_failed(info_hash) {
+                            match self.readd(info_hash).await {
+                                Some(true) => claim = Claim::take(&self.claimed, self.id, info_hash).await,
+                                Some(false) => {}
+                                None => return,
+                            }
+                        }
                     }
                     if claim.is_none() {
                         self.info_hash = None;
@@ -595,6 +645,23 @@ impl TorrentTask {
             };
             recheck_first = recheck;
             resolved = self.reload(path, recheck).await;
+        }
+    }
+
+    /// Asks the session to retry the failed entry holding `info_hash`, see `Readd`: whether
+    /// this entry is to go on with the torrent, or `None` if it's gone from the session.
+    async fn readd(&mut self, info_hash: InfoHash) -> Option<bool> {
+        let (proceed, answer) = tokio::sync::oneshot::channel();
+        self.readds
+            .send(Readd {
+                id: self.id,
+                info_hash,
+                proceed,
+            })
+            .ok()?;
+        tokio::select! {
+            answer = answer => answer.ok(),
+            _ = self.controls.cancel.cancelled() => None,
         }
     }
 
@@ -795,6 +862,7 @@ impl TorrentTask {
     /// With a resume file to go back to, unpause or recheck tries again (say the drive the
     /// files are on wasn't mounted yet): returns the file, and whether it was a recheck.
     async fn fail(&mut self, error: String, owned: &Owned) -> Option<(PathBuf, bool)> {
+        let _failed = FailedMark::new(&self.claimed, self.id);
         tracing::warn!("{}: {error}", self.source);
         self.bus.emit(Event::TorrentFailed {
             source: self.source.clone(),
@@ -1353,6 +1421,8 @@ pub struct Session {
     lock: Option<File>,
     /// newer versions of torrents that follow a DHT key, added by `torrents`
     updates: (mpsc::UnboundedSender<FeedUpdate>, mpsc::UnboundedReceiver<FeedUpdate>),
+    /// handled by `torrents` too
+    readds: (mpsc::UnboundedSender<Readd>, mpsc::UnboundedReceiver<Readd>),
 }
 
 /// `Session::new`'s error when another session, in this process or another (the GUI and the
@@ -1485,6 +1555,7 @@ impl Session {
             settings: settings_tx,
             lock,
             updates: mpsc::unbounded_channel(),
+            readds: mpsc::unbounded_channel(),
         })
     }
 
@@ -1542,8 +1613,9 @@ impl Session {
     /// watch [`Session::torrents`] for what happens next. Adding a torrent that's already in
     /// the session shows up as a failed entry, not a second copy.
     ///
-    /// A magnet for a torrent whose entry has failed is taken as asking for it again, see
-    /// `retry_failed`.
+    /// A magnet or `.torrent` for a torrent whose entry has failed is taken as asking for it
+    /// again, see `retry_failed`; a `.torrent` once it has been parsed, and if the failed
+    /// entry is rechecked, the id returned for the `.torrent` goes away.
     pub fn add(&mut self, source: impl Into<String>, root: impl Into<PathBuf>) -> TorrentId {
         let source = source.into();
         let root = root.into();
@@ -1789,6 +1861,25 @@ impl Session {
         None
     }
 
+    /// See `Readd`.
+    fn readd(&mut self, readd: Readd) {
+        let Readd { id, info_hash, proceed } = readd;
+        if !self.torrents.contains_key(&id) {
+            return;
+        }
+        if self.failed_holder(info_hash).is_none() {
+            let _ = proceed.send(false);
+            return;
+        }
+        if self.retry_failed(info_hash).is_some() {
+            if let Some(entry) = self.torrents.remove(&id) {
+                let _ = entry.commands.send(Command::Act(Action::Shutdown));
+            }
+            return;
+        }
+        let _ = proceed.send(true);
+    }
+
     /// The failed entry that has `info_hash` to itself, if one does.
     fn failed_holder(&self, info_hash: InfoHash) -> Option<TorrentId> {
         self.torrents
@@ -1861,6 +1952,7 @@ impl Session {
             persisted: BitBox::default(),
             feed: watch::channel(None).0,
             updates: self.updates.0.clone(),
+            readds: self.readds.0.clone(),
         };
         // a session that runs for weeks sees many torrents come and go
         self.tasks.retain(|task| !task.is_finished());
@@ -1897,6 +1989,9 @@ impl Session {
     pub fn torrents(&mut self) -> Vec<(TorrentId, TorrentState)> {
         while let Ok(update) = self.updates.1.try_recv() {
             self.add_update(update);
+        }
+        while let Ok(readd) = self.readds.1.try_recv() {
+            self.readd(readd);
         }
         self.torrents
             .iter_mut()
@@ -2811,6 +2906,47 @@ mod test {
         let third = session.resume(&path);
         failed(&mut session, third);
         assert_eq!(session.add(&magnet, &root), third);
+        wait_for(&mut session, third, |s| matches!(s, Some(TorrentState::Downloading(_))));
+        assert_eq!(session.torrents().len(), 1);
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Adding the `.torrent` of a torrent that failed does what its magnet would, once the
+    /// file is parsed: one without a resume file makes way, one with is rechecked and the new
+    /// entry dropped.
+    #[test]
+    fn a_torrent_file_for_a_failed_torrent_tries_it_again() {
+        let dir = scratch("readd-failed-file");
+        let torrent_file = write_torrent_file(&dir).display().to_string();
+        let torrent = crate::parse_torrent(&std::fs::read(&torrent_file).unwrap()).unwrap();
+        let root = dir.join("downloads");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut session = Session::new(test_config(&dir)).unwrap();
+
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, b"").unwrap();
+        let first = session.add(&torrent_file, &blocked);
+        wait_for(&mut session, first, |s| matches!(s, Some(TorrentState::Failed { .. })));
+        let second = session.add(&torrent_file, &root);
+        wait_for(&mut session, second, |s| {
+            matches!(s, Some(TorrentState::Downloading(_)))
+        });
+        assert_eq!(session.torrents().len(), 1, "the failed one made way");
+        session.remove(second, true);
+        let path = dir.join("resume").join(ResumeData::file_name(&torrent.info_hash));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while path.exists() || root.join("session.bin").exists() {
+            assert!(Instant::now() < deadline, "the removal didn't finish");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let data = ResumeData::from_torrent(&torrent, &root, &bitvec![u8, Msb0; 1; 3]);
+        data.write(&path).unwrap();
+        let third = session.resume(&path);
+        wait_for(&mut session, third, |s| matches!(s, Some(TorrentState::Failed { .. })));
+        let fourth = session.add(&torrent_file, &root);
+        wait_for(&mut session, fourth, |s| s.is_none());
         wait_for(&mut session, third, |s| matches!(s, Some(TorrentState::Downloading(_))));
         assert_eq!(session.torrents().len(), 1);
         session.shutdown();
