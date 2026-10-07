@@ -84,11 +84,10 @@ impl TorrentSwarm {
     /// piece with every block in goes off to be checked.
     pub(super) fn store_block(&mut self, from: SocketAddr, block: Piece) {
         let piece = block.index;
-        let Some(in_flight) = self.in_flight.get_mut(piece) else {
+        let Some(raced) = self.in_flight.get(piece).map(|f| f.racers() > 1) else {
             return;
         };
-        let raced = in_flight.racers() > 1;
-        match in_flight.store(from, &block) {
+        match self.in_flight.store(from, &block).expect("in flight") {
             Stored::Padding => {}
             Stored::Malformed => {
                 warn!("{from} sent a malformed block for piece {piece}, giving up on it there");

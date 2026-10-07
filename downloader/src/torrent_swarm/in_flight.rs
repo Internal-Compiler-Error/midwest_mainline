@@ -19,15 +19,29 @@ struct Claim {
     retry: Vec<usize>,
     /// how many of this piece's requests it has rejected
     rejects: u8,
+    /// blocks still to request: not in yet, and in `retry` or ahead of `cursor`
+    unrequested: usize,
 }
 
 impl Claim {
-    fn from(cursor: usize, reverse: bool) -> Self {
+    fn from(cursor: usize, reverse: bool, unrequested: usize) -> Self {
         Claim {
             cursor,
             reverse,
             retry: Vec::new(),
             rejects: 0,
+            unrequested,
+        }
+    }
+
+    /// Whether the cursor has still to reach `block`, of a piece of `blocks`.
+    fn ahead(&self, block: usize, blocks: usize) -> bool {
+        if self.cursor >= blocks {
+            false
+        } else if self.reverse {
+            block <= self.cursor
+        } else {
+            block >= self.cursor
         }
     }
 }
@@ -103,7 +117,7 @@ impl InFlight {
             wire_len: torrent.wire_piece_len(piece).expect("piece index in range"),
             received,
             left,
-            claims: BTreeMap::from([(claimant, Claim::from(0, false))]),
+            claims: BTreeMap::from([(claimant, Claim::from(0, false, left))]),
             span: tracing::info_span!(
                 "piece",
                 info_hash = %torrent.info_hash,
@@ -151,6 +165,7 @@ impl InFlight {
         let claim = self.claims.get_mut(&claimant)?;
         while let Some(block) = claim.retry.pop() {
             if self.received[block].is_none() {
+                claim.unrequested -= 1;
                 return Some(self.request(piece, block));
             }
         }
@@ -165,6 +180,7 @@ impl InFlight {
                 block + 1
             };
             if self.received[block].is_none() {
+                claim.unrequested -= 1;
                 return Some(self.request(piece, block));
             }
         }
@@ -172,6 +188,12 @@ impl InFlight {
 
     /// Blocks `claimant` has still to request.
     pub(super) fn unrequested_blocks(&self, claimant: SocketAddr) -> usize {
+        self.claims.get(&claimant).map_or(0, |claim| claim.unrequested)
+    }
+
+    /// `unrequested_blocks` the long way, to check the counter against.
+    #[cfg(test)]
+    fn recount(&self, claimant: SocketAddr) -> usize {
         let Some(claim) = self.claims.get(&claimant) else {
             return 0;
         };
@@ -197,8 +219,14 @@ impl InFlight {
             return Rejected::GiveUp;
         }
         let block = begin as usize / BLOCK_SIZE;
-        if block < self.received.len() && !claim.retry.contains(&block) {
+        // a block the cursor has yet to reach will be asked for anyway
+        if block < self.received.len()
+            && self.received[block].is_none()
+            && !claim.ahead(block, self.received.len())
+            && !claim.retry.contains(&block)
+        {
             claim.retry.push(block);
+            claim.unrequested += 1;
         }
         Rejected::Retry
     }
@@ -222,6 +250,12 @@ impl InFlight {
             None => *slot = Some(from),
         }
         self.left -= 1;
+        let (n, blocks) = (begin / BLOCK_SIZE, self.received.len());
+        for claim in self.claims.values_mut() {
+            if claim.ahead(n, blocks) || claim.retry.contains(&n) {
+                claim.unrequested -= 1;
+            }
+        }
         self.buf[begin..end].copy_from_slice(&block.data);
         Stored::Added { blocks_left: self.left }
     }
@@ -239,11 +273,19 @@ impl InFlight {
 
 /// Every in-flight piece, and per claimant the pieces it has a claim on (the inverse of each
 /// piece's claims, so a peer's pieces are found without scanning everything in flight, once
-/// per block). Claims change only through here, which keeps the two in step.
+/// per block) with their unrequested blocks summed, which the scheduler asks after per block.
+/// Claims change only through here, which keeps the two in step.
 #[derive(Default)]
 pub(super) struct InFlightPieces {
     pieces: BTreeMap<u32, InFlight>,
-    holdings: BTreeMap<SocketAddr, BTreeSet<u32>>,
+    holdings: BTreeMap<SocketAddr, Holding>,
+}
+
+#[derive(Default)]
+struct Holding {
+    pieces: BTreeSet<u32>,
+    /// the sum of `Claim::unrequested` over `pieces`
+    unrequested: usize,
 }
 
 impl InFlightPieces {
@@ -259,10 +301,6 @@ impl InFlightPieces {
         self.pieces.get(&piece)
     }
 
-    pub(super) fn get_mut(&mut self, piece: u32) -> Option<&mut InFlight> {
-        self.pieces.get_mut(&piece)
-    }
-
     pub(super) fn iter(&self) -> impl Iterator<Item = (u32, &InFlight)> {
         self.pieces.iter().map(|(&piece, f)| (piece, f))
     }
@@ -272,9 +310,26 @@ impl InFlightPieces {
         self.pieces.values().map(|f| f.buf.len()).sum()
     }
 
+    fn hold(&mut self, claimant: SocketAddr, piece: u32, unrequested: usize) {
+        let holding = self.holdings.entry(claimant).or_default();
+        holding.pieces.insert(piece);
+        holding.unrequested += unrequested;
+    }
+
+    fn unhold(&mut self, claimant: SocketAddr, piece: u32, unrequested: usize) {
+        if let Some(holding) = self.holdings.get_mut(&claimant) {
+            holding.pieces.remove(&piece);
+            holding.unrequested -= unrequested;
+            if holding.pieces.is_empty() {
+                self.holdings.remove(&claimant);
+            }
+        }
+    }
+
     pub(super) fn start(&mut self, piece: u32, in_flight: InFlight) {
-        for claimant in in_flight.claimants() {
-            self.holdings.entry(claimant).or_default().insert(piece);
+        let claims: Vec<_> = in_flight.claims.iter().map(|(&a, c)| (a, c.unrequested)).collect();
+        for (claimant, unrequested) in claims {
+            self.hold(claimant, piece, unrequested);
         }
         self.pieces.insert(piece, in_flight);
     }
@@ -284,87 +339,102 @@ impl InFlightPieces {
         let f = self.pieces.get_mut(&piece).expect("racing a piece in flight");
         let reverse = f.claims.len() % 2 == 1;
         let cursor = if reverse { f.received.len() - 1 } else { 0 };
-        f.claims.insert(racer, Claim::from(cursor, reverse));
+        let unrequested = f.left;
+        f.claims.insert(racer, Claim::from(cursor, reverse, unrequested));
         f.span.record("racers", f.claims.len());
         tracing::debug!(parent: &f.span, peer = %racer, "racer joined");
-        self.holdings.entry(racer).or_default().insert(piece);
+        self.hold(racer, piece, unrequested);
     }
 
     /// A claim on every block of `piece` not in yet, all requested at once: a web seed's.
     pub(super) fn claim_rest(&mut self, piece: u32, claimant: SocketAddr) {
         let f = self.pieces.get_mut(&piece).expect("claiming a piece in flight");
         let cursor = f.received.len();
-        f.claims.insert(claimant, Claim::from(cursor, false));
+        f.claims.insert(claimant, Claim::from(cursor, false, 0));
         f.span.record("racers", f.claims.len());
-        self.holdings.entry(claimant).or_default().insert(piece);
+        self.hold(claimant, piece, 0);
     }
 
     pub(super) fn holds(&self, claimant: SocketAddr, piece: u32) -> bool {
-        self.holdings.get(&claimant).is_some_and(|held| held.contains(&piece))
+        self.holdings
+            .get(&claimant)
+            .is_some_and(|held| held.pieces.contains(&piece))
     }
 
     pub(super) fn held_by(&self, claimant: SocketAddr) -> Vec<u32> {
         self.holdings
             .get(&claimant)
-            .map(|held| held.iter().copied().collect())
+            .map(|held| held.pieces.iter().copied().collect())
             .unwrap_or_default()
     }
 
     /// Blocks `claimant` has still to request, across its pieces.
     pub(super) fn backlog(&self, claimant: SocketAddr) -> usize {
-        self.holdings
-            .get(&claimant)
-            .into_iter()
-            .flatten()
-            .map(|piece| self.pieces[piece].unrequested_blocks(claimant))
-            .sum()
+        self.holdings.get(&claimant).map_or(0, |held| held.unrequested)
     }
 
     /// The next block `claimant` should ask for, from the first of its pieces that has one.
     pub(super) fn next_request(&mut self, claimant: SocketAddr) -> Option<BlockRef> {
-        let held = self.holdings.get(&claimant)?;
-        held.iter()
-            .find_map(|&piece| self.pieces.get_mut(&piece)?.next_request(piece, claimant))
+        let held = self.holdings.get_mut(&claimant)?;
+        let pieces = &mut self.pieces;
+        let req = held
+            .pieces
+            .iter()
+            .find_map(|&piece| pieces.get_mut(&piece)?.next_request(piece, claimant))?;
+        held.unrequested -= 1;
+        Some(req)
+    }
+
+    /// Puts a block from `from` into its piece (see `InFlight::store`); `None` if the piece
+    /// isn't in flight. With it in, the other claimants have one block fewer to request.
+    pub(super) fn store(&mut self, from: SocketAddr, block: &Piece) -> Option<Stored> {
+        let f = self.pieces.get_mut(&block.index)?;
+        let before: Vec<usize> = f.claims.values().map(|c| c.unrequested).collect();
+        let stored = f.store(from, block);
+        for ((claimant, claim), was) in f.claims.iter().zip(before) {
+            if let Some(holding) = self.holdings.get_mut(claimant) {
+                holding.unrequested -= was - claim.unrequested;
+            }
+        }
+        Some(stored)
     }
 
     /// `claimant` rejected `request`: the block is asked for again later, unless it has
     /// rejected this piece too often, when the claim should be released.
     pub(super) fn rejected(&mut self, claimant: SocketAddr, request: BlockRef) -> Rejected {
-        match self.pieces.get_mut(&request.index) {
-            Some(f) => f.rejected(claimant, request.begin),
-            None => Rejected::GiveUp,
+        let Some(f) = self.pieces.get_mut(&request.index) else {
+            return Rejected::GiveUp;
+        };
+        let was = f.unrequested_blocks(claimant);
+        let rejected = f.rejected(claimant, request.begin);
+        if let Some(holding) = self.holdings.get_mut(&claimant) {
+            holding.unrequested += f.unrequested_blocks(claimant) - was;
         }
+        rejected
     }
 
     /// Takes `claimant` off `piece`. A piece left with no claimant isn't in flight any more,
     /// and is returned.
     pub(super) fn release(&mut self, piece: u32, claimant: SocketAddr) -> Option<InFlight> {
-        if let Some(held) = self.holdings.get_mut(&claimant) {
-            held.remove(&piece);
-            if held.is_empty() {
-                self.holdings.remove(&claimant);
-            }
-        }
-        let f = self.pieces.get_mut(&piece)?;
-        f.claims.remove(&claimant);
-        tracing::debug!(parent: &f.span, peer = %claimant, "claim released");
-        if !f.claims.is_empty() {
+        let Some(f) = self.pieces.get_mut(&piece) else {
+            self.unhold(claimant, piece, 0);
             return None;
+        };
+        let unrequested = f.claims.remove(&claimant).map_or(0, |c| c.unrequested);
+        tracing::debug!(parent: &f.span, peer = %claimant, "claim released");
+        let abandoned = f.claims.is_empty();
+        if abandoned {
+            f.span.record("outcome", "released");
         }
-        f.span.record("outcome", "released");
-        self.pieces.remove(&piece)
+        self.unhold(claimant, piece, unrequested);
+        if abandoned { self.pieces.remove(&piece) } else { None }
     }
 
     /// `piece` is complete: it leaves, and so do its claims.
     pub(super) fn finish(&mut self, piece: u32) -> Option<InFlight> {
         let f = self.pieces.remove(&piece)?;
-        for claimant in f.claimants() {
-            if let Some(held) = self.holdings.get_mut(&claimant) {
-                held.remove(&piece);
-                if held.is_empty() {
-                    self.holdings.remove(&claimant);
-                }
-            }
+        for (&claimant, claim) in &f.claims {
+            self.unhold(claimant, piece, claim.unrequested);
         }
         Some(f)
     }
@@ -373,6 +443,24 @@ impl InFlightPieces {
     pub(super) fn take_all(&mut self) -> BTreeMap<u32, InFlight> {
         self.holdings.clear();
         std::mem::take(&mut self.pieces)
+    }
+
+    /// Checks every counter against a recount.
+    #[cfg(test)]
+    fn assert_counts(&self) {
+        for (claimant, held) in &self.holdings {
+            let mut sum = 0;
+            for piece in &held.pieces {
+                let f = &self.pieces[piece];
+                assert_eq!(
+                    f.unrequested_blocks(*claimant),
+                    f.recount(*claimant),
+                    "{claimant} on {piece}"
+                );
+                sum += f.recount(*claimant);
+            }
+            assert_eq!(held.unrequested, sum, "{claimant}'s backlog");
+        }
     }
 }
 
@@ -407,10 +495,9 @@ mod test {
         assert_eq!(pieces.get(0).unwrap().unrequested_blocks(addr(2)), 3);
         assert_eq!(begins(&mut pieces, addr(2)), [2 * BLOCK_SIZE, BLOCK_SIZE, 0]);
 
-        let f = pieces.get_mut(0).unwrap();
         assert_eq!(
-            f.store(addr(2), &block(0, 2 * BLOCK_SIZE, PIECE - 2 * BLOCK_SIZE)),
-            Stored::Added { blocks_left: 2 }
+            pieces.store(addr(2), &block(0, 2 * BLOCK_SIZE, PIECE - 2 * BLOCK_SIZE)),
+            Some(Stored::Added { blocks_left: 2 })
         );
         assert_eq!(
             begins(&mut pieces, addr(1)),
@@ -418,6 +505,57 @@ mod test {
             "the block already in isn't asked for"
         );
         assert_eq!(pieces.backlog(addr(1)), 0);
+    }
+
+    /// The unrequested-block counters agree with a recount through any mix of requests,
+    /// rejects, arrivals and racers coming and going.
+    #[test]
+    fn backlog_counters_match_a_recount() {
+        use rand::RngExt;
+        use rand::seq::IndexedRandom;
+        let torrent = single_file_torrent();
+        let mut rng = rand::rng();
+        for _ in 0..200 {
+            let mut pieces = InFlightPieces::default();
+            for piece in 0..3 {
+                pieces.start(piece, InFlight::new(&torrent, piece, addr(1), addr(1)));
+            }
+            let mut asked: Vec<(SocketAddr, BlockRef)> = vec![];
+            for _ in 0..40 {
+                let who = addr(rng.random_range(1..=3));
+                match rng.random_range(0..5) {
+                    0 => {
+                        let piece = rng.random_range(0..3);
+                        if pieces.contains(piece) && !pieces.holds(who, piece) {
+                            pieces.add_racer(piece, who);
+                        }
+                    }
+                    1 => {
+                        if let Some(req) = pieces.next_request(who) {
+                            asked.push((who, req));
+                        }
+                    }
+                    2 => {
+                        if let Some(&(from, req)) = asked.choose(&mut rng) {
+                            pieces.rejected(from, req);
+                        }
+                    }
+                    3 => {
+                        if let Some(&(from, req)) = asked.choose(&mut rng) {
+                            let piece = block(req.index, req.begin as usize, req.length as usize);
+                            if pieces.store(from, &piece) == Some(Stored::Added { blocks_left: 0 }) {
+                                pieces.finish(req.index);
+                            }
+                        }
+                    }
+                    _ => {
+                        let piece = rng.random_range(0..3);
+                        pieces.release(piece, who);
+                    }
+                }
+                pieces.assert_counts();
+            }
+        }
     }
 
     #[test]
