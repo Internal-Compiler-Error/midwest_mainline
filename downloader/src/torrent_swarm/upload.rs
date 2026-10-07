@@ -331,6 +331,79 @@ mod test {
     use super::super::test_support::*;
     use super::MAX_UPLOAD_BACKLOG;
 
+    /// How fast one peer is served over loopback, blocks coming off a warm page cache:
+    /// `cargo test --release -p downloader upload_throughput -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a measurement, not a test"]
+    async fn upload_throughput() {
+        const SIZE: usize = 64 << 20;
+        const PIECE: usize = 256 << 10;
+        const BLOCK: usize = 16 << 10;
+        const OUTSTANDING: usize = 400;
+        let content: Vec<u8> = (0..SIZE).map(|i| (i * 31 % 253) as u8).collect();
+        let hashes: Vec<u8> = content.chunks(PIECE).flat_map(|c| Sha1::digest(c).to_vec()).collect();
+        let mut info = format!(
+            "d6:lengthi{SIZE}e4:name9:bench.bin12:piece lengthi{PIECE}e6:pieces{}:",
+            hashes.len()
+        )
+        .into_bytes();
+        info.extend_from_slice(&hashes);
+        info.push(b'e');
+        let mut torrent = parse_torrent(&build_torrent_file(&info, &[])).unwrap();
+        let dir = std::env::temp_dir().join(format!("downloader-upload-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        torrent.files[0].path = dir.join("bench.bin");
+        std::fs::write(&torrent.files[0].path, &content).unwrap();
+        let pieces = torrent.num_pieces();
+        let torrent = Arc::new(torrent);
+        let storage = Arc::new(TorrentStorage::new(torrent.clone(), std::path::Path::new("")));
+        let verified = bitvec![u8, Msb0; 1; pieces].into_boxed_bitslice();
+        let (swarm, handle) =
+            TorrentSwarm::new(torrent, storage, verified, shared(crate::bt_client::default_settings()));
+        tokio::spawn(swarm.work_loop());
+
+        let mut leech = fake_peer_with(&handle, "10.0.0.4:6881", true).await;
+        leech
+            .send(BtMessage::Interested(crate::wire::Interested))
+            .await
+            .unwrap();
+        while !matches!(leech.next().await, Some(Ok(BtMessage::Unchoke(_)))) {}
+        let blocks = PIECE / BLOCK;
+        let request = |n: usize| {
+            BtMessage::Request(BlockRef {
+                index: (n % pieces) as u32,
+                begin: ((n / pieces % blocks) * BLOCK) as u32,
+                length: BLOCK as u32,
+            })
+        };
+        for n in 0..OUTSTANDING {
+            leech.feed(request(n)).await.unwrap();
+        }
+        leech.flush().await.unwrap();
+        // a fixed amount, so the process's CPU time (`/usr/bin/time`) compares across runs too
+        const TRANSFER: usize = 8 << 30;
+        let mut next = OUTSTANDING;
+        let mut received = 0usize;
+        let started = std::time::Instant::now();
+        while received < TRANSFER {
+            match leech.next().await {
+                Some(Ok(BtMessage::Piece(piece))) => {
+                    received += piece.data.len();
+                    leech.feed(request(next)).await.unwrap();
+                    next += 1;
+                    if next.is_multiple_of(32) {
+                        leech.flush().await.unwrap();
+                    }
+                }
+                Some(Ok(_)) => {}
+                other => panic!("connection ended: {other:?}"),
+            }
+        }
+        let mib = received as f64 / (1 << 20) as f64;
+        println!("upload: {:.0} MiB/s", mib / started.elapsed().as_secs_f64());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// BEP 3: a choked peer gets no data. Without Fast Extension there's nothing to send back
     /// either -- the request is simply dropped.
     #[tokio::test]
