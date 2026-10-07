@@ -8,7 +8,7 @@
   import { duration, humanBytes } from './format'
   import SpanDetail from './SpanDetail.svelte'
   import { field, fieldValue, involves, type Traces } from './spans.svelte'
-  import { BANDS, LEGEND, byLane, layout, pieceOutcome } from './timeline'
+  import { BANDS, LEGEND, byLane, frame, pieceOutcome, place } from './timeline'
 
   let { traces }: { traces: Traces } = $props()
 
@@ -85,7 +85,15 @@
     }
   })
 
-  let bars = $derived(layout(lanes, viewStart, now, pinned))
+  /** The view's start rounded down to a step of 1/64 to 1/32 of its width: the placement is
+   * redone when that moves (or the spans, the pin, the freeze do), not at every frame, and the
+   * spans it keeps that ended in between are drawn off the left edge. */
+  let placedFrom = $derived.by(() => {
+    const step = 2 ** Math.floor(Math.log2(Math.max(now - viewStart, 64) / 64))
+    return Math.floor(viewStart / step) * step
+  })
+  let placement = $derived(place(lanes, placedFrom, following ? Infinity : frozenAt, pinned))
+  let bars = $derived(frame(placement, now))
 
   let chart = $derived.by((): Chart => ({
     option: base({

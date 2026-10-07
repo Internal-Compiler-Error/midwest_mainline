@@ -122,34 +122,97 @@ export function byLane(spans: TraceSpan[]): TraceSpan[][] {
   return lanes
 }
 
-/** The bars of the spans that show between `from` and `now`: per lane, first-fit into rows,
+/** A binary min-heap of row numbers under `less`. */
+class Rows {
+  #heap: number[] = []
+  #less: (a: number, b: number) => boolean
+  constructor(less: (a: number, b: number) => boolean) {
+    this.#less = less
+  }
+
+  get size(): number {
+    return this.#heap.length
+  }
+
+  peek(): number {
+    return this.#heap[0]
+  }
+
+  push(row: number) {
+    const heap = this.#heap
+    let i = heap.push(row) - 1
+    while (i > 0) {
+      const parent = (i - 1) >> 1
+      if (!this.#less(heap[i], heap[parent])) break
+      ;[heap[i], heap[parent]] = [heap[parent], heap[i]]
+      i = parent
+    }
+  }
+
+  pop(): number {
+    const heap = this.#heap
+    const top = heap[0]
+    const last = heap.pop()!
+    if (heap.length === 0) return top
+    heap[0] = last
+    let i = 0
+    for (;;) {
+      const l = 2 * i + 1
+      const r = l + 1
+      let min = i
+      if (l < heap.length && this.#less(heap[l], heap[min])) min = l
+      if (r < heap.length && this.#less(heap[r], heap[min])) min = r
+      if (min === i) return top
+      ;[heap[i], heap[min]] = [heap[min], heap[i]]
+      i = min
+    }
+  }
+}
+
+export interface Placement {
+  finished: Bar[]
+  open: Bar[]
+}
+
+/** Bars for the spans between `from` and `until`, in two lists: the finished ones are final,
+ * the open ones grow with every frame (see `frame`). Per lane, spans go first-fit into rows,
  * and when every row is busy into the one that frees soonest (a lane that's always full
  * overlaps rather than growing). A lane uses only as many rows as it needs, so a few spans
- * (one peer in focus, early on) draw thick. Open spans end at `now`. */
-export function layout(lanes: TraceSpan[][], from: number, now: number, pinned: number | null): Bar[] {
-  const out: Bar[] = []
+ * (one peer in focus, early on) draw thick. An open span keeps its row to the end. */
+export function place(lanes: TraceSpan[][], from: number, until: number, pinned: number | null): Placement {
+  const finished: Bar[] = []
+  const open: Bar[] = []
   BANDS.forEach(({ lane, y0, y1 }, i) => {
     const rowEnds: number[] = []
+    // Spans come in order of start, so a row that's free for one stays free for the rest:
+    // busy rows wait in order of end until a span starts after it, then move to `free`.
+    const free = new Rows((a, b) => a < b)
+    const busy = new Rows((a, b) => rowEnds[a] < rowEnds[b] || (rowEnds[a] === rowEnds[b] && a < b))
     const placed: [TraceSpan, number][] = []
     for (const span of lanes[i]) {
-      if (span.start_ms > now) break
-      if ((span.end_ms ?? now) < from) continue
-      let row = rowEnds.findIndex((e) => e <= span.start_ms)
-      if (row < 0 && rowEnds.length < lane.rows) row = rowEnds.push(-Infinity) - 1
-      if (row < 0) row = rowEnds.indexOf(Math.min(...rowEnds))
-      rowEnds[row] = span.end_ms ?? now
+      if (span.start_ms > until) break
+      if (span.end_ms !== null && span.end_ms < from) continue
+      while (busy.size && rowEnds[busy.peek()] <= span.start_ms) free.push(busy.pop())
+      const row = free.size ? free.pop() : rowEnds.length < lane.rows ? rowEnds.length : busy.pop()
+      rowEnds[row] = span.end_ms ?? Infinity
+      busy.push(row)
       placed.push([span, row])
     }
     // at least a few rows' worth of height per row, so one span isn't a slab
     const rowHeight = (y1 - y0) / Math.max(rowEnds.length, Math.min(lane.rows, 4))
     for (const [span, row] of placed) {
       const opacity = span.id === pinned ? 1 : span.end_ms === null ? 0.45 : 0.85
-      out.push({
-        value: [span.id, span.start_ms, span.end_ms ?? now, y0 + row * rowHeight, rowHeight, opacity],
+      ;(span.end_ms === null ? open : finished).push({
+        value: [span.id, span.start_ms, span.end_ms ?? span.start_ms, y0 + row * rowHeight, rowHeight, opacity],
         itemStyle: { color: colour(span), opacity },
         span,
       })
     }
   })
-  return out
+  return { finished, open }
+}
+
+/** The bars to draw at `now`: the finished ones as placed, the open ones up to `now`. */
+export function frame({ finished, open }: Placement, now: number): Bar[] {
+  return open.length ? finished.concat(open.map((bar) => ({ ...bar, value: bar.value.with(2, now) }))) : finished
 }
