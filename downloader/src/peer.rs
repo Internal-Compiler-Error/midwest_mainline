@@ -475,6 +475,11 @@ impl Peer {
         self.has.iter_ones().map(|p| p as u32)
     }
 
+    /// `pieces` as one bit per piece.
+    pub fn bitfield(&self) -> &BitSlice<u8, Msb0> {
+        &self.has
+    }
+
     /// The message id the peer wants `ext` sent on, if it speaks it.
     pub fn their_id(&self, ext: Extension) -> Option<u8> {
         self.their_ids[ext as usize - 1]

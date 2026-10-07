@@ -36,19 +36,29 @@ impl TorrentSwarm {
             BtMessage::Have(have) if !peer.they_have(have.checked) => Some(have.checked),
             _ => None,
         };
-        // a whole bitfield replaces whatever the peer claimed before, so its old pieces stop
-        // counting towards availability and the new ones start; on a violation the old one
-        // stands, and dropping the peer takes it off again
-        let replaces_bitfield = matches!(
+        // A whole bitfield replaces whatever the peer claimed before. Like libtorrent, we take
+        // a second one rather than call it a violation, but only the pieces it changes count:
+        // a peer repeating HaveAll costs a compare, not a pass over every piece.
+        let before = matches!(
             msg,
             BtMessage::BitField(_) | BtMessage::HaveAll(_) | BtMessage::HaveNone(_)
-        );
-        if replaces_bitfield {
-            peer.pieces().for_each(|p| self.picker.availability[p as usize] -= 1);
-        }
+        )
+        .then(|| peer.bitfield().to_bitvec());
         let applied = peer.apply(msg);
-        if replaces_bitfield {
-            peer.pieces().for_each(|p| self.picker.availability[p as usize] += 1);
+        let (mut gained, mut lost) = (false, Vec::new());
+        if let Some(mut changed) = before
+            && changed != peer.bitfield()
+        {
+            changed ^= peer.bitfield();
+            for p in changed.iter_ones() {
+                if peer.they_have(p as u32) {
+                    self.picker.availability[p] += 1;
+                    gained = true;
+                } else {
+                    self.picker.availability[p] -= 1;
+                    lost.push(p as u32);
+                }
+            }
         }
         if let Some(ip) = peer.yourip.take()
             && let Some(agreed) = self.shared.external.vote(ip, &peer.remote_addr.to_string())
@@ -67,6 +77,11 @@ impl TorrentSwarm {
                 });
             }
             let addr = self.peers[idx].remote_addr;
+            for &piece in &lost {
+                if self.in_flight.holds(addr, piece) {
+                    self.release_claim(piece, addr);
+                }
+            }
             if let Some(piece) = new_piece {
                 self.picker.availability[piece as usize] += 1;
                 self.schedule_peer(idx);
@@ -80,12 +95,12 @@ impl TorrentSwarm {
                 self.schedule_soon();
             } else if became_interested {
                 self.unchoke_if_slot_free(idx);
-            } else if replaces_bitfield || choke_changed {
-                // an unchoke or a bitfield may have made pieces requestable; a peer flipping
-                // these can't have a pass each time
+            } else if gained || !lost.is_empty() || choke_changed {
+                // an unchoke or new pieces may have made pieces requestable, and released
+                // ones are up for grabs; a peer flipping these can't have a pass each time
                 self.schedule_soon();
             }
-            if new_piece.is_some() || replaces_bitfield {
+            if new_piece.is_some() || gained || !lost.is_empty() {
                 self.reveal_where_spread();
             }
         }
@@ -188,7 +203,68 @@ impl TorrentSwarm {
 #[cfg(test)]
 mod test {
     use super::super::test_support::*;
-    use crate::wire::{Choke, HaveAll, Unchoke};
+    use crate::wire::{Choke, HaveAll, HaveNone, Unchoke};
+
+    fn bitfield(bits: u8) -> BtMessage {
+        BtMessage::BitField(BitField {
+            has: vec![bits; 1].into(),
+        })
+    }
+
+    /// A second bitfield-type message is taken, as libtorrent takes it: availability follows
+    /// what changed, and one that changes nothing doesn't reschedule.
+    #[tokio::test]
+    async fn a_repeated_bitfield_counts_only_what_changed() {
+        let (mut swarm, _handle, path) = swarm("rebitfield");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, bitfield(0b1010_0000));
+        assert_eq!(swarm.picker.availability, [1, 0, 1]);
+        swarm.on_peer_message(0, BtMessage::HaveAll(HaveAll));
+        assert_eq!(swarm.picker.availability, [1, 1, 1]);
+
+        let passes = swarm.picker.passes;
+        let due = swarm.picker.pass_due;
+        for _ in 0..100 {
+            swarm.on_peer_message(0, BtMessage::HaveAll(HaveAll));
+            swarm.on_peer_message(0, bitfield(0b1110_0000));
+        }
+        assert_eq!(
+            (swarm.picker.passes, swarm.picker.pass_due),
+            (passes, due),
+            "nothing changed, nothing to reschedule"
+        );
+        assert_eq!(swarm.picker.availability, [1, 1, 1]);
+
+        swarm.on_peer_message(0, bitfield(0b0100_0000));
+        assert_eq!(swarm.picker.availability, [0, 1, 0]);
+        swarm.on_peer_message(0, BtMessage::HaveNone(HaveNone));
+        assert_eq!(swarm.picker.availability, [0, 0, 0]);
+        assert_eq!(swarm.peers.len(), 1, "none of it is a violation");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A piece the peer's new bitfield no longer has is taken off it and put back up for
+    /// grabs, as a BEP 54 DontHave would.
+    #[tokio::test]
+    async fn pieces_a_new_bitfield_drops_are_released() {
+        let (mut swarm, _handle, path) = swarm("bitfield-release");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        let addr = connected.remote_addr;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(HaveAll));
+        swarm.on_peer_message(0, BtMessage::Unchoke(Unchoke));
+        swarm.schedule();
+        let held = swarm.in_flight.held_by(addr);
+        assert!(!held.is_empty());
+
+        swarm.on_peer_message(0, BtMessage::HaveNone(HaveNone));
+        assert!(swarm.in_flight.held_by(addr).is_empty());
+        for piece in held {
+            assert!(swarm.picker.missing.contains(&piece), "{piece} wasn't put back");
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     /// A peer flipping its choke as fast as it can send gets a pass of the scheduler now and
     /// then, not one per message.
