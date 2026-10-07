@@ -753,6 +753,28 @@ fn parses_padding_and_attributes() {
     assert!(parse_torrent(&crate::metadata::build_torrent_file(escaping, &[])).is_err());
 }
 
+/// BEP 47 symlinks take no room in the piece stream whatever `length` they give, as with
+/// libtorrent: a v1 file after one starts where it would without it, and a v2 one needs no
+/// `pieces root`.
+#[test]
+fn symlinks_are_empty_whatever_their_length() {
+    let v1 = b"d5:filesld6:lengthi10e4:pathl1:aeed4:attr1:l6:lengthi999e4:pathl4:linke12:symlink pathl1:aeed6:lengthi6e4:pathl1:beee4:name1:t12:piece lengthi16e6:pieces20:01234567890123456789e";
+    let t = parse_torrent(&crate::metadata::build_torrent_file(v1, &[])).unwrap();
+    assert_eq!(t.files[1].len, 0);
+    assert_eq!((t.files[2].offset, t.total_size), (10, 16));
+
+    let data = [7u8; 10];
+    let mut v2 = b"d9:file treed1:ad0:d6:lengthi10e11:pieces root32:".to_vec();
+    v2.extend_from_slice(&fixtures::root(&data));
+    v2.extend_from_slice(
+        b"ee4:linkd0:d4:attr1:l6:lengthi5e12:symlink pathl1:aeeee12:meta versioni2e4:name1:t12:piece lengthi16384ee",
+    );
+    let t = parse_torrent(&crate::metadata::build_torrent_file(&v2, &[])).unwrap();
+    let link = t.files.iter().find(|f| f.attr.symlink.is_some()).unwrap();
+    assert_eq!(link.len, 0);
+    assert_eq!(t.total_size, 10);
+}
+
 /// Real and hand-built torrents with a few bytes changed (digits, ends, colons, noise): each
 /// either parses into a torrent whose geometry holds up, or is an error.
 #[test]

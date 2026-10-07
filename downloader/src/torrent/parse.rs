@@ -89,13 +89,16 @@ fn file_attr(dict: &Dict) -> anyhow::Result<FileAttr> {
     Ok(attr)
 }
 
-/// A file's `length`, which BEP 47 lets a symlink leave out.
+/// A file's `length`. A symlink takes no room in the piece stream whatever its `length` says:
+/// BEP 47 lets it leave one out, and libtorrent ignores one that's there.
 fn file_len(dict: &Dict, attr: &FileAttr) -> anyhow::Result<u64> {
+    if attr.symlink.is_some() {
+        return Ok(0);
+    }
     match dict.get(b"length".as_slice()) {
         Some(BencodeItemView::Integer(len)) => {
             u64::try_from(*len).map_err(|_| anyhow!("file length {len} is negative"))
         }
-        None if attr.symlink.is_some() => Ok(0),
         _ => bail!("file length needs to be an integer"),
     }
 }
@@ -135,8 +138,12 @@ impl Layout {
 fn v1_layout(info: &mut Dict, name: &str, root: &Path) -> anyhow::Result<Layout> {
     let mut layout = Layout::default();
     if let Some(BencodeItemView::Integer(length)) = info.remove(b"length".as_slice()) {
-        let len = u64::try_from(length).map_err(|_| anyhow!("file length {length} is negative"))?;
-        layout.push(len, root.to_path_buf(), vec![name.to_string()], file_attr(info)?);
+        let attr = file_attr(info)?;
+        let len = match attr.symlink {
+            Some(_) => 0,
+            None => u64::try_from(length).map_err(|_| anyhow!("file length {length} is negative"))?,
+        };
+        layout.push(len, root.to_path_buf(), vec![name.to_string()], attr);
         return Ok(layout);
     }
     let Some(BencodeItemView::List(entries)) = info.remove(b"files".as_slice()) else {
