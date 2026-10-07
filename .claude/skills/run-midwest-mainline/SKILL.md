@@ -119,6 +119,9 @@ first minute) and how many nodes it asked and heard back from (about half answer
 `stored_swarms` returns a page (`'{"after":"<hex>","limit":100}'`, 1000 by default). The RPC
 listens on loopback unless `RPC_ADDR` says otherwise; `TOKIO_CONSOLE=1` turns on tokio-console
 (it holds every task for an hour, ~150 MB after two minutes, so it's off by default).
+`DHT_ROUTERS=host:port,...` replaces the well-known bootstrap routers (empty for none, as the
+stop test does). `dht-down` sends SIGTERM, on which the node saves its routing tables' last
+changes and exits 0 ("routing tables saved" in the log); a `kill -9` loses the last second.
 
 **Traces in Jaeger** (optional, for developers; users get the Traces pane). The image is
 pulled already (`docker.io/jaegertracing/jaeger:latest` in Podman). Any run with

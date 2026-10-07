@@ -197,24 +197,49 @@ async fn call(s: &AppState, method: &str, params: Option<&serde_json::Value>) ->
     Outcome::Result(result)
 }
 
-/// Every address of every router, both families; each node bootstraps from its own
-async fn bootstrap_nodes() -> Vec<SocketAddr> {
-    let bootstrap = vec![
-        "router.bittorrent.com:6881",
-        "router.utorrent.com:6881",
-        "dht.transmissionbt.com:6881",
-        "dht.libtorrent.org:25401",
-        "dht.aelitis.com:6881",
-        "router.silotis.us:6881",
-    ];
+const ROUTERS: [&str; 6] = [
+    "router.bittorrent.com:6881",
+    "router.utorrent.com:6881",
+    "dht.transmissionbt.com:6881",
+    "dht.libtorrent.org:25401",
+    "dht.aelitis.com:6881",
+    "router.silotis.us:6881",
+];
 
-    let tasks = bootstrap.into_iter().map(net::lookup_host);
+/// Every address of every router, both families; each node bootstraps from its own.
+/// `DHT_ROUTERS` (`host:port`, comma separated, possibly none) replaces the well-known ones.
+async fn bootstrap_nodes(configured: Option<String>) -> Vec<SocketAddr> {
+    let routers: Vec<String> = match configured {
+        Some(list) => list
+            .split(',')
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(String::from)
+            .collect(),
+        None => ROUTERS.map(String::from).to_vec(),
+    };
+    let tasks = routers.iter().map(net::lookup_host);
     join_all(tasks)
         .await
         .into_iter()
         .filter_map(Result::ok)
         .flatten()
         .collect()
+}
+
+/// Resolves on SIGINT or SIGTERM
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM can be listened for");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// IPv6-only, so it can share the port number with the IPv4 socket
@@ -298,6 +323,17 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     let nodes: Vec<Arc<DhtSession>> = std::iter::once(dht.clone()).chain(dht6.clone()).collect();
+    // a stop saves what the routing tables learnt in their last second, which a kill loses
+    tokio::spawn({
+        let nodes = nodes.clone();
+        async move {
+            stop_signal().await;
+            info!("stopping");
+            let _ = tokio::task::spawn_blocking(move || nodes.iter().for_each(|node| node.flush())).await;
+            info!("routing tables saved");
+            std::process::exit(0);
+        }
+    });
     // DHT_CRAWL=<queries a second> grows the index with BEP 51 samples from other nodes
     let crawl_rate: Option<u32> = env::var("DHT_CRAWL").ok().map(|r| r.parse()).transpose()?;
     let crawlers: Vec<Crawler> = match crawl_rate {
@@ -324,7 +360,7 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    let bootstraping = bootstrap_nodes().await;
+    let bootstraping = bootstrap_nodes(env::var("DHT_ROUTERS").ok()).await;
     join_all(nodes.iter().map(|node| node.bootstrap(bootstraping.clone())))
         .await
         .into_iter()
