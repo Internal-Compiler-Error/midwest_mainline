@@ -19,6 +19,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 /// Room for the largest UDP datagram, so a long peer list is never silently truncated.
 const MAX_DATAGRAM: usize = 64 * 1024;
 
+const DNS_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[repr(i32)]
 enum Action {
     Connect = 0,
@@ -169,16 +171,26 @@ impl UdpClient {
     }
 }
 
+/// A tracker's addresses from `lookup`, given up on after `within`: the system resolver
+/// has no deadline of its own, and a stuck lookup would leave the tracker's row pending.
+async fn resolve<I: Iterator<Item = SocketAddr>>(
+    domain: &str,
+    lookup: impl Future<Output = std::io::Result<I>>,
+    within: Duration,
+) -> anyhow::Result<Vec<SocketAddr>> {
+    match tokio::time::timeout(within, lookup).await {
+        Ok(found) => Ok(found.with_context(|| format!("resolving {domain}"))?.collect()),
+        Err(_) => bail!("resolving {domain} took over {within:?}"),
+    }
+}
+
 /// Resolves the tracker and connects to the first address that answers, IPv4 first.
 async fn open(url: &Url) -> anyhow::Result<(UdpSocket, Connection)> {
     let port = url.port().context("tracker URL has no port")?;
     let mut addresses: Vec<SocketAddr> = match url.host().context("tracker URL has no host")? {
         Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
         Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-        Host::Domain(domain) => lookup_host((domain, port))
-            .await
-            .with_context(|| format!("resolving {domain}"))?
-            .collect(),
+        Host::Domain(domain) => resolve(domain, lookup_host((domain, port)), DNS_TIMEOUT).await?,
     };
     addresses.sort_by_key(SocketAddr::is_ipv6);
     addresses.dedup();
@@ -386,6 +398,14 @@ mod test {
 
     fn ints(ns: &[i32]) -> Vec<u8> {
         ns.iter().flat_map(|n| n.to_be_bytes()).collect()
+    }
+
+    /// A resolver that never answers fails the announce, to be retried with backoff.
+    #[tokio::test]
+    async fn a_stuck_lookup_times_out() {
+        let stuck = std::future::pending::<std::io::Result<std::vec::IntoIter<SocketAddr>>>();
+        let e = resolve("t.test", stuck, Duration::from_millis(20)).await.unwrap_err();
+        assert_eq!(format!("{e:#}"), "resolving t.test took over 20ms");
     }
 
     #[test]
