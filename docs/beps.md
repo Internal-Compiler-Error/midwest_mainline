@@ -12,7 +12,7 @@ unless the user says otherwise; the order is by value to a fast, modern client.
 | BEP | What | Where |
 |---|---|---|
 | 3 | The protocol: metainfo, tracker HTTP (with the de-facto `key`, one per process and the same UDP announces carry), peer wire | `torrent/`, `announcer/http.rs`, `wire.rs`, `peer.rs`, `torrent_swarm/` |
-| 5 | DHT | `dht/`; client side `downloader/src/dht.rs`, `announcer/dht.rs` |
+| 5 | DHT. The store: peers served for 45 min after their last announce, then deleted (or kept for good as a long-term index, `Retention::Forever`); one host (IPv4 address, IPv6 /64; LAN exempt) adds 100 rows an hour and holds 10,000 (`StoreLimits`, error 201 past them); a normal node holds 5,000 swarms of 500 peers, the stalest going for new ones. Malformed queries get 203, unknown methods 204. Bootstrap pings the saved table beside the routers | `dht/`; client side `downloader/src/dht.rs`, `announcer/dht.rs`; `dht/src/dht/quota.rs`, `state.rs` (`store_peer`) |
 | 6 | Fast extension (HaveAll/None, Reject, AllowedFast parsed; we don't grant allowed-fast) | `peer.rs`, `torrent_swarm/` (`upload.rs`, `messages.rs`) |
 | 7 | IPv6 tracker peers (`peers6`), and the same split in PEX | `announcer/http.rs`, `peer.rs` |
 | 9 | Metadata from peers (`ut_metadata`), magnet links | `metadata.rs`, `magnet.rs` |

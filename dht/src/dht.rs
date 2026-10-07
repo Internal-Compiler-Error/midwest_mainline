@@ -96,7 +96,6 @@ pub struct DhtSession {
     rpc_manager: RpcManager,
     routing_table: RoutingTable,
     state: Arc<SharedState>,
-    retention: Retention,
     addr: SocketAddr,
 }
 
@@ -324,7 +323,6 @@ impl DhtSession {
             rpc_manager,
             routing_table,
             state,
-            retention: Retention::default(),
             addr: local_addr,
         };
 
@@ -332,9 +330,10 @@ impl DhtSession {
     }
 
     /// What happens to announced peers once they go stale; [`Retention::Expire`] unless set.
-    /// Switching an existing database to `Expire` deletes whatever stale peers it holds.
-    pub fn with_retention(mut self, retention: Retention) -> Self {
-        self.retention = retention;
+    /// Switching an existing database to `Expire` deletes whatever stale peers it holds, and
+    /// bounds it (see [`StoreLimits`]).
+    pub fn with_retention(self, retention: Retention) -> Self {
+        *self.state.retention.write().unwrap() = retention;
         self
     }
 
@@ -562,7 +561,7 @@ impl DhtSession {
             .spawn(async move { server.run().await })
             .unwrap();
 
-        if self.retention == Retention::Expire {
+        if *self.state.retention.read().unwrap() == Retention::Expire {
             let state = self.state.clone();
             join_set
                 .build_task()

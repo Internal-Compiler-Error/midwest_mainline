@@ -267,7 +267,8 @@ binary) and no DHT, so they run offline.
 - **One host adds 100 rows an hour to the store, 10,000 in all** (a peer in a swarm, a BEP 44
   item; a host is an IPv4 address or an IPv6 /64, the LAN and loopback exempt): past that an
   announce or put gets error 201 "Quota Exceeded", announcing again what it holds still works.
-  `DHT_HOST_NEW_PER_HOUR` and `DHT_HOST_MAX_ROWS` change them.
+  `DHT_HOST_NEW_PER_HOUR` and `DHT_HOST_MAX_ROWS` change them. An `expire` node holds 5,000 swarms
+  of 500 peers (`DHT_MAX_SWARMS`, `DHT_MAX_PEERS_PER_SWARM`), the stalest going for new ones.
 
 ## Troubleshooting
 

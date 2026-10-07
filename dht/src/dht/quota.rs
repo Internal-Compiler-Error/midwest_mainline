@@ -13,7 +13,8 @@ use std::time::Instant;
 
 use super::routing_table::sybil_group;
 
-/// Bounds on what the store takes from one host
+/// Bounds on what the store takes from one host, and with [`Retention::Expire`](super::Retention::Expire) on what it holds
+/// in all
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoreLimits {
     /// rows (a peer in a swarm, a BEP 44 item) a host may add an hour, a burst of as many at
@@ -22,16 +23,26 @@ pub struct StoreLimits {
     /// rows of a host's the store holds at most; past that its new ones are refused, and its
     /// old ones stay
     pub per_host: u64,
+    /// [`Retention::Expire`](super::Retention::Expire): swarms the store holds at most; a new one takes the place of the
+    /// one announced to least recently
+    pub swarms: u64,
+    /// [`Retention::Expire`](super::Retention::Expire): peers a swarm holds at most; a new one takes the place of the one
+    /// announced least recently
+    pub peers_per_swarm: u64,
 }
 
 impl Default for StoreLimits {
     /// 100 an hour and 10,000 in all: hundreds of times what a big seedbox adds, while an
     /// address announcing random hashes adds 10,000 rows to a long-term index for good, not
-    /// two million a day
+    /// two million a day. 5,000 swarms of 500 peers: many times what a node is announced, and a
+    /// flood of announces can't take more than a few hundred megabytes of disk (libtorrent
+    /// keeps 2,000 swarms of 500 in memory)
     fn default() -> Self {
         Self {
             new_per_host_hour: 100,
             per_host: 10_000,
+            swarms: 5_000,
+            peers_per_swarm: 500,
         }
     }
 }

@@ -60,6 +60,7 @@ diesel::table! {
 diesel::table! {
     swarm (info_hash) {
         info_hash -> Binary,
+        last_announced -> BigInt,
     }
 }
 

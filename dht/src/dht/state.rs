@@ -100,6 +100,7 @@ pub(crate) struct SharedState {
     /// the BEP 51 sample we hand out, and when it was taken
     samples: Mutex<Option<(Instant, Samples)>>,
     pub(crate) store_limits: RwLock<StoreLimits>,
+    pub(crate) retention: RwLock<Retention>,
     new_rows: Mutex<NewRows>,
 }
 
@@ -120,6 +121,7 @@ impl SharedState {
             sibling: OnceLock::new(),
             samples: Mutex::new(None),
             store_limits: RwLock::default(),
+            retention: RwLock::default(),
             new_rows: Mutex::default(),
         }
     }
@@ -272,7 +274,9 @@ impl SharedState {
     }
 
     /// Records that `addr` announced itself for `info_hash`, a seed or not (BEP 33). Announcing
-    /// again keeps when it was first seen. A new peer counts against its host's quota.
+    /// again keeps when it was first seen. A new peer counts against its host's quota, and with
+    /// [`Retention::Expire`], may take the place of the stalest peer or swarm (see
+    /// [`StoreLimits`]).
     pub(crate) fn store_peer(&self, info_hash: &InfoHash, addr: SocketAddr, seed: bool) -> Result<Admission, OurError> {
         let info_hash = info_hash.as_bytes();
         let now = unix_timestmap_ms();
@@ -289,10 +293,26 @@ impl SharedState {
                 if !known && !self.admits(&addr.ip(), conn)? {
                     return Ok(Admission::OverQuota);
                 }
+                let bounded = *self.retention.read().unwrap() == Retention::Expire;
+                let limits = *self.store_limits.read().unwrap();
+                let this_swarm = swarm::table.filter(swarm::info_hash.eq(info_hash));
+                if !known && bounded && !diesel::select(diesel::dsl::exists(this_swarm)).get_result::<bool>(conn)? {
+                    let swarms: i64 = swarm::table.count().get_result(conn)?;
+                    if swarms as u64 >= limits.swarms {
+                        let stalest: Vec<Vec<u8>> = swarm::table
+                            .order(swarm::last_announced)
+                            .select(swarm::info_hash)
+                            .limit(swarms + 1 - limits.swarms as i64)
+                            .load(conn)?;
+                        diesel::delete(swarm::table.filter(swarm::info_hash.eq_any(stalest))).execute(conn)?;
+                    }
+                }
                 // the peer table references the swarm, so make sure it exists first
                 diesel::insert_into(swarm::table)
-                    .values(swarm::info_hash.eq(info_hash))
-                    .on_conflict_do_nothing()
+                    .values((swarm::info_hash.eq(info_hash), swarm::last_announced.eq(now)))
+                    .on_conflict(swarm::info_hash)
+                    .do_update()
+                    .set(swarm::last_announced.eq(now))
                     .execute(conn)?;
                 diesel::insert_into(peer::table)
                     .values((
@@ -320,6 +340,21 @@ impl SharedState {
                     .load(conn)?;
                 if let Some(oldest) = ports.get(MAX_PORTS_PER_ADDRESS..) {
                     diesel::delete(this_address.filter(peer::port.eq_any(oldest))).execute(conn)?;
+                }
+                if !known && bounded {
+                    let in_swarm = peer::table.filter(peer::swarm.eq(info_hash));
+                    let peers: i64 = in_swarm.count().get_result(conn)?;
+                    if peers as u64 > limits.peers_per_swarm {
+                        let stalest: Vec<(String, i32)> = in_swarm
+                            .order(peer::last_announced)
+                            .select((peer::ip_addr, peer::port))
+                            .limit(peers - limits.peers_per_swarm as i64)
+                            .load(conn)?;
+                        for (ip, port) in stalest {
+                            diesel::delete(in_swarm.filter(peer::ip_addr.eq(ip)).filter(peer::port.eq(port)))
+                                .execute(conn)?;
+                        }
+                    }
                 }
                 Ok(Admission::Stored)
             })
@@ -510,6 +545,7 @@ mod tests {
         *state.store_limits.write().unwrap() = StoreLimits {
             new_per_host_hour,
             per_host,
+            ..StoreLimits::default()
         };
     }
 
@@ -559,6 +595,49 @@ mod tests {
             Admission::Stored
         );
         assert_eq!(state.stored_swarms(None, 100).len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_bounded_store_lets_the_stalest_swarm_and_peer_go_for_new_ones() {
+        let state = state().await;
+        *state.store_limits.write().unwrap() = StoreLimits {
+            swarms: 3,
+            peers_per_swarm: 2,
+            ..StoreLimits::default()
+        };
+        let store = |hash: u8, last: u8| {
+            let addr = SocketAddr::from(([10, 0, 0, last], 6881));
+            assert_eq!(
+                state.store_peer(&InfoHash([hash; 20]), addr, false).unwrap(),
+                Admission::Stored
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let hashes = || -> Vec<u8> { state.stored_swarms(None, 10).iter().map(|h| h.0[0]).collect() };
+
+        // kept for good, the long-term index has no bounds
+        *state.retention.write().unwrap() = Retention::Forever;
+        for hash in 1..=4 {
+            store(hash, 1);
+        }
+        assert_eq!(hashes(), [1, 2, 3, 4]);
+
+        *state.retention.write().unwrap() = Retention::Expire;
+        store(1, 2);
+        store(5, 1);
+        assert_eq!(hashes(), [1, 4, 5], "1 was announced to again, 2 and 3 are the stalest");
+        store(1, 3);
+        let peers: Vec<SocketAddr> = state.stored_peers(&InfoHash([1; 20])).iter().map(|p| p.addr).collect();
+        assert_eq!(
+            peers,
+            ["10.0.0.3:6881".parse().unwrap(), "10.0.0.2:6881".parse().unwrap()]
+        );
+        store(1, 2);
+        assert_eq!(
+            state.stored_peers(&InfoHash([1; 20])).len(),
+            2,
+            "announcing again adds nobody"
+        );
     }
 
     #[tokio::test]

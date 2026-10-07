@@ -291,12 +291,15 @@ fn env_number<T: std::str::FromStr>(env: &impl Fn(&str) -> Option<String>, name:
 }
 
 /// What one host may add to the store (see `StoreLimits`): `DHT_HOST_NEW_PER_HOUR` rows an hour
-/// and `DHT_HOST_MAX_ROWS` in all, the library's defaults where unset
+/// and `DHT_HOST_MAX_ROWS` in all; and with `DHT_RETENTION=expire`, `DHT_MAX_SWARMS` swarms of
+/// `DHT_MAX_PEERS_PER_SWARM` peers. The library's defaults where unset.
 fn store_limits(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<StoreLimits> {
     let default = StoreLimits::default();
     Ok(StoreLimits {
         new_per_host_hour: env_number(&env, "DHT_HOST_NEW_PER_HOUR")?.unwrap_or(default.new_per_host_hour),
         per_host: env_number(&env, "DHT_HOST_MAX_ROWS")?.unwrap_or(default.per_host),
+        swarms: env_number(&env, "DHT_MAX_SWARMS")?.unwrap_or(default.swarms),
+        peers_per_swarm: env_number(&env, "DHT_MAX_PEERS_PER_SWARM")?.unwrap_or(default.peers_per_swarm),
     })
 }
 
@@ -431,8 +434,22 @@ mod tests {
             move |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string())
         };
         assert_eq!(store_limits(env(&[])).unwrap(), StoreLimits::default());
-        let set = store_limits(env(&[("DHT_HOST_NEW_PER_HOUR", "5"), ("DHT_HOST_MAX_ROWS", "70")])).unwrap();
-        assert_eq!((set.new_per_host_hour, set.per_host), (5, 70));
+        let set = store_limits(env(&[
+            ("DHT_HOST_NEW_PER_HOUR", "5"),
+            ("DHT_HOST_MAX_ROWS", "70"),
+            ("DHT_MAX_SWARMS", "8"),
+            ("DHT_MAX_PEERS_PER_SWARM", "9"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            set,
+            StoreLimits {
+                new_per_host_hour: 5,
+                per_host: 70,
+                swarms: 8,
+                peers_per_swarm: 9
+            }
+        );
         assert!(store_limits(env(&[("DHT_HOST_MAX_ROWS", "lots")])).is_err());
     }
 
