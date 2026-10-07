@@ -30,10 +30,12 @@ struct Entry {
 }
 
 /// A quarter of the descriptor limit (which `Session::new` raises to the hard one), at least
-/// 32 and at most 4096; libtorrent gets by with 40, and the rest is for sockets.
+/// 32; the rest is for sockets. Where the limit is generous (macOS allows 122880), that keeps
+/// every file of even a many-thousand-file torrent open, since an open per access is what
+/// makes a pool slow.
 static POOL: LazyLock<Arc<FilePool>> = LazyLock::new(|| {
     let limit = rlimit::getrlimit(rlimit::Resource::NOFILE).map_or(1024, |(soft, _)| soft);
-    Arc::new(FilePool::new((limit / 4).clamp(32, 4096) as usize))
+    Arc::new(FilePool::new((limit / 4).clamp(32, 1 << 16) as usize))
 });
 
 impl FilePool {
