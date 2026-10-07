@@ -151,9 +151,8 @@
               { yAxis: y1 },
             ]) as never,
           },
-          markLine: following
-            ? { silent: true, symbol: 'none', animation: false, lineStyle: { color: '#3b82f6', opacity: 0.5 }, label: { show: false }, data: [{ xAxis: now }] }
-            : undefined,
+          // the live edge; frozen, an empty list, since the option is merged into the last one
+          markLine: { silent: true, symbol: 'none', animation: false, lineStyle: { color: '#3b82f6', opacity: 0.5 }, label: { show: false }, data: following ? [{ xAxis: now }] : [] },
         },
       ],
     }),
