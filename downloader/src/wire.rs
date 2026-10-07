@@ -374,9 +374,12 @@ fn decode_message(id: u8, payload: Bytes) -> io::Result<BtMessage> {
             })
         }
         id::CANCEL => BtMessage::Cancel(block()?),
-        id::PORT if buf.len() == 2 => BtMessage::Port(Port {
-            port: u16::from_be_bytes([buf[0], buf[1]]),
-        }),
+        id::PORT => {
+            exact(2)?;
+            BtMessage::Port(Port {
+                port: u16::from_be_bytes([buf[0], buf[1]]),
+            })
+        }
         id::SUGGEST_PIECE => BtMessage::SuggestPiece(SuggestPiece { piece: piece()? }),
         id::HAVE_ALL => BtMessage::HaveAll(HaveAll),
         id::HAVE_NONE => BtMessage::HaveNone(HaveNone),
@@ -577,6 +580,8 @@ mod test {
             b"\x00\x00\x00\x01\x10",                     // Reject
             b"\x00\x00\x00\x01\x11",                     // AllowedFast
             b"\x00\x00\x00\x01\x14",                     // Extended without an id
+            b"\x00\x00\x00\x02\x09\x1a",                 // Port with one byte
+            b"\x00\x00\x00\x04\x09\x1a\xe1\x00",         // Port with a trailing byte
             b"\x00\x00\x00\x06\x04\x00\x00\x00\x01\x00", // Have with a trailing byte
         ] {
             let mut src = BytesMut::from(frame);
