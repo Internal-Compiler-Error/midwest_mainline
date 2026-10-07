@@ -527,6 +527,8 @@ impl TorrentSwarm {
             })
             .map(|p| p as u32)
             .collect();
+        let to_get = self.stat.wanted.iter_ones().filter(|&p| !self.stat.verified[p]).count();
+        self.picker.explore_slots = schedule::explore_slots(to_get);
         self.stat.refresh(&self.torrent);
         self.publish_stats();
         self.schedule();
@@ -835,6 +837,18 @@ mod test {
             "piece {unwanted} is to be downloaded again: {:?}",
             swarm.picker.missing
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The exploration subsample is sized by what's left to get, which the selection decides.
+    #[tokio::test]
+    async fn the_selection_resizes_the_exploration_subsample() {
+        let (mut swarm, _handle, dir) = two_file_swarm("explore-slots");
+        assert_eq!(swarm.picker.explore_slots, 2, "three pieces");
+        swarm.select_files(&[false, false]);
+        assert_eq!(swarm.picker.explore_slots, 1, "nothing to get still explores one");
+        swarm.select_files(&[true, true]);
+        assert_eq!(swarm.picker.explore_slots, 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

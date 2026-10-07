@@ -39,7 +39,7 @@ impl Picker {
     /// With `missing` of a torrent's `pieces` still to get.
     pub(super) fn new(missing: Vec<u32>, pieces: usize) -> Self {
         Picker {
-            explore_slots: ((missing.len() as f64).sqrt().ceil() as usize).max(1),
+            explore_slots: explore_slots(missing.len()),
             missing,
             availability: vec![0; pieces],
             sequential: false,
@@ -47,6 +47,11 @@ impl Picker {
             total_picks: 0,
         }
     }
+}
+
+/// The exploration subsample for a horizon of `pieces` still to get: its square root.
+pub(super) fn explore_slots(pieces: usize) -> usize {
+    ((pieces as f64).sqrt().ceil() as usize).max(1)
 }
 
 /// Who a piece can be handed to.
