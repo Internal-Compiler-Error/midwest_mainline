@@ -11,7 +11,7 @@ unless the user says otherwise; the order is by value to a fast, modern client.
 
 | BEP | What | Where |
 |---|---|---|
-| 3 | The protocol: metainfo, tracker HTTP, peer wire | `torrent/`, `announcer/http.rs`, `wire.rs`, `peer.rs`, `torrent_swarm/` |
+| 3 | The protocol: metainfo, tracker HTTP (with the de-facto `key`, one per process and the same UDP announces carry), peer wire | `torrent/`, `announcer/http.rs`, `wire.rs`, `peer.rs`, `torrent_swarm/` |
 | 5 | DHT | `dht/`; client side `downloader/src/dht.rs`, `announcer/dht.rs` |
 | 6 | Fast extension (HaveAll/None, Reject, AllowedFast parsed; we don't grant allowed-fast) | `peer.rs`, `torrent_swarm/` (`upload.rs`, `messages.rs`) |
 | 7 | IPv6 tracker peers (`peers6`), and the same split in PEX | `announcer/http.rs`, `peer.rs` |

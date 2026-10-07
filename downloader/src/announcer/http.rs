@@ -2,7 +2,7 @@
 //! 24's `external ip`) and BEP 48 scrapes.
 
 use super::tracker::{AnnounceEvent, Announced, NUMWANT, Progress, Tracker, announce_interval, preview};
-use super::{SwarmCounts, compact_peers};
+use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::settings::{HTTP_TRACKER_TIMEOUT, TRACKER_RESPONSE_MAX};
 use anyhow::{Context, bail};
 use juicy_bencode::BencodeItemView;
@@ -42,6 +42,7 @@ pub(super) async fn announce(tracker: &Tracker, event: AnnounceEvent) -> anyhow:
         &tracker.announcer.info_hash,
         &identity.peer_id,
         identity.serving.port(),
+        tracker_key(),
         tracker.progress(),
         event,
     )?;
@@ -131,6 +132,7 @@ fn announce_url(
     info_hash: &InfoHash,
     peer_id: &[u8; 20],
     port: u16,
+    key: u32,
     progress: Progress,
     event: AnnounceEvent,
 ) -> anyhow::Result<Url> {
@@ -147,7 +149,7 @@ fn announce_url(
         left,
     } = progress;
     let url = format!(
-        "{base}{separator}info_hash={}&peer_id={}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&compact=1&numwant={NUMWANT}{}",
+        "{base}{separator}info_hash={}&peer_id={}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&compact=1&numwant={NUMWANT}&key={key:08X}{}",
         percent_encode(&info_hash.0),
         percent_encode(peer_id),
         event.http_str().map(|e| format!("&event={e}")).unwrap_or_default(),
@@ -300,6 +302,7 @@ mod test {
             &InfoHash::from_bytes(&info_hash),
             &[b'-'; 20],
             6881,
+            0xc0ffee,
             progress,
             event,
         )
@@ -310,7 +313,7 @@ mod test {
     #[test]
     fn announce_url_joins_an_existing_query() {
         let params = format!(
-            "info_hash=%20%FF{}&peer_id={}&port=6881&uploaded=1&downloaded=2&left=3&compact=1&numwant=200",
+            "info_hash=%20%FF{}&peer_id={}&port=6881&uploaded=1&downloaded=2&left=3&compact=1&numwant=200&key=00C0FFEE",
             "a".repeat(18),
             "-".repeat(20)
         );
@@ -463,5 +466,7 @@ mod test {
             "{request}"
         );
         assert!(request.contains("&event=started "), "{request}");
+        let key = format!("&key={:08X}&", tracker_key());
+        assert!(request.contains(&key), "the key UDP announces carry: {request}");
     }
 }

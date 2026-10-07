@@ -3,7 +3,7 @@
 //! Announces carry the URL's path (BEP 41).
 
 use super::tracker::{AnnounceEvent, Announced, NUMWANT, Tracker, announce_interval, preview};
-use super::{SwarmCounts, compact_peers};
+use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::settings::{UDP_CONNECTION_ID_TTL, UDP_TRACKER_ATTEMPTS, UDP_TRACKER_TIMEOUT};
 use anyhow::{Context, anyhow, bail};
 use rand::RngExt;
@@ -46,8 +46,6 @@ pub(super) struct UdpClient {
     /// connected to the tracker's address that answered
     socket: Option<UdpSocket>,
     connection: Option<Connection>,
-    /// BEP 15: lets the tracker tell us apart if our address changes; fixed for our lifetime
-    key: u32,
 }
 
 impl UdpClient {
@@ -55,7 +53,6 @@ impl UdpClient {
         UdpClient {
             socket: None,
             connection: None,
-            key: rand::rng().random(),
         }
     }
 
@@ -109,7 +106,7 @@ impl UdpClient {
             uploaded: signed(progress.uploaded).into(),
             event: event.udp_code().into(),
             ip: 0.into(),
-            key: self.key.into(),
+            key: tracker_key().into(),
             num_want: (NUMWANT as i32).into(),
             port: tracker.announcer.identity.serving.port().into(),
         };
@@ -483,6 +480,11 @@ mod test {
             assert_eq!(n, 99, "98 bytes and an empty BEP 41 option list");
             assert_eq!(buf[..8], 77i64.to_be_bytes(), "connection ID");
             assert_eq!(buf[80..84], 2i32.to_be_bytes(), "event=started");
+            assert_eq!(
+                buf[88..92],
+                tracker_key().to_be_bytes(),
+                "the key HTTP announces carry too"
+            );
             let mut reply = ints(&[1]);
             reply.extend_from_slice(&buf[12..16]);
             reply.extend_from_slice(&ints(&[0, 0, 1]));

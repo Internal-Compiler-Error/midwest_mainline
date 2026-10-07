@@ -236,6 +236,15 @@ pub(crate) fn spawn_announcers(torrent: Announcing) -> watch::Receiver<Vec<Track
     statuses
 }
 
+/// The tracker `key` this process announces with (BEP 15's field; on HTTP the de-facto
+/// parameter libtorrent and others send, in 8 hex digits): it lets a tracker tell us apart
+/// from others behind one address, and recognise us when our address changes. Unlike the
+/// peer id, peers never see it.
+fn tracker_key() -> u32 {
+    static KEY: std::sync::LazyLock<u32> = std::sync::LazyLock::new(rand::random);
+    *KEY
+}
+
 /// Compact peer info (BEP 23, and BEP 7's IPv6 form): `size`-byte entries, 6 for IPv4 and 18
 /// for IPv6. A trailing partial entry is dropped.
 fn compact_peers(bytes: &[u8], size: usize) -> impl Iterator<Item = SocketAddr> + '_ {
