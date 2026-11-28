@@ -54,9 +54,8 @@ impl TorrentSwarm {
     }
 
     /// Gives web seed `seed` a run of consecutive missing pieces, as long as its rate earns
-    /// (see `WebSeed::run_bytes`) within `budget` bytes, and starts fetching it. Returns the
-    /// bytes it took on.
-    pub(super) fn assign_web_run(&mut self, seed: usize, budget: usize) -> Option<usize> {
+    /// (see `WebSeed::run_bytes`), and starts fetching it. Returns the bytes it took on.
+    pub(super) fn assign_web_run(&mut self, seed: usize) -> Option<usize> {
         if !self.web_seeds[seed].has_room(Instant::now()) {
             return None;
         }
@@ -64,7 +63,7 @@ impl TorrentSwarm {
         let first = self.picker.missing[first_pos];
         let priority = self.picker.priority[first as usize];
         let piece_size = self.torrent.piece_size as usize;
-        let max_pieces = (self.web_seeds[seed].run_bytes().min(budget) / piece_size).max(1);
+        let max_pieces = (self.web_seeds[seed].run_bytes() / piece_size).max(1);
         // where each of the next pieces sits in `missing`, if it's there; a run for a file of
         // some priority doesn't go on into one of a lower priority
         let mut next = vec![None; max_pieces - 1];

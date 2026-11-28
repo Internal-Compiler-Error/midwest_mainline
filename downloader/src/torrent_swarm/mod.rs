@@ -357,11 +357,7 @@ impl TorrentSwarm {
             "verified bitfield must have one bit per piece"
         );
         let pieces = torrent.num_pieces();
-        let picker = Picker::new(
-            verified.iter_zeros().map(|p| p as u32).collect(),
-            pieces,
-            crate::settings::in_flight_budget(torrent.piece_size as usize),
-        );
+        let picker = Picker::new(verified.iter_zeros().map(|p| p as u32).collect(), pieces);
         let wanted = bitvec![u8, Msb0; 1; torrent.num_pieces()].into_boxed_bitslice();
         let stat = TorrentSwarmStats::for_verified(&torrent, verified, wanted);
         let (stat_tx, stat_rx) = watch::channel(stat.clone());

@@ -945,5 +945,21 @@ was good.
   - A swarm stopped with writes under way and started again at once could, in principle,
     have one of those land on a block the new swarm has just written. Before this the only
     writes were of verified pieces, where that was harmless.
-  - The budget still counts a piece in flight at its full size, which it no longer costs.
-    Parked pieces aren't counted at all.
+
+# The budget is what waits for the disk, 2026-11-28
+The in-flight budget (64 pieces, between 128 MiB and 1 GiB) and the rule that gave its
+pieces to the best-scored peers were both about a piece in flight being a piece in memory.
+It isn't any more, so both are gone.
+
+- `MAX_UNWRITTEN_BYTES` (128 MiB) is the one limit: the bytes of blocks that have arrived
+  and aren't written yet (`Disk::unwritten`, counted from the moment a block is taken, so
+  including those a piece holds until it has sixteen). `assign_pieces` hands nothing out
+  past it. How many pieces are in flight is up to the peers' request windows.
+- `assign_pieces` is as it was before the cut: peers with room, best score first, a piece
+  each per round. With no fewer pieces than peers there is nothing to keep from the slow
+  ones.
+- Release CLI, 30 s. 8 MiB pieces, 45 peers: 218-235 MiB/s, 50 pieces in flight, 8 MiB
+  waiting at most, 110 MiB peak RSS. Ubuntu ISO, up to 520 peers: 182-234 MiB/s and 84%
+  done, where it had fallen to ~100 MiB/s and 69% as the peers came in; 920 pieces in
+  flight where the old budget allowed 512, 55 MiB waiting at most, 322 MiB peak RSS (261).
+  The old budget had been holding that swarm back all along.

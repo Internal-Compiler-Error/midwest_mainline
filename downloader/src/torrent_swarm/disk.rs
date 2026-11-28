@@ -76,7 +76,8 @@ impl PieceWrites {
 pub(super) struct Disk {
     pub(super) storage: Arc<TorrentStorage>,
     pub(super) events: mpsc::WeakSender<SwarmEvent>,
-    /// bytes handed to `write` and not yet written
+    /// bytes of blocks that have arrived and aren't written yet: the swarm adds a block's as it
+    /// takes it, `write` takes them off
     pub(super) unwritten: Arc<AtomicUsize>,
 }
 
@@ -87,7 +88,6 @@ impl Disk {
             return;
         }
         let bytes: usize = runs.iter().map(Run::len).sum();
-        self.unwritten.fetch_add(bytes, Ordering::Relaxed);
         writes.one_more();
         let (disk, writes) = (self.clone(), writes.clone());
         tokio::task::spawn_blocking(move || {

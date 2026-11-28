@@ -285,10 +285,6 @@ impl InFlight {
         (self.size - n * BLOCK_SIZE).min(BLOCK_SIZE)
     }
 
-    pub(super) fn size(&self) -> usize {
-        self.size
-    }
-
     pub(super) fn unwritten(&self) -> usize {
         self.unwritten
     }
@@ -378,11 +374,6 @@ impl InFlightPieces {
         self.pieces.iter().map(|(&piece, f)| (piece, f))
     }
 
-    /// The bytes of every piece in flight.
-    pub(super) fn bytes(&self) -> usize {
-        self.pieces.values().map(|f| f.size).sum()
-    }
-
     fn hold(&mut self, claimant: SocketAddr, piece: u32, unrequested: usize) {
         let holding = self.holdings.entry(claimant).or_default();
         holding.pieces.insert(piece);
@@ -413,14 +404,15 @@ impl InFlightPieces {
     }
 
     /// Takes up `piece` where it was left, if it was parked, with `claimant` to request what's
-    /// still missing; its length if so.
-    pub(super) fn resume(&mut self, piece: u32, claimant: SocketAddr) -> Option<usize> {
-        let mut f = self.parked.remove(&piece)?;
+    /// still missing.
+    pub(super) fn resume(&mut self, piece: u32, claimant: SocketAddr) -> bool {
+        let Some(mut f) = self.parked.remove(&piece) else {
+            return false;
+        };
         tracing::debug!(parent: &f.span, peer = %claimant, left = f.left, "taken up again");
         f.claims.insert(claimant, Claim::from(0, false, f.left));
-        let size = f.size;
         self.start(piece, f);
-        Some(size)
+        true
     }
 
     /// An endgame racer joins `piece`, walking it the other way from the last one to join.

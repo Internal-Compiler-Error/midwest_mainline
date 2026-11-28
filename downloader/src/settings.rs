@@ -6,35 +6,12 @@ pub const BLOCK_SIZE: usize = 16 * 1024; // 16 KiB
 /// but conceptually distinct (one is torrent data, the other is the torrent's own metadata).
 pub const METADATA_PIECE_SIZE: usize = 16 * 1024;
 
-/// Total bytes of pieces being downloaded at once, across all peers, for a torrent of
-/// ordinary pieces (see `in_flight_budget`). In bytes rather than pieces because piece sizes
-/// range from 16 KiB to several MiB. A piece's blocks go to disk as they arrive, so a piece in
-/// flight is no longer that much memory; what is, the blocks queued for the disk, counts
-/// against the same budget, which is how a disk that falls behind holds the download back.
-/// On a torrent of 256 KiB pieces, eight times this was no faster.
-pub const MAX_INFLIGHT_BYTES: usize = 128 * 1024 * 1024;
-
-/// Pieces the in-flight budget always has room for, whatever their size. A piece is one
-/// peer's until it's done, so the budget in pieces is also how many peers deliver at once:
-/// `MAX_INFLIGHT_BYTES` alone is 16 pieces of 8 MiB, and a swarm of fifty peers on such
-/// pieces ran at well under half its speed on the best 16 of them.
-pub const MIN_INFLIGHT_PIECES: usize = 64;
-
-/// What `MIN_INFLIGHT_PIECES` may raise the budget to: past this, memory wins.
-pub const INFLIGHT_BYTES_CEILING: usize = 1024 * 1024 * 1024;
-
-/// The in-flight budget of a torrent with pieces of `piece_size`. Where it has fewer pieces
-/// than there are peers, the best of them get the pieces (`TorrentSwarm::assign_pieces`).
-pub const fn in_flight_budget(piece_size: usize) -> usize {
-    let wanted = MIN_INFLIGHT_PIECES * piece_size;
-    if wanted < MAX_INFLIGHT_BYTES {
-        MAX_INFLIGHT_BYTES
-    } else if wanted > INFLIGHT_BYTES_CEILING {
-        INFLIGHT_BYTES_CEILING
-    } else {
-        wanted
-    }
-}
+/// How much may wait in memory to be written, a torrent: blocks that have arrived and aren't
+/// on disk yet. Past it no new piece is handed out, so a disk that falls behind holds the
+/// download back instead of the blocks piling up. A piece in flight costs no memory of its
+/// own, its blocks being written as they come, so nothing limits how many there are but the
+/// peers' request windows.
+pub const MAX_UNWRITTEN_BYTES: usize = 128 * 1024 * 1024;
 
 /// Blocks of a piece that have arrived and wait in memory to be written together: enough
 /// that a fast peer's piece goes to disk in a few writes rather than one per block, few
@@ -243,17 +220,3 @@ pub const WEB_SEED_BACKOFF_MAX: Duration = Duration::from_secs(10 * 60);
 pub const WEB_SEED_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// longest a web seed may go without sending a byte mid-response
 pub const WEB_SEED_READ_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn the_in_flight_budget_holds_enough_pieces_for_a_swarm_of_peers() {
-        const MIB: usize = 1024 * 1024;
-        assert_eq!(in_flight_budget(256 * 1024), MAX_INFLIGHT_BYTES, "small pieces");
-        assert_eq!(in_flight_budget(2 * MIB), MAX_INFLIGHT_BYTES);
-        assert_eq!(in_flight_budget(8 * MIB) / (8 * MIB), MIN_INFLIGHT_PIECES);
-        assert_eq!(in_flight_budget(64 * MIB), INFLIGHT_BYTES_CEILING, "huge pieces");
-    }
-}

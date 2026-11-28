@@ -6,11 +6,13 @@ use crate::layers::Received;
 use crate::wire::{BtMessage, Hashes, Piece};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tracing::{info, warn};
 
 use super::{
     TorrentSwarm,
+    disk::Run,
     in_flight::{InFlight, Stored},
 };
 
@@ -87,7 +89,11 @@ impl TorrentSwarm {
         let Some(raced) = self.in_flight.get(piece).map(|f| f.racers() > 1) else {
             return;
         };
-        match self.in_flight.store(from, &block).expect("in flight") {
+        let stored = self.in_flight.store(from, &block).expect("in flight");
+        if matches!(stored, Stored::Added { .. }) {
+            self.disk.unwritten.fetch_add(block.data.len(), Ordering::Relaxed);
+        }
+        match stored {
             Stored::Padding => {}
             Stored::Malformed => {
                 warn!("{from} sent a malformed block for piece {piece}, giving up on it there");
@@ -221,7 +227,10 @@ impl TorrentSwarm {
     fn stop_for_storage(&mut self, e: String) {
         if self.stat.storage_error.is_none() {
             self.stat.storage_error = Some(e);
-            for (piece, f) in self.in_flight.take_all() {
+            for (piece, mut f) in self.in_flight.take_all() {
+                // what it held in memory goes with it
+                let dropped: usize = f.take_unwritten().iter().map(Run::len).sum();
+                self.disk.unwritten.fetch_sub(dropped, Ordering::Relaxed);
                 for addr in f.claimants() {
                     if let Some(idx) = self.peer_index(addr) {
                         self.peers[idx].forget_piece(piece);
