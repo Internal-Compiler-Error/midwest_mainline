@@ -69,8 +69,8 @@ Give the publisher and the follower separate data dirs and `listen_port`s in the
 `settings.json` (never 6881). A follower resumed from its `.resume` (`--seed`, so a complete one
 keeps running) polls 30 s after its DHT is up and logs "its BEP 46 key ... is at seq N now".
 
-**GUI** - launches the debug app, optionally adding a source at startup (the app takes one
-as its first argument), waits N seconds (default 45), screenshots the window, quits:
+**GUI** - launches the debug app, optionally adding a source at startup (through
+`DOWNLOADER_ADD`, which skips the folder picker a source given as an argument gets), waits N seconds (default 45), screenshots the window, quits:
 
 ```bash
 .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 45

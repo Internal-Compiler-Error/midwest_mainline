@@ -139,6 +139,8 @@ export interface LogChunk {
 export const torrents = () => invoke<TorrentRow[]>('torrents')
 export const status = () => invoke<Status>('status')
 export const addTorrent = (source: string, root: string) => invoke<TorrentId>('add_torrent', { source, root })
+/** magnet links and .torrent paths the system handed the app (a clicked link, an opened file) since the last call */
+export const takeOpened = () => invoke<string[]>('take_opened')
 export const resumeTorrent = (path: string) => invoke<TorrentId>('resume_torrent', { path })
 export const removeTorrent = (id: TorrentId, deleteFiles: boolean) =>
   invoke<void>('remove_torrent', { id, deleteFiles })
@@ -179,6 +181,18 @@ export const settings = () => invoke<Settings>('settings')
 export const updateSettings = (settings: Settings) => invoke<boolean>('update_settings', { settings })
 
 export const isMagnetUri = (s: string) => s.trim().toLowerCase().startsWith('magnet:?')
+
+/** What to call a torrent that isn't added yet: a magnet's `dn`, a .torrent file's name, else nothing. */
+export function sourceName(source: string): string | null {
+  if (!isMagnetUri(source)) return source.split(/[\\/]/).pop() || null
+  const dn = /[?&]dn=([^&]*)/i.exec(source)?.[1]
+  if (!dn) return null
+  try {
+    return decodeURIComponent(dn.replace(/\+/g, ' '))
+  } catch {
+    return dn
+  }
+}
 
 /** a BEP 46 magnet, which names a DHT key the torrent updates through */
 export const isFeedUri = (s: string) => isMagnetUri(s) && /[?&]xs=urn(:|%3A)btpk(:|%3A)/i.test(s)

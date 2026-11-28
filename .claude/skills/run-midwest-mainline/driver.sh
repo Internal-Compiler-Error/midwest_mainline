@@ -110,7 +110,7 @@ case ${1:-} in
     DOWNLOADER_DATA_DIR=$DATA_DIR DOWNLOADER_LOG_ADDR=127.0.0.1:$LOG_PORT DOWNLOADER_WINDOW_ON_TOP=1 \
       DOWNLOADER_PANE=${PANE:-insights} \
       RUST_LOG=${RUST_LOG:-info} RUST_BACKTRACE=0 \
-      "$ROOT/target/debug/downloader-gui" ${source:+"$source"} > "$RUN_DIR/gui.stderr" 2>&1 &
+      env ${source:+DOWNLOADER_ADD="$source"} "$ROOT/target/debug/downloader-gui" > "$RUN_DIR/gui.stderr" 2>&1 &
     gui_pid=$!
     sleep "$secs"
     if id=$("$swift_bin" downloader-gui); then

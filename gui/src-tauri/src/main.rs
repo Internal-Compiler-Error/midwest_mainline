@@ -6,11 +6,15 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod opened;
+
 use downloader::{
     Events, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry, TorrentId,
     TorrentState, TraceSnapshot, data_dir, random_peer_id,
 };
+use opened::Opened;
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{Emitter, Manager, RunEvent, State};
@@ -140,6 +144,12 @@ fn events_ready(app: State<App>) {
     app.page_ready.notify_one();
 }
 
+/// The links and files handed to the app since the page last asked (see `opened`).
+#[tauri::command]
+fn take_opened(opened: State<Opened>) -> Vec<String> {
+    opened.take()
+}
+
 #[tauri::command]
 fn settings(app: State<App>) -> Settings {
     app.session().settings()
@@ -179,10 +189,10 @@ fn forward_events(app: tauri::AppHandle) {
     });
 }
 
-fn main() {
-    // installed before anything that logs; the console panel shows what lands here
-    let logs = LogBuffer::new(5_000);
-    let telemetry = Telemetry::install(Box::new(logs.layer())).expect("failed to install tracing");
+/// Brings the client up: the saved settings, the session, and everything it had last time.
+/// Runs once the single-instance check has let this copy live, since a session takes the
+/// listen port and the data directory.
+fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
     let data_dir = data_dir();
     // the session refuses to save over a file it couldn't read, so nothing of it is lost
     let saved = Settings::load(&data_dir).unwrap_or_else(|e| {
@@ -202,7 +212,6 @@ fn main() {
         data_dir,
     }) {
         Ok(session) => session,
-        // a second copy of the app, most likely: say so in a window rather than vanish
         Err(e) => {
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
@@ -215,22 +224,50 @@ fn main() {
     let events = session.subscribe();
     // everything from last time comes back, paused ones paused
     session.resume_all();
-    if let Some(source) = std::env::args().nth(1) {
+    // for scripted runs (the run driver's): added to the default folder with nobody asked
+    if let Ok(source) = std::env::var("DOWNLOADER_ADD") {
         let root = session.settings().download_dir;
         session.add(source, root);
     }
+    App {
+        session: Mutex::new(session),
+        logs,
+        telemetry,
+        events: Mutex::new(Some(events)),
+        page_ready: Arc::new(Notify::new()),
+    }
+}
 
-    tauri::Builder::default()
+fn sources_from_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<String> {
+    args.into_iter()
+        .skip(1)
+        .filter_map(|arg| opened::source_from_arg(&arg, cwd))
+        .collect()
+}
+
+fn main() {
+    // installed before anything that logs; the console panel shows what lands here
+    let logs = LogBuffer::new(5_000);
+    let telemetry = Telemetry::install(Box::new(logs.layer())).expect("failed to install tracing");
+
+    let mut builder = tauri::Builder::default();
+    // One running copy per data directory: a second launch gives what it was asked to open
+    // to the first and exits. A launch that names its own data directory is a separate
+    // client on purpose (the run driver's, beside the user's own) and stays out of that.
+    // Registered first, so the hand-off happens before any other plugin starts.
+    if std::env::var_os("DOWNLOADER_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            opened::deliver(app, sources_from_args(args, Path::new(&cwd)));
+        }));
+    }
+
+    builder
+        // registers `magnet:` with the system (see `plugins.deep-link` in tauri.conf.json)
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .manage(App {
-            session: Mutex::new(session),
-            logs,
-            telemetry,
-            events: Mutex::new(Some(events)),
-            page_ready: Arc::new(Notify::new()),
-        })
+        .manage(Opened::default())
         .invoke_handler(tauri::generate_handler![
             torrents,
             status,
@@ -249,6 +286,7 @@ fn main() {
             clear_logs,
             report_error,
             events_ready,
+            take_opened,
             settings,
             update_settings,
         ])
@@ -263,8 +301,14 @@ fn main() {
                 ));
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
+            app.manage(start(logs, telemetry));
             forward_events(app.handle().clone());
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+            let given = sources_from_args(std::env::args(), &cwd);
+            if !given.is_empty() {
+                opened::deliver(app.handle(), given);
+            }
             // a window launched from a script opens behind whatever is in front, and WebKit
             // stops painting a fully covered window, so a screenshot of it comes out blank;
             // the run driver sets this to keep the window on top while it captures
@@ -280,8 +324,13 @@ fn main() {
         .run(|app, event| {
             // the session owns a tokio runtime, which must be stopped from a plain thread:
             // here, on the main thread, once the last window has closed
-            if let RunEvent::ExitRequested { .. } = event {
-                app.state::<App>().session().shutdown();
+            match event {
+                RunEvent::ExitRequested { .. } => app.state::<App>().session().shutdown(),
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                RunEvent::Opened { urls } => {
+                    opened::deliver(app, urls.iter().filter_map(opened::source_from_url).collect());
+                }
+                _ => {}
             }
         });
 }

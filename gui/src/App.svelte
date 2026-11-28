@@ -1,6 +1,7 @@
 <script lang="ts">
   // Layout and state only: what's shown comes from `torrents()` every 250 ms, and every
   // user action is one command to the Tauri side (see lib/api.ts).
+  import { listen } from '@tauri-apps/api/event'
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { open } from '@tauri-apps/plugin-dialog'
   import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
@@ -145,20 +146,34 @@
         for (const path of event.payload.paths) if (path.toLowerCase().endsWith('.torrent')) add(path)
       }
     })
+    // links clicked and files opened elsewhere; the first call takes what arrived before the
+    // page was up (the link that launched the app)
+    const takeOpened = () => api.takeOpened().then((sources) => sources.forEach(add))
+    const unlistenOpened = listen('opened', takeOpened)
+    takeOpened()
     return () => {
       stopPolling()
       unlisten.then((stop) => stop())
+      unlistenOpened.then((stop) => stop())
       unlistenEvents.then((stop) => stop())
     }
   })
 
+  /// the folder pickers still to come: several sources at once (files dropped together, a
+  /// batch opened from the file manager) are asked about one after another
+  let adding: Promise<void> = Promise.resolve()
+
   /// Asks where this torrent should go, then adds it. Cancelling the picker cancels the add.
-  async function add(source: string) {
-    const dir = await open({ title: 'Download into…', directory: true, defaultPath: downloadDir })
-    if (typeof dir !== 'string') return
-    downloadDir = dir
-    selected = await api.addTorrent(source, dir)
-    changes++
+  function add(source: string) {
+    adding = adding.then(async () => {
+      const name = api.sourceName(source)
+      const title = name ? `Download “${name}” into…` : 'Download into…'
+      const dir = await open({ title, directory: true, defaultPath: downloadDir })
+      if (typeof dir !== 'string') return
+      downloadDir = dir
+      selected = await api.addTorrent(source, dir)
+      changes++
+    })
   }
 
   async function remove(id: TorrentId, deleteFiles: boolean) {
