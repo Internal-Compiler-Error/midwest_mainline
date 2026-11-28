@@ -799,36 +799,44 @@ mod test {
         assert!(socket2::SockRef::from(&v6).only_v6().unwrap());
         drop(v6);
 
-        // any port: the IPv4 listener takes the one the IPv6 one got
-        let port = 0;
-        let bus = EventBus::new();
-        let mut events = bus.subscribe();
-        let _client = BtClient::with_events(
-            Identity {
-                peer_id: *b"-DL0100-listen-test.",
-                serving: SocketAddr::from(([0, 0, 0, 0], port)),
-                dht: false,
-                encryption: crate::config::Encryption::Disabled,
-                net: crate::net::Net::any(),
-                blocklist: Default::default(),
-            },
-            crate::dht::Dht::none(),
-            bus,
-        );
-        let mut tcp = vec![];
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while let Some(stamped) = events.next().await {
-                if let Event::Listening { transport: "tcp", port } = stamped.event {
-                    tcp.push(port);
+        // any port: the IPv4 listener takes the one the IPv6 one got. Another test may hold
+        // that port for IPv4 already, which leaves this client with the one listener: again
+        // then, at another port.
+        let mut attempts = 0;
+        let (_client, port) = loop {
+            let bus = EventBus::new();
+            let mut events = bus.subscribe();
+            let client = BtClient::with_events(
+                Identity {
+                    peer_id: *b"-DL0100-listen-test.",
+                    serving: SocketAddr::from(([0, 0, 0, 0], 0)),
+                    dht: false,
+                    encryption: crate::config::Encryption::Disabled,
+                    net: crate::net::Net::any(),
+                    blocklist: Default::default(),
+                },
+                crate::dht::Dht::none(),
+                bus,
+            );
+            let mut tcp = vec![];
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while let Some(stamped) = events.next().await {
+                    if let Event::Listening { transport: "tcp", port } = stamped.event {
+                        tcp.push(port);
+                    }
                 }
+            })
+            .await;
+            attempts += 1;
+            match tcp[..] {
+                [v6_port, v4_port] => {
+                    assert_eq!(v6_port, v4_port);
+                    break (client, v4_port);
+                }
+                [_] if attempts < 5 => {}
+                _ => panic!("{tcp:?}"),
             }
-        })
-        .await;
-        let [v6_port, v4_port] = tcp[..] else {
-            panic!("{tcp:?}");
         };
-        assert_eq!(v6_port, v4_port);
-        let port = v4_port;
         for addr in [
             SocketAddr::from(([127, 0, 0, 1], port)),
             SocketAddr::from((Ipv6Addr::LOCALHOST, port)),

@@ -571,9 +571,16 @@ mod test {
     #[tokio::test]
     async fn hints_pick_utp_first_and_skip_the_encrypted_opening() {
         let hash = InfoHash::from_bytes(&[11; 20]);
-        let server = UtpSocketUdp::new_udp((Ipv4Addr::LOCALHOST, 0).into()).await.unwrap();
-        let addr = server.bind_addr();
-        let tcp = TcpListener::bind(addr).await.unwrap();
+        // the UDP port is whichever was free, and its TCP twin may be another test's
+        let (server, addr, tcp) = loop {
+            let server = UtpSocketUdp::new_udp((Ipv4Addr::LOCALHOST, 0).into()).await.unwrap();
+            let addr = server.bind_addr();
+            match TcpListener::bind(addr).await {
+                Ok(tcp) => break (server, addr, tcp),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+                Err(e) => panic!("{e}"),
+            }
+        };
         let client = UtpSocketUdp::new_udp((Ipv4Addr::LOCALHOST, 0).into()).await.unwrap();
         let acceptor = tokio::spawn(async move {
             let stream = server.accept().await.unwrap();

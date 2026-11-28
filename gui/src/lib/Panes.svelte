@@ -272,7 +272,10 @@
           onclick={() => put(pane.key, true)}><X /></Button
         >
       </header>
-      <div class="min-h-0 overflow-auto rounded-md border" style={boxed(pane)}>
+      <!-- The scrollbar's room is kept whether it shows or not: a table in here is as wide as
+           the room it's given, so where a scrollbar takes room, one coming or going would
+           resize the table, which can bring it back or send it away again. -->
+      <div class="min-h-0 overflow-auto rounded-md border [scrollbar-gutter:stable]" style={boxed(pane)}>
         {@render body(pane.key)}
       </div>
       <!-- taller than the line it draws, so it's easy to take hold of -->

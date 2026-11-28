@@ -298,7 +298,8 @@
     <!-- clipped, so the details on their way up or down aren't drawn over the footer -->
     <main bind:this={main} class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <!-- the list and the details each scroll by themselves, either side of a divider -->
-      <div class="min-h-16 flex-1 overflow-auto p-3">
+      <!-- the gutter is kept for the same reason as a pane's (see Panes.svelte) -->
+      <div class="min-h-16 flex-1 overflow-auto p-3 [scrollbar-gutter:stable]">
         {#if torrents.length === 0}
           <div class="flex flex-col items-center gap-1 py-12 text-center">
             <p class="text-base font-medium">Nothing downloading yet</p>

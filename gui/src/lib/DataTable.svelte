@@ -24,7 +24,7 @@
   // the shared slow beat (see clock.svelte.ts), so a sort by something that changes doesn't
   // reshuffle the rows under the pointer on every poll.
   import { untrack, type Snippet } from 'svelte'
-  import { flip } from 'svelte/animate'
+  import { flip, type FlipParams } from 'svelte/animate'
   import { cubicOut } from 'svelte/easing'
   import { fade } from 'svelte/transition'
   import * as ContextMenu from '$lib/components/ui/context-menu'
@@ -246,6 +246,25 @@
   /// how long a row takes to appear, and the rows around it to make room
   const ROW_GLIDE = GLIDE && 320
 
+  let body = $state<HTMLTableSectionElement | null>(null)
+  /// where the table's body was when its rows were last measured for a glide
+  let bodyWas: DOMRect | undefined
+  $effect.pre(() => {
+    shown
+    bodyWas = body?.getBoundingClientRect()
+  })
+  /// A row glides to its new place among the rows, and only that: Svelte measures every row
+  /// on the page whenever the list changes, so a table that is itself on the move (the
+  /// details rising, a panel scrolled) would have every row seem to have moved, on every
+  /// poll. What the body moved by is taken off, and a row that kept its place stays put.
+  function glide(node: HTMLElement, { from, to }: { from: DOMRect; to: DOMRect }, params: FlipParams) {
+    const now = body?.getBoundingClientRect()
+    const dx = from.left - to.left - ((bodyWas?.left ?? 0) - (now?.left ?? 0))
+    const dy = from.top - to.top - ((bodyWas?.top ?? 0) - (now?.top ?? 0))
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return { duration: 0 }
+    return flip(node, { from: new DOMRect(to.x + dx, to.y + dy, to.width, to.height), to }, params)
+  }
+
   /// How far the carried column lies from where it would land.
   function landing(from: number, to: number, widths: number[]): number {
     const passed = to > from ? widths.slice(from + 1, to + 1) : widths.slice(to, from)
@@ -442,7 +461,7 @@
           </Table.Header>
         {/snippet}
       </ContextMenu.Trigger>
-      <Table.Body>
+      <Table.Body bind:ref={body}>
         {#each shown as row, at (rowKey(row))}
           <!-- A row that turns up fades in and one that goes fades out, and the rows around
                them glide to where that leaves them, as they do when the order changes: a
@@ -451,7 +470,7 @@
           <tr
             data-slot="table-row"
             class={['border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', onrow && 'cursor-pointer']}
-            animate:flip={{ duration: ROW_GLIDE, easing: cubicOut }}
+            animate:glide={{ duration: ROW_GLIDE, easing: cubicOut }}
             in:fade={{ duration: ROW_GLIDE }}
             out:fade={{ duration: ROW_GLIDE * 0.6 }}
             title={onrow && rowTitle}

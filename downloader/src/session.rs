@@ -3598,6 +3598,10 @@ mod test {
             matches!(s, Some(TorrentState::Resolving { .. }))
         });
         session.remove(second, false);
+        // the removal goes on in the background and deletes the resume file the magnet would
+        // have had, which is the one written next: a new session starts once it's done
+        session.shutdown();
+        let mut session = Session::new(test_config(&dir)).unwrap();
 
         // with one, its data deleted
         let data = ResumeData::from_torrent(&torrent, &root, &bitvec![u8, Msb0; 1; 3]);
@@ -4691,10 +4695,15 @@ mod test {
             |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
         );
 
+        // Paused for the move: a running torrent starts again the moment the move has failed,
+        // and would find the file unreadable still and fail for that.
+        session.pause(id);
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
         let unreadable = root.join("stuck/b.bin");
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
         let moved = futures::executor::block_on(session.move_to(id, &elsewhere));
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        session.unpause(id);
         let error = moved.unwrap_err();
         assert!(
             error.starts_with(&format!("Couldn't move it to {}", elsewhere.display())),
