@@ -56,10 +56,15 @@ export interface Tracker {
   downloaded: number | null
 }
 
+/** how soon a selected file is wanted: a higher one's pieces are fetched first */
+export type FilePriority = 'low' | 'normal' | 'high'
+
 export interface TorrentFile {
   path: string
   size: number
   selected: boolean
+  /** shown only while the file is selected */
+  priority: FilePriority
   /** BEP 47 padding: never on disk, not listed */
   pad: boolean
 }
@@ -148,8 +153,8 @@ export const addTorrent = (source: string, root: string) => invoke<TorrentId>('a
 /** adds a torrent that stops as `choosing` once it's known, until `startTorrent`; `root` is only suggested */
 export const addTorrentAsking = (source: string, root: string) =>
   invoke<TorrentId>('add_torrent_asking', { source, root })
-export const startTorrent = (id: TorrentId, root: string, selected: boolean[]) =>
-  invoke<void>('start_torrent', { id, root, selected })
+export const startTorrent = (id: TorrentId, root: string, selected: boolean[], priorities: FilePriority[]) =>
+  invoke<void>('start_torrent', { id, root, selected, priorities })
 /** magnet links and .torrent paths the system handed the app (a clicked link, an opened file) since the last call */
 export const takeOpened = () => invoke<string[]>('take_opened')
 export const resumeTorrent = (path: string) => invoke<TorrentId>('resume_torrent', { path })
@@ -157,6 +162,8 @@ export const removeTorrent = (id: TorrentId, deleteFiles: boolean) =>
   invoke<void>('remove_torrent', { id, deleteFiles })
 export const pauseTorrent = (id: TorrentId) => invoke<void>('pause_torrent', { id })
 export const selectFiles = (id: TorrentId, selected: boolean[]) => invoke<void>('select_files', { id, selected })
+export const setFilePriorities = (id: TorrentId, priorities: FilePriority[]) =>
+  invoke<void>('set_file_priorities', { id, priorities })
 export const unpauseTorrent = (id: TorrentId) => invoke<void>('unpause_torrent', { id })
 export const recheckTorrent = (id: TorrentId) => invoke<void>('recheck_torrent', { id })
 export const setSequential = (id: TorrentId, on: boolean) => invoke<void>('set_sequential', { id, on })

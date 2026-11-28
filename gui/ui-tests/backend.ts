@@ -63,6 +63,7 @@ export function install(initial: string, opening: string) {
     unpause_torrent: () => null,
     recheck_torrent: () => null,
     select_files: () => null,
+    set_file_priorities: () => null,
     set_sequential: () => null,
     set_super_seed: () => null,
     'plugin:event|listen': ({ handler }) => handler,

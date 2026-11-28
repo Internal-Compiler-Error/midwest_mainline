@@ -87,7 +87,7 @@ export function downloading(id: number, name: string, over: Partial<Running> = {
     info_hash: id.toString(16).padStart(40, '0'),
     name,
     root: '/Users/someone/Downloads',
-    files: [{ path: name, size: 1_500_000_000, selected: true, pad: false }],
+    files: [{ path: name, size: 1_500_000_000, selected: true, priority: 'normal', pad: false }],
     total_size: 1_500_000_000,
     downloaded: 600_000_000,
     wasted: 1_000_000,

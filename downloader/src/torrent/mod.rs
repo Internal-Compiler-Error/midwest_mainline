@@ -19,6 +19,37 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+/// How soon a selected file is wanted: the picker takes a higher one's pieces first, and the
+/// rarest within one (docs/adr/0002-file-priorities.md).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilePriority {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl FilePriority {
+    /// As the resume file stores it: the steps above or below normal.
+    pub fn to_int(self) -> i64 {
+        match self {
+            FilePriority::Low => -1,
+            FilePriority::Normal => 0,
+            FilePriority::High => 1,
+        }
+    }
+
+    /// The other way; whatever isn't a known step is normal.
+    pub fn from_int(n: i64) -> Self {
+        match n {
+            -1 => FilePriority::Low,
+            1 => FilePriority::High,
+            _ => FilePriority::Normal,
+        }
+    }
+}
+
 /// BEP 47 attributes of one file.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
 pub struct FileAttr {
@@ -316,6 +347,29 @@ impl Torrent {
             }
         }
         wanted.into_boxed_bitslice()
+    }
+
+    /// Per piece, the highest priority among the selected files it holds bytes of (see
+    /// docs/adr/0002-file-priorities.md); `Normal` for a piece no selected file is in. Files
+    /// past the end of either list are selected and normal.
+    pub fn piece_priorities(&self, selected: &[bool], priorities: &[FilePriority]) -> Vec<FilePriority> {
+        let mut by_piece = vec![FilePriority::Low; self.num_pieces];
+        let mut touched = bitvec![u8, Msb0; 0; self.num_pieces];
+        for (index, file) in self.files.iter().enumerate() {
+            if file.attr.pad || !selected.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            let priority = priorities.get(index).copied().unwrap_or_default();
+            for piece in self.pieces_of_file(index) {
+                let piece = piece as usize;
+                by_piece[piece] = by_piece[piece].max(priority);
+                touched.set(piece, true);
+            }
+        }
+        for piece in touched.iter_zeros() {
+            by_piece[piece] = FilePriority::Normal;
+        }
+        by_piece
     }
 
     /// The parts of `piece` that are padding, relative to the piece's start: zeros nobody

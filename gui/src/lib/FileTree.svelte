@@ -2,10 +2,11 @@
   // A torrent's files as the tree they are on disk: a folder is said once, with what's in it
   // indented under it, where a flat list would say it again on every line. Each file has a
   // checkbox for whether it's wanted; a folder's ticks or clears everything under it, and
-  // shows by a dash when only some of it is wanted. Folders fold away, their contents closing up
-  // under them.
+  // shows by a dash when only some of it is wanted. A wanted file has a priority at the end of
+  // its row, and a folder one for everything under it ("Mixed" when the wanted files in it
+  // differ). Folders fold away, their contents closing up under them.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
-  import type { TorrentFile } from './api'
+  import type { FilePriority, TorrentFile } from './api'
   import { humanBytes } from './format'
   import MiddleTruncate, { distinct } from './MiddleTruncate.svelte'
   import { tuck } from './motion'
@@ -14,7 +15,9 @@
     name,
     files,
     selected,
+    priorities,
     onchange,
+    onpriorities,
     class: className = '',
   }: {
     /** the torrent's, which a multi-file torrent's paths all start with */
@@ -22,8 +25,12 @@
     files: TorrentFile[]
     /** one flag per file, in the torrent's order, padding included */
     selected: boolean[]
+    /** one per file, like `selected` */
+    priorities: FilePriority[]
     /** the flags as a click leaves them */
     onchange: (selected: boolean[]) => void
+    /** the priorities as a choice leaves them */
+    onpriorities: (priorities: FilePriority[]) => void
     class?: string
   } = $props()
 
@@ -79,10 +86,56 @@
     onchange(next)
   }
 
+  type Shown = FilePriority | 'mixed'
+
+  /// what a folder's priority says: the one its wanted files share, or 'mixed'; nothing when
+  /// none of them is wanted
+  function priorityOf(folder: Folder): Shown | undefined {
+    const seen = new Set(folder.under.filter((i) => selected[i]).map((i) => priorities[i] ?? 'normal'))
+    return seen.size > 1 ? 'mixed' : seen.values().next().value
+  }
+
+  /// a folder's skipped files take its priority too, to have it when they're ticked again
+  function rank(indexes: number[], priority: FilePriority) {
+    const next = [...priorities]
+    for (const i of indexes) next[i] = priority
+    onpriorities(next)
+  }
+
+  const LABELS: Record<Shown, string> = { high: 'High', normal: 'Normal', low: 'Low', mixed: 'Mixed' }
+
   /// a level's indent, the width of the arrow a folder has and a file doesn't (a file gets
   /// that much too, to sit under its folder's name, unless the torrent has no folders at all)
   const INDENT = 1.25
 </script>
+
+<!-- A row's priority, at its end where every row's lines up: a plain select, as the checkboxes
+     are plain, choosing from the system's own menu. Its room is the same whatever it says, and
+     a skipped file, which has no priority, keeps the room empty, so a row's figures never
+     move. -->
+{#snippet priority(name: string, value: Shown | undefined, indexes: number[])}
+  <span class="flex w-18 shrink-0 justify-end pr-1">
+    {#if value !== undefined}
+      <select
+        class={[
+          'h-5 w-16 cursor-pointer appearance-none rounded-sm bg-transparent px-1.5 text-xs outline-none',
+          'hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50',
+          value === 'high' ? 'font-medium text-foreground' : 'text-muted-foreground',
+          value === 'low' && 'opacity-70',
+        ]}
+        aria-label="priority of {name}"
+        title="what's fetched first"
+        {value}
+        onchange={(e) => rank(indexes, e.currentTarget.value as FilePriority)}
+      >
+        {#if value === 'mixed'}<option value="mixed" disabled hidden>{LABELS.mixed}</option>{/if}
+        <option value="high">{LABELS.high}</option>
+        <option value="normal">{LABELS.normal}</option>
+        <option value="low">{LABELS.low}</option>
+      </select>
+    {/if}
+  </span>
+{/snippet}
 
 <!-- what's in a folder: its folders, each with its own contents under it unless folded, then
      its files. Plain checkboxes: a torrent can have thousands of files, and a component each
@@ -102,7 +155,7 @@
         >
           <ChevronRight class={['size-3.5 transition-transform duration-200 ease-out', open && 'rotate-90']} />
         </button>
-        <label class="flex min-w-0 flex-1 items-center gap-2 py-0.5 pr-2 font-medium">
+        <label class="flex min-w-0 flex-1 items-center gap-2 py-0.5 font-medium">
           <input
             type="checkbox"
             class="size-4 shrink-0 accent-primary"
@@ -115,6 +168,7 @@
             {some} of {sub.under.length} · {humanBytes(sub.size)}
           </span>
         </label>
+        {@render priority(sub.name, priorityOf(sub), sub.under)}
       </div>
       {#if open}
         <ul transition:tuck={{ rows: sub.under.length }}>
@@ -124,9 +178,9 @@
     </li>
   {/each}
   {#each folder.files as file (file.index)}
-    <li>
+    <li class="flex items-center hover:bg-muted/50">
       <label
-        class="flex items-center gap-2 py-0.5 pr-2 hover:bg-muted/50"
+        class="flex min-w-0 flex-1 items-center gap-2 py-0.5"
         style="padding-left: {(tree.folders.length ? 0.25 : 0.5) + (depth + (tree.folders.length ? 1 : 0)) * INDENT}rem"
       >
         <input
@@ -139,6 +193,7 @@
         <MiddleTruncate text={file.name} keep={file.keep} class="flex-1 select-text" />
         <span class="shrink-0 text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
       </label>
+      {@render priority(file.name, selected[file.index] ? (priorities[file.index] ?? 'normal') : undefined, [file.index])}
     </li>
   {/each}
 {/snippet}

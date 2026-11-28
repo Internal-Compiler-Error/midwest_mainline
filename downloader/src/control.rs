@@ -2,7 +2,7 @@
 //! desktop app's commands and the daemon's HTTP API (`api`) are both thin wrappers over
 //! [`Control`], and the shapes they hand out ([`TorrentRow`], [`LogChunk`]) are the same.
 
-use crate::{LogBuffer, ResumeSummary, Session, SessionStatus, Settings, TorrentId, TorrentState};
+use crate::{FilePriority, LogBuffer, ResumeSummary, Session, SessionStatus, Settings, TorrentId, TorrentState};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -81,8 +81,8 @@ impl Control {
     }
 
     /// The answer to an `add_asking`: where the torrent goes and which files are wanted.
-    pub fn start(&self, id: TorrentId, root: PathBuf, selected: Vec<bool>) {
-        self.session().start(id, root, selected);
+    pub fn start(&self, id: TorrentId, root: PathBuf, selected: Vec<bool>, priorities: Vec<FilePriority>) {
+        self.session().start(id, root, selected, priorities);
     }
 
     /// Picks a torrent back up from its resume file.
@@ -112,6 +112,10 @@ impl Control {
 
     pub fn select_files(&self, id: TorrentId, selected: Vec<bool>) {
         self.session().select_files(id, selected);
+    }
+
+    pub fn set_file_priorities(&self, id: TorrentId, priorities: Vec<FilePriority>) {
+        self.session().set_file_priorities(id, priorities);
     }
 
     pub fn set_sequential(&self, id: TorrentId, on: bool) {

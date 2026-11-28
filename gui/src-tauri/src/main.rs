@@ -14,8 +14,8 @@ mod opened;
 
 use downloader::control::{Control, LogChunk, TorrentRow};
 use downloader::{
-    Events, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry, TorrentId, data_dir,
-    random_peer_id,
+    Events, FilePriority, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry,
+    TorrentId, data_dir, random_peer_id,
 };
 use opened::Opened;
 use std::path::{Path, PathBuf};
@@ -61,10 +61,10 @@ fn add_torrent_asking(app: State<App>, source: String, root: String) -> TorrentI
     app.control.add_asking(source, root.into())
 }
 
-/// The add dialog's answer: where the torrent goes and which files are wanted.
+/// The add dialog's answer: where the torrent goes, which files are wanted and how soon.
 #[tauri::command(async)]
-fn start_torrent(app: State<App>, id: TorrentId, root: String, selected: Vec<bool>) {
-    app.control.start(id, root.into(), selected);
+fn start_torrent(app: State<App>, id: TorrentId, root: String, selected: Vec<bool>, priorities: Vec<FilePriority>) {
+    app.control.start(id, root.into(), selected, priorities);
 }
 
 #[tauri::command(async)]
@@ -80,6 +80,11 @@ fn remove_torrent(app: State<App>, id: TorrentId, delete_files: bool) {
 #[tauri::command(async)]
 fn select_files(app: State<App>, id: TorrentId, selected: Vec<bool>) {
     app.control.select_files(id, selected);
+}
+
+#[tauri::command(async)]
+fn set_file_priorities(app: State<App>, id: TorrentId, priorities: Vec<FilePriority>) {
+    app.control.set_file_priorities(id, priorities);
 }
 
 #[tauri::command(async)]
@@ -297,6 +302,7 @@ fn main() {
             set_sequential,
             set_super_seed,
             select_files,
+            set_file_priorities,
             resumable,
             logs_since,
             clear_logs,

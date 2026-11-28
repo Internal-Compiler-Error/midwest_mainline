@@ -7,7 +7,7 @@ import { downloading, peer, state, status, tracker } from './fixtures'
 import type { TorrentRow } from '../src/lib/api'
 
 const LONG = 'A.Torrent.With.A.Name.That.Goes.On.For.Rather.A.While.And.Then.Some.More.2160p.WEB-DL.DDP5.1.Atmos.HEVC-GROUP'
-const file = (path: string) => ({ path: `${LONG}/${path}`, size: 1_234_567_890, selected: true, pad: false })
+const file = (path: string) => ({ path: `${LONG}/${path}`, size: 1_234_567_890, selected: true, priority: 'normal' as const, pad: false })
 const TORRENTS: TorrentRow[] = [
   downloading(1, LONG, {
     files: [file('Extras/Behind the scenes.mkv'), file(`${LONG}.mkv`)],

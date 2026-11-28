@@ -18,7 +18,7 @@ survives context resets; re-read before acting.
 - [x] Peer list in the GUI (address, client, rates, progress, flags)
 - [x] Persisted settings (listen port, default download dir, max peers) + settings dialog
 - [x] Global speed limits
-- [x] File selection (priorities not done: the scheduler is rarest-first, a priority order would fight it)
+- [x] File selection, and priorities (strict tiers over rarest first, docs/adr/0002-file-priorities.md)
 - [x] Local Service Discovery (BEP 14)
 - [x] Seeding ratio / stop seeding
 - [x] Peer stream abstraction (`PeerStream`: Tcp | Encrypted | Utp), no behaviour change
@@ -759,3 +759,23 @@ with a checkbox each. Long names keep the stretch that differs within their fold
 their end, and give up what they share (`MiddleTruncate.svelte`, `distinct`).
 
 A duplicate is still only refused after the choice is made, when the torrent tries to start.
+
+# File priorities, 2026-11-28 (MID-8)
+
+Low, normal and high per file, beside the selection, as strict tiers over the piece pick:
+a source takes the rarest piece of the highest priority it has, so rarity still decides
+within a tier. The reasoning, and the options turned down, are in
+`docs/adr/0002-file-priorities.md`: UCB picks *who* gets work and how much, and only the
+piece each source takes is reordered, so no window goes unfilled for it, and with everything
+at normal the picks are exactly as before. A piece takes the highest priority of the
+selected files it holds bytes of (`Torrent::piece_priorities`). Sequential orders by
+priority, then index. A web seed's run stops at a lower-priority piece. Endgame is still
+per torrent. Priorities travel like the selection: `Session::set_file_priorities`, a `watch`
+in the torrent task, the resume file's `priority` list (steps from normal, -1/0/1, absent
+when all normal), `FileInfo::priority`, carried to a BEP 46 update by path, and chosen in the
+add dialog (`Session::start`). The GUI's tree has a priority per wanted file and per folder
+(a folder sets everything under it, and says "Mixed" when its wanted files differ). Tests:
+`high_priority_pieces_are_picked_first_and_the_rarest_among_them`,
+`a_seeder_is_asked_for_the_high_files_pieces_first`, `all_normal_is_plain_rarest_first`,
+`a_resumed_torrent_keeps_its_modes`; `ui-tests/priorities.spec.ts`. Not yet measured on a
+real swarm.

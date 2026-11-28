@@ -41,19 +41,16 @@ impl TorrentSwarm {
         self.web_seeds.iter().position(|w| w.addr == addr)
     }
 
-    /// Where in `missing` a web seed's next run starts: the rarest piece, ties going to the
-    /// lowest so consecutive jobs read the files front to back; the lowest when sequential.
+    /// Where in `missing` a web seed's next run starts: the rarest piece of the highest
+    /// priority, ties going to the lowest so consecutive jobs read the files front to back;
+    /// the lowest of that priority when sequential.
     pub(super) fn pick_piece_for_web(&self) -> Option<usize> {
-        let rank = |piece: u32| {
-            if self.picker.sequential {
-                (0, piece)
-            } else {
-                (self.picker.availability[piece as usize], piece)
-            }
-        };
         (0..self.picker.missing.len())
             .filter(|&pos| self.verifiable(self.picker.missing[pos]))
-            .min_by_key(|&pos| rank(self.picker.missing[pos]))
+            .min_by_key(|&pos| {
+                let piece = self.picker.missing[pos];
+                (self.rank(piece), piece)
+            })
     }
 
     /// Gives web seed `seed` a run of consecutive missing pieces, as long as its rate earns
@@ -65,12 +62,18 @@ impl TorrentSwarm {
         }
         let first_pos = self.pick_piece_for_web()?;
         let first = self.picker.missing[first_pos];
+        let priority = self.picker.priority[first as usize];
         let piece_size = self.torrent.piece_size as usize;
         let max_pieces = (self.web_seeds[seed].run_bytes().min(budget) / piece_size).max(1);
-        // where each of the next pieces sits in `missing`, if it's there
+        // where each of the next pieces sits in `missing`, if it's there; a run for a file of
+        // some priority doesn't go on into one of a lower priority
         let mut next = vec![None; max_pieces - 1];
         for (pos, &piece) in self.picker.missing.iter().enumerate() {
-            if piece > first && ((piece - first) as usize) < max_pieces && self.verifiable(piece) {
+            if piece > first
+                && ((piece - first) as usize) < max_pieces
+                && self.verifiable(piece)
+                && self.picker.priority[piece as usize] >= priority
+            {
                 next[(piece - first - 1) as usize] = Some(pos);
             }
         }

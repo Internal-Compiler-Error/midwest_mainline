@@ -6,7 +6,7 @@
   import * as Dialog from '$lib/components/ui/dialog'
   import { Input } from '$lib/components/ui/input'
   import { Label } from '$lib/components/ui/label'
-  import { choose, type TorrentRow } from './api'
+  import { choose, type FilePriority, type TorrentRow } from './api'
   import { humanBytes } from './format'
   import FileTree from './FileTree.svelte'
 
@@ -19,12 +19,13 @@
   }: {
     /** the torrent waiting for an answer; the dialog is open while there is one */
     torrent: Choosing | undefined
-    onstart: (torrent: Choosing, root: string, selected: boolean[]) => void
+    onstart: (torrent: Choosing, root: string, selected: boolean[], priorities: FilePriority[]) => void
     oncancel: (torrent: Choosing) => void
   } = $props()
 
   /// one flag per file of the torrent, padding included (it's never shown, and always "selected")
   let selected = $state<boolean[]>([])
+  let priorities = $state<FilePriority[]>([])
   let root = $state('')
   /// the torrent the two above were set up for: polls bring the same one again and again,
   /// and must not undo what the user has ticked since
@@ -34,6 +35,7 @@
     if (torrent && torrent.id !== showing) {
       showing = torrent.id
       selected = torrent.files.map((f) => f.selected)
+      priorities = torrent.files.map((f) => f.priority)
       root = torrent.root
     }
     if (!torrent) showing = undefined
@@ -86,9 +88,9 @@
 
       <div class="flex min-h-0 flex-col gap-2">
         {#if listed.length > 1}
-        <!-- padded like the rows below (theirs, plus the list's border), so its checkbox and
-             figures line up with theirs -->
-        <div class="flex items-center gap-2 px-[calc(0.5rem+1px)]">
+        <!-- padded like the rows below (theirs, plus the list's border, and on the right the
+             room of their priorities), so its checkbox and figures line up with theirs -->
+        <div class="flex items-center gap-2 pr-[calc(4.5rem+1px)] pl-[calc(0.5rem+1px)]">
           <input
             id="add-all"
             type="checkbox"
@@ -103,14 +105,22 @@
           </span>
         </div>
         {/if}
-        <FileTree name={torrent.name} files={torrent.files} {selected} onchange={(next) => (selected = next)} class="min-h-9 overflow-y-auto rounded-md border" />
+        <FileTree
+          name={torrent.name}
+          files={torrent.files}
+          {selected}
+          {priorities}
+          onchange={(next) => (selected = next)}
+          onpriorities={(next) => (priorities = next)}
+          class="min-h-9 overflow-y-auto rounded-md border"
+        />
       </div>
 
       <Dialog.Footer class="flex-row justify-end">
         <Button variant="outline" onclick={() => oncancel(torrent)}>Cancel</Button>
         <Button
           disabled={chosen.length === 0 || !root.trim()}
-          onclick={() => onstart(torrent, root.trim(), $state.snapshot(selected))}
+          onclick={() => onstart(torrent, root.trim(), $state.snapshot(selected), $state.snapshot(priorities))}
         >
           Download
         </Button>

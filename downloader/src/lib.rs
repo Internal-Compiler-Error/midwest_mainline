@@ -52,7 +52,7 @@ pub use session::{
     TrackerInfo,
 };
 pub use telemetry::Telemetry;
-pub use torrent::{Torrent, TorrentFile, parse_torrent};
+pub use torrent::{FilePriority, Torrent, TorrentFile, parse_torrent};
 pub use torrent_swarm::TorrentSwarmStats;
 pub use utp::UtpWatch;
 

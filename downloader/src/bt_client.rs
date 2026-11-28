@@ -12,7 +12,7 @@ use crate::portmap::{self, MappingWatch};
 use crate::settings::MAX_INBOUND_HANDSHAKES;
 use crate::storage::TorrentStorage;
 use crate::stream::PeerStream;
-use crate::torrent::Torrent;
+use crate::torrent::{FilePriority, Torrent};
 use crate::torrent_swarm::{ConnectedPeer, Shared, TorrentSwarm, TorrentSwarmHandle, TorrentSwarmStats};
 use crate::utp::{self, UtpWatch};
 use anyhow::{Context, bail};
@@ -200,6 +200,14 @@ impl BtClient {
     pub fn select_files(&self, info_hash: &InfoHash, selected: Vec<bool>) {
         if let Some(handle) = self.swarm(info_hash) {
             tokio::spawn(async move { handle.select_files(selected).await });
+        }
+    }
+
+    /// Fetches the pieces of a torrent's higher-priority files first from now on (one
+    /// priority per file, in `Torrent::files` order). Unknown torrents are ignored.
+    pub fn set_file_priorities(&self, info_hash: &InfoHash, priorities: Vec<FilePriority>) {
+        if let Some(handle) = self.swarm(info_hash) {
+            tokio::spawn(async move { handle.set_file_priorities(priorities).await });
         }
     }
 

@@ -12,7 +12,7 @@ use crate::settings::{
     BLOCK_REQUEST_TIMEOUT, CHOKING_ROUND_INTERVAL, KEEPALIVE_INTERVAL, PEER_TIMEOUT, PEX_INTERVAL, SWARM_INBOX,
 };
 use crate::storage::TorrentStorage;
-use crate::torrent::Torrent;
+use crate::torrent::{FilePriority, Torrent};
 use crate::utp::UtpWatch;
 use crate::webseed::{Failure, WebSeed};
 use crate::wire::{BlockRef, BtMessage, Piece, V2Support};
@@ -175,6 +175,11 @@ impl TorrentSwarmHandle {
         let _ = self.tx.send(SwarmEvent::FilesSelected(selected)).await;
     }
 
+    /// One priority per file: the pieces of higher ones are fetched first.
+    pub(crate) async fn set_file_priorities(&self, priorities: Vec<FilePriority>) {
+        let _ = self.tx.send(SwarmEvent::FilePriorities(priorities)).await;
+    }
+
     /// Fetch pieces in order (for playing a file while it downloads) rather than rarest first.
     pub(crate) async fn set_sequential(&self, on: bool) {
         let _ = self.tx.send(SwarmEvent::Sequential(on)).await;
@@ -209,6 +214,8 @@ pub(crate) enum SwarmEvent {
     PeersDiscovered(Vec<SocketAddr>, PeerSource),
     /// one flag per file, see `TorrentSwarmHandle::select_files`
     FilesSelected(Vec<bool>),
+    /// see `TorrentSwarmHandle::set_file_priorities`
+    FilePriorities(Vec<FilePriority>),
     /// see `TorrentSwarmHandle::set_sequential`
     Sequential(bool),
     SuperSeed(bool),
@@ -499,6 +506,7 @@ impl TorrentSwarm {
         match event {
             SwarmEvent::PeersDiscovered(peers, source) => self.peers_discovered(peers, source),
             SwarmEvent::FilesSelected(selected) => self.select_files(&selected),
+            SwarmEvent::FilePriorities(priorities) => self.set_file_priorities(priorities),
             SwarmEvent::Sequential(on) => self.picker.sequential = on,
             SwarmEvent::SuperSeed(on) => self.set_super_seed(on),
             SwarmEvent::PeerConnected(connected) => self.add_peer(connected),
@@ -521,6 +529,8 @@ impl TorrentSwarm {
     /// join the pile. Completion and `left` follow the new selection.
     fn select_files(&mut self, selected: &[bool]) {
         self.stat.wanted = self.torrent.wanted_pieces(selected);
+        self.picker.selected = selected.to_vec();
+        self.rank_pieces();
         self.picker.missing = self
             .stat
             .wanted
@@ -535,6 +545,20 @@ impl TorrentSwarm {
         self.stat.refresh(&self.torrent);
         self.publish_stats();
         self.schedule();
+    }
+
+    /// Fetches the pieces of higher-priority files first from now on; what's in flight
+    /// carries on.
+    fn set_file_priorities(&mut self, priorities: Vec<FilePriority>) {
+        self.picker.file_priorities = priorities;
+        self.rank_pieces();
+        self.schedule();
+    }
+
+    fn rank_pieces(&mut self) {
+        self.picker.priority = self
+            .torrent
+            .piece_priorities(&self.picker.selected, &self.picker.file_priorities);
     }
 
     /// Once a second: time out stalled requests, drop silent peers, keep the request pipeline

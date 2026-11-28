@@ -217,11 +217,11 @@
   /// the torrent the add dialog is asking about
   let choosing = $derived(torrents.find((t): t is Choosing => t.kind === 'choosing' && !answered.has(t.id)))
 
-  async function start(torrent: Choosing, root: string, files: boolean[]) {
+  async function start(torrent: Choosing, root: string, files: boolean[], priorities: api.FilePriority[]) {
     answered = new Set(answered).add(torrent.id)
     downloadDir = root
     show(torrent.id)
-    await api.startTorrent(torrent.id, root, files)
+    await api.startTorrent(torrent.id, root, files, priorities)
     changes++
   }
 
@@ -333,6 +333,7 @@
                 onclose={closeDetails}
                 onreveal={() => reveal(selectedTorrent.id)}
                 onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
+                onpriorities={(priorities) => api.setFilePriorities(selectedTorrent.id, priorities)}
                 onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
                 onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
               />

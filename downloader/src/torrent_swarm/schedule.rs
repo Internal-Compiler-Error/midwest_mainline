@@ -1,11 +1,13 @@
 //! Who is asked for which piece: UCB over the peers (exploring only a subsample of the unproven
-//! ones), rarest first or sequential, and endgame racing.
+//! ones), rarest first or sequential within the files' priorities, and endgame racing.
 
 use crate::events::Event;
 use crate::peer::Peer;
 use crate::settings::{BLOCK_SIZE, ENDGAME_LAST_PIECES, ENDGAME_LAST_RACERS, ENDGAME_RACERS, MAX_INFLIGHT_BYTES};
+use crate::torrent::FilePriority;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -21,6 +23,12 @@ pub(super) struct Picker {
     pub(super) availability: Vec<u32>,
     /// pick the lowest missing piece instead of the rarest
     pub(super) sequential: bool,
+    /// per piece, the tier it's picked in before rarity (or order) counts; see
+    /// `Torrent::piece_priorities`
+    pub(super) priority: Vec<FilePriority>,
+    /// the user's, one per file, what `priority` is worked out from
+    pub(super) selected: Vec<bool>,
+    pub(super) file_priorities: Vec<FilePriority>,
     /// Peers that haven't sent us anything yet and are being given pieces to find out how
     /// they do. Bayati et al., "The Unreasonable Effectiveness of Greedy Algorithms in
     /// Multi-Armed Bandit with Many Arms": with more arms than about sqrt(horizon), trying
@@ -52,6 +60,9 @@ impl Picker {
             missing,
             availability: vec![0; pieces],
             sequential: false,
+            priority: vec![FilePriority::Normal; pieces],
+            selected: vec![],
+            file_priorities: vec![],
             exploring: BTreeSet::new(),
             total_picks: 0,
             last_pass: Instant::now(),
@@ -152,9 +163,9 @@ impl TorrentSwarm {
     }
 
     /// Hands out missing pieces to eligible peers with room in their window, best UCB score
-    /// first, each taking the rarest piece it has (lowest, when sequential). Peers go round
-    /// by round so the in-flight budget is shared out rather than taken by the first peer.
-    /// `only` limits this to one peer.
+    /// first, each taking the rarest piece of the highest priority it has (lowest, when
+    /// sequential). Peers go round by round so the in-flight budget is shared out rather than
+    /// taken by the first peer. `only` limits this to one peer.
     pub(super) fn assign_pieces(&mut self, only: Option<usize>) {
         let mut in_flight_bytes = self.in_flight.bytes();
         let rate_scale = self.rate_scale();
@@ -217,8 +228,20 @@ impl TorrentSwarm {
         }
     }
 
-    /// Where in `missing` the piece for this peer is: the rarest one it has, ties broken at
-    /// random so peers starting together spread out; the lowest one when sequential.
+    /// Where a piece stands in the pick, lowest first: its priority, then its rarity (its
+    /// index when sequential).
+    pub(super) fn rank(&self, piece: u32) -> (Reverse<FilePriority>, u32) {
+        let within = if self.picker.sequential {
+            piece
+        } else {
+            self.picker.availability[piece as usize]
+        };
+        (Reverse(self.picker.priority[piece as usize]), within)
+    }
+
+    /// Where in `missing` the piece for this peer is: of the highest priority it has, the
+    /// rarest, ties broken at random so peers starting together spread out; the lowest one
+    /// when sequential.
     pub(super) fn pick_piece_for(&self, idx: usize) -> Option<usize> {
         let peer = &self.peers[idx];
         let n = self.picker.missing.len();
@@ -229,17 +252,13 @@ impl TorrentSwarm {
         // breaks ties at random with one draw rather than one per tied piece (early on, that's
         // nearly every piece)
         let offset = rand::rng().random_range(0..n);
-        let mut best: Option<(usize, u32)> = None;
+        let mut best: Option<(usize, (Reverse<FilePriority>, u32))> = None;
         for pos in (offset..n).chain(0..offset) {
             let piece = self.picker.missing[pos];
             if !peer.they_have(piece) || !self.verifiable(piece) {
                 continue;
             }
-            let rank = if self.picker.sequential {
-                piece
-            } else {
-                self.picker.availability[piece as usize]
-            };
+            let rank = self.rank(piece);
             if best.is_none_or(|(_, best_rank)| rank < best_rank) {
                 best = Some((pos, rank));
             }
@@ -696,5 +715,113 @@ mod test {
             .await
             .expect("the rejected piece was never offered to the other peer");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The order `pick_piece_for` hands a seeder the missing pieces in, each taken out of
+    /// `missing` as assigning it would.
+    fn pick_order(swarm: &mut TorrentSwarm) -> Vec<u32> {
+        let missing = swarm.picker.missing.clone();
+        let mut order = vec![];
+        while let Some(pos) = swarm.pick_piece_for(0) {
+            order.push(swarm.picker.missing.swap_remove(pos));
+        }
+        swarm.picker.missing = missing;
+        order
+    }
+
+    /// `a` is pieces 0 and 1, `b` pieces 1 and 2. With `b` high, a seeder is handed 1 and 2
+    /// before 0, however rare 0 is; within the tier, rarity still decides.
+    #[tokio::test]
+    async fn high_priority_pieces_are_picked_first_and_the_rarest_among_them() {
+        use crate::torrent::FilePriority::*;
+        let (mut swarm, _handle, dir) = two_file_swarm("priority-pick");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(crate::wire::HaveAll));
+        swarm.set_file_priorities(vec![Normal, High]);
+        assert_eq!(swarm.picker.priority, [Normal, High, High]);
+
+        swarm.picker.availability = vec![1, 5, 5];
+        for _ in 0..20 {
+            let order = pick_order(&mut swarm);
+            assert_eq!(order.len(), 3);
+            assert_eq!(order[2], 0, "the normal piece comes last: {order:?}");
+        }
+        swarm.picker.availability = vec![1, 5, 2];
+        assert_eq!(pick_order(&mut swarm), [2, 1, 0]);
+
+        // sequential goes in order within the tier
+        swarm.picker.sequential = true;
+        assert_eq!(pick_order(&mut swarm), [1, 2, 0]);
+        swarm.picker.sequential = false;
+
+        // low waits behind normal; the piece `a` shares with `b` is as soon as `b` wants it
+        swarm.set_file_priorities(vec![Low, Normal]);
+        assert_eq!(swarm.picker.priority, [Low, Normal, Normal]);
+        assert_eq!(pick_order(&mut swarm), [2, 1, 0]);
+
+        // a skipped file's priority counts for nothing
+        swarm.set_file_priorities(vec![Normal, High]);
+        swarm.select_files(&[true, false]);
+        assert_eq!(swarm.picker.priority, [Normal, Normal, Normal]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every file at normal picks exactly as rarest first always has.
+    #[tokio::test]
+    async fn all_normal_is_plain_rarest_first() {
+        use crate::torrent::FilePriority::*;
+        let (mut swarm, _handle, dir) = two_file_swarm("priority-normal");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(crate::wire::HaveAll));
+        swarm.set_file_priorities(vec![Normal, Normal]);
+        swarm.picker.availability = vec![3, 1, 2];
+        assert_eq!(pick_order(&mut swarm), [1, 2, 0]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// On the wire: with `b` high, a seeder's first window is all blocks of `b`'s pieces, and
+    /// the torrent still completes.
+    #[tokio::test]
+    async fn a_seeder_is_asked_for_the_high_files_pieces_first() {
+        use crate::torrent::FilePriority::*;
+        let (swarm, handle, dir) = two_file_swarm("priority-wire");
+        let mut stats = handle.stats();
+        tokio::spawn(swarm.work_loop());
+        handle.set_file_priorities(vec![Normal, High]).await;
+
+        let mut seeder = fake_peer(&handle, "10.0.0.1:6881").await;
+        open_as_seeder(&mut seeder).await;
+        let mut first = vec![];
+        while first.len() < MIN_REQUEST_WINDOW {
+            let Some(Ok(BtMessage::Request(req))) = seeder.next().await else {
+                panic!("expected a request");
+            };
+            first.push(req);
+        }
+        assert!(first.iter().all(|r| r.index != 0), "{first:?}");
+
+        for req in first {
+            seeder.send(block(req)).await.unwrap();
+        }
+        let serving = async {
+            loop {
+                match seeder.next().await {
+                    Some(Ok(BtMessage::Request(req))) => seeder.send(block(req)).await.unwrap(),
+                    Some(Ok(_)) => {
+                        if stats.borrow().completed {
+                            break;
+                        }
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap();
+        wait_until_complete(&mut stats).await;
+        assert_eq!(std::fs::read(dir.join("a")).unwrap(), &content()[..60_000]);
+        assert_eq!(std::fs::read(dir.join("b")).unwrap(), &content()[60_000..]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -19,7 +19,7 @@ use crate::portmap::MappingState;
 use crate::resume::{
     Modes, ResumeData, ResumeInputs, ResumeSummary, keep_saving, list_resume_files, scan_resume_files,
 };
-use crate::torrent::Torrent;
+use crate::torrent::{FilePriority, Torrent};
 use crate::torrent_swarm::TorrentSwarmStats;
 use crate::utp::UtpWatch;
 use crate::{BtClient, Loaded, load_source};
@@ -184,12 +184,15 @@ pub struct FileInfo {
     pub size: u64,
     /// whether the user wants it downloaded; see `Session::select_files`
     pub selected: bool,
+    /// how soon, among the selected files; see `Session::set_file_priorities`
+    pub priority: FilePriority,
     /// BEP 47 padding: part of the piece stream, never on disk, nothing to show
     pub pad: bool,
 }
 
-/// A torrent's files with the user's choice of them; a file past `selected`'s end is wanted.
-fn file_infos(torrent: &Torrent, selected: &[bool]) -> Vec<FileInfo> {
+/// A torrent's files with the user's choice of them; a file past the end of `selected` or
+/// `priorities` is wanted, at normal priority.
+fn file_infos(torrent: &Torrent, selected: &[bool], priorities: &[FilePriority]) -> Vec<FileInfo> {
     torrent
         .files
         .iter()
@@ -198,6 +201,7 @@ fn file_infos(torrent: &Torrent, selected: &[bool]) -> Vec<FileInfo> {
             path: file.path.display().to_string(),
             size: file.len,
             selected: selected.get(i).copied().unwrap_or(true),
+            priority: priorities.get(i).copied().unwrap_or_default(),
             pad: file.attr.pad,
         })
         .collect()
@@ -247,6 +251,8 @@ struct Resolved {
     peers: Vec<std::net::SocketAddr>,
     /// one flag per file
     selected: Vec<bool>,
+    /// one per file
+    priorities: Vec<FilePriority>,
     /// bytes uploaded in earlier sessions
     uploaded: u64,
     modes: Modes,
@@ -261,6 +267,7 @@ impl Resolved {
         Self {
             verified: bitvec![u8, Msb0; 0; torrent.num_pieces()].into_boxed_bitslice(),
             selected: vec![true; torrent.files.len()],
+            priorities: vec![FilePriority::Normal; torrent.files.len()],
             torrent,
             root,
             resumed: false,
@@ -272,13 +279,18 @@ impl Resolved {
         }
     }
 
-    /// Takes a switch flipped before the torrent was known. A file selection can only fit by
-    /// chance, since the files weren't known either.
+    /// Takes a switch flipped before the torrent was known. A file selection or priorities can
+    /// only fit by chance, since the files weren't known either.
     fn switch(&mut self, switch: Switch) {
         match switch {
             Switch::Files(selected) => {
                 if selected.len() == self.selected.len() {
                     self.selected = selected;
+                }
+            }
+            Switch::Priorities(priorities) => {
+                if priorities.len() == self.priorities.len() {
+                    self.priorities = priorities;
                 }
             }
             Switch::Sequential(on) => self.modes.sequential = on,
@@ -292,6 +304,7 @@ impl Resolved {
         let torrent = data.to_torrent()?;
         Ok(Self {
             selected: data.selected,
+            priorities: data.priorities,
             torrent,
             root: data.root,
             verified: data.verified,
@@ -344,6 +357,7 @@ enum Action {
     Start {
         root: PathBuf,
         selected: Vec<bool>,
+        priorities: Vec<FilePriority>,
     },
     Recheck,
     Remove {
@@ -355,6 +369,7 @@ enum Action {
 /// A per-torrent choice that holds whatever the torrent is doing.
 enum Switch {
     Files(Vec<bool>),
+    Priorities(Vec<FilePriority>),
     Sequential(bool),
     SuperSeed(bool),
 }
@@ -372,6 +387,7 @@ struct Controls {
     cancel: CancellationToken,
     /// the file selection, read by the resume saver and shown in the phase
     selected: watch::Sender<Vec<bool>>,
+    priorities: watch::Sender<Vec<FilePriority>>,
     modes: watch::Sender<Modes>,
 }
 
@@ -400,6 +416,7 @@ impl Controls {
         if let Some((client, info_hash)) = running {
             match &switch {
                 Switch::Files(selected) => client.select_files(info_hash, selected.clone()),
+                Switch::Priorities(priorities) => client.set_file_priorities(info_hash, priorities.clone()),
                 Switch::Sequential(on) => client.set_sequential(info_hash, *on),
                 Switch::SuperSeed(on) => client.set_super_seed(info_hash, *on),
             }
@@ -407,6 +424,9 @@ impl Controls {
         match switch {
             Switch::Files(selected) => {
                 self.selected.send_replace(selected);
+            }
+            Switch::Priorities(priorities) => {
+                self.priorities.send_replace(priorities);
             }
             Switch::Sequential(on) => self.modes.send_modify(|m| m.sequential = on),
             Switch::SuperSeed(on) => self.modes.send_modify(|m| m.super_seed = on),
@@ -461,8 +481,9 @@ struct FeedUpdate {
     /// the predecessor's feed, marked superseded only once the update has resolved: until
     /// then the predecessor is still the follower, so quitting early loses nothing
     previous_feed: watch::Sender<Option<Feed>>,
-    /// the predecessor's file selection and modes, carried over
+    /// the predecessor's file selection, priorities and modes, carried over
     selected: Vec<bool>,
+    priorities: Vec<FilePriority>,
     modes: Modes,
     /// told whether the update took over; dropped untold if it never resolved, for the
     /// predecessor to follow on
@@ -660,12 +681,18 @@ impl TorrentTask {
                 torrent: Arc::new(found.torrent.clone()),
                 root: found.root.clone(),
                 selected: found.selected.clone(),
+                priorities: found.priorities.clone(),
             });
             loop {
                 match self.controls.recv().await {
-                    Command::Act(Action::Start { root, selected }) => {
+                    Command::Act(Action::Start {
+                        root,
+                        selected,
+                        priorities,
+                    }) => {
                         found.root = root;
                         found.switch(Switch::Files(selected));
+                        found.switch(Switch::Priorities(priorities));
                         break;
                     }
                     Command::Act(Action::Remove { .. } | Action::Shutdown) => return,
@@ -751,6 +778,7 @@ impl TorrentTask {
             mut paused,
             mut peers,
             selected,
+            priorities,
             uploaded,
             modes,
             feed,
@@ -771,6 +799,7 @@ impl TorrentTask {
             files: torrent.files.len(),
         });
         self.controls.selected.send_replace(selected);
+        self.controls.priorities.send_replace(priorities);
         self.controls.modes.send_replace(modes);
         self.uploaded_before = uploaded;
 
@@ -846,6 +875,7 @@ impl TorrentTask {
             torrent: torrent.clone(),
             root: root.to_path_buf(),
             selected: self.controls.selected.subscribe(),
+            priorities: self.controls.priorities.subscribe(),
             modes: self.controls.modes.subscribe(),
             feed: self.feed.subscribe(),
             uploaded_before: self.uploaded_before,
@@ -855,6 +885,7 @@ impl TorrentTask {
     fn resume_inputs(&self) -> ResumeInputs {
         ResumeInputs {
             selected: self.controls.selected.subscribe(),
+            priorities: self.controls.priorities.subscribe(),
             modes: self.controls.modes.subscribe(),
             uploaded_before: self.uploaded_before,
             persisted: self.persisted.clone(),
@@ -1044,6 +1075,10 @@ impl TorrentTask {
         if selected.iter().any(|s| !s) {
             self.client.select_files(info_hash, selected);
         }
+        let priorities = self.controls.priorities.borrow().clone();
+        if priorities.iter().any(|p| *p != FilePriority::Normal) {
+            self.client.set_file_priorities(info_hash, priorities);
+        }
         let modes = *self.controls.modes.borrow();
         if modes.sequential {
             self.client.set_sequential(info_hash, true);
@@ -1201,7 +1236,11 @@ impl TorrentTask {
             self.bus.clone(),
         );
         let (torrent, root) = (torrent.clone(), root.to_path_buf());
-        let (selected, modes) = (self.controls.selected.subscribe(), self.controls.modes.subscribe());
+        let (selected, priorities, modes) = (
+            self.controls.selected.subscribe(),
+            self.controls.priorities.subscribe(),
+            self.controls.modes.subscribe(),
+        );
         let follow = async move {
             let set = {
                 let feed_tx = feed_tx.clone();
@@ -1230,6 +1269,7 @@ impl TorrentTask {
                     found,
                     previous_feed: feed_tx.clone(),
                     selected: selected.borrow().clone(),
+                    priorities: priorities.borrow().clone(),
                     modes: *modes.borrow(),
                     taken: taken_tx,
                 });
@@ -1333,6 +1373,7 @@ struct Shown {
     torrent: Arc<Torrent>,
     root: PathBuf,
     selected: watch::Receiver<Vec<bool>>,
+    priorities: watch::Receiver<Vec<FilePriority>>,
     modes: watch::Receiver<Modes>,
     feed: watch::Receiver<Option<Feed>>,
     /// see `TorrentTask::uploaded_before`
@@ -1343,12 +1384,13 @@ impl Shown {
     fn progress(&self, stats: &TorrentSwarmStats, rates: &Rates) -> Progress {
         let torrent = &self.torrent;
         let selected = self.selected.borrow();
+        let priorities = self.priorities.borrow();
         let modes = *self.modes.borrow();
         Progress {
             info_hash: torrent.info_hash.to_string(),
             name: torrent.name.clone(),
             root: self.root.display().to_string(),
-            files: file_infos(torrent, &selected),
+            files: file_infos(torrent, &selected, &priorities),
             total_size: torrent.total_size,
             downloaded: stats.downloaded,
             wasted: stats.wasted,
@@ -1396,6 +1438,7 @@ enum Phase {
         torrent: Arc<Torrent>,
         root: PathBuf,
         selected: Vec<bool>,
+        priorities: Vec<FilePriority>,
     },
     Checking {
         torrent: Arc<Torrent>,
@@ -1716,15 +1759,22 @@ impl Session {
         self.add_with(source.into(), root.into(), true)
     }
 
-    /// Starts a torrent that's `Choosing`, into `root`, with one flag per file as for
-    /// `select_files` (a list of another length leaves every file selected). Other torrents
-    /// ignore it.
-    pub fn start(&mut self, id: TorrentId, root: impl Into<PathBuf>, selected: Vec<bool>) {
+    /// Starts a torrent that's `Choosing`, into `root`, with one flag and one priority per
+    /// file as for `select_files` and `set_file_priorities` (a list of another length leaves
+    /// every file selected, or normal). Other torrents ignore it.
+    pub fn start(
+        &mut self,
+        id: TorrentId,
+        root: impl Into<PathBuf>,
+        selected: Vec<bool>,
+        priorities: Vec<FilePriority>,
+    ) {
         self.command(
             id,
             Command::Act(Action::Start {
                 root: root.into(),
                 selected,
+                priorities,
             }),
         );
     }
@@ -1801,6 +1851,7 @@ impl Session {
             found,
             previous_feed,
             selected,
+            priorities,
             modes,
             taken,
         } = update;
@@ -1844,7 +1895,8 @@ impl Session {
                 .await??;
                 supersede(seq);
                 Ok(Resolved {
-                    selected: carried_selection(&previous, &selected, &torrent),
+                    selected: carried(&previous, &selected, &torrent, true),
+                    priorities: carried(&previous, &priorities, &torrent, FilePriority::Normal),
                     modes,
                     feed: Some(feed),
                     ..Resolved::new(Loaded { torrent, peers }, root)
@@ -1947,6 +1999,13 @@ impl Session {
     /// `Progress::files` lists them. Pieces shared with a selected file are still fetched.
     pub fn select_files(&mut self, id: TorrentId, selected: Vec<bool>) {
         self.command(id, Command::Set(Switch::Files(selected)));
+    }
+
+    /// One priority per file in the order `Progress::files` lists them: the pieces of
+    /// higher-priority files are fetched first, the rarest first among them. Remembered
+    /// across restarts.
+    pub fn set_file_priorities(&mut self, id: TorrentId, priorities: Vec<FilePriority>) {
+        self.command(id, Command::Set(Switch::Priorities(priorities)));
     }
 
     /// Fetches pieces in order rather than rarest first, so a file can be played while it
@@ -2071,6 +2130,7 @@ impl Session {
                 commands: commands_rx,
                 cancel: self.shutdown.child_token(),
                 selected: watch::channel(vec![]).0,
+                priorities: watch::channel(vec![]).0,
                 modes: watch::channel(Modes::default()).0,
             },
             slots: self.slots.clone(),
@@ -2200,11 +2260,12 @@ impl Entry {
                 torrent,
                 root,
                 selected,
+                priorities,
             } => TorrentState::Choosing {
                 info_hash: torrent.info_hash.to_string(),
                 name: torrent.name.clone(),
                 root: root.display().to_string(),
-                files: file_infos(&torrent, &selected),
+                files: file_infos(&torrent, &selected, &priorities),
                 total_size: torrent.total_size,
             },
             Phase::Checking { torrent, checked } => TorrentState::Checking {
@@ -2275,19 +2336,19 @@ fn has_data_on_disk(torrent: &Torrent, root: &Path) -> bool {
         .any(|file| !file.attr.pad && std::fs::metadata(root.join(&file.path)).is_ok_and(|m| m.len() > 0))
 }
 
-/// An update's file selection: the predecessor's choice for a file at the same path, and
-/// selected for one it didn't have.
-fn carried_selection(previous: &Torrent, selected: &[bool], torrent: &Torrent) -> Vec<bool> {
-    let before: HashMap<&Path, bool> = previous
+/// An update's per-file choices (selection, priority): the predecessor's for a file at the
+/// same path, and `new` for one it didn't have.
+fn carried<T: Copy>(previous: &Torrent, chosen: &[T], torrent: &Torrent, new: T) -> Vec<T> {
+    let before: HashMap<&Path, T> = previous
         .files
         .iter()
-        .zip(selected)
-        .map(|(file, on)| (file.path.as_path(), *on))
+        .zip(chosen)
+        .map(|(file, choice)| (file.path.as_path(), *choice))
         .collect();
     torrent
         .files
         .iter()
-        .map(|file| before.get(file.path.as_path()).copied().unwrap_or(true))
+        .map(|file| before.get(file.path.as_path()).copied().unwrap_or(new))
         .collect()
 }
 
@@ -2966,10 +3027,14 @@ mod test {
         assert_eq!(std::fs::read_dir(dir.join("resume")).unwrap().count(), 0);
 
         let skipped = vec![false; files.len()];
-        session.start(id, &chosen, skipped);
+        session.start(id, &chosen, skipped, vec![FilePriority::High; files.len()]);
         wait_for(&mut session, id, |s| {
-            s.and_then(TorrentState::progress)
-                .is_some_and(|p| p.root == chosen.display().to_string() && p.files.iter().all(|file| !file.selected))
+            s.and_then(TorrentState::progress).is_some_and(|p| {
+                p.root == chosen.display().to_string()
+                    && p.files
+                        .iter()
+                        .all(|file| !file.selected && file.priority == FilePriority::High)
+            })
         });
         assert!(chosen.exists() && !suggested.exists());
 
@@ -3556,8 +3621,8 @@ mod test {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// What the resume file says about sequential mode (and the file selection) comes back
-    /// with the torrent. These go through `watch` senders that have no receiver yet at that
+    /// What the resume file says about sequential mode, the files' priorities (and the file
+    /// selection) comes back with the torrent. These go through `watch` senders that have no receiver yet at that
     /// point, where a plain `send` silently drops the value.
     #[test]
     fn a_resumed_torrent_keeps_its_modes() {
@@ -3568,10 +3633,11 @@ mod test {
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.set_sequential(id, true);
         session.set_super_seed(id, true);
+        session.set_file_priorities(id, vec![FilePriority::High]);
         wait_for(
             &mut session,
             id,
-            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.sequential && p.super_seed),
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.sequential && p.super_seed && p.files[0].priority == FilePriority::High),
         );
         session.pause(id);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
@@ -3582,7 +3648,7 @@ mod test {
         wait_for(
             &mut session,
             ids[0],
-            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.sequential && p.super_seed),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.sequential && p.super_seed && p.files[0].priority == FilePriority::High),
         );
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
@@ -3714,6 +3780,7 @@ mod test {
             },
             previous_feed: previous_feed.clone(),
             selected: vec![true; previous.files.len()],
+            priorities: vec![FilePriority::Normal; previous.files.len()],
             modes: Modes::default(),
             taken,
         };
@@ -3800,8 +3867,13 @@ mod test {
         previous.files = vec![file("a"), file("b"), file("c")];
         next.files = vec![file("c"), file("new"), file("a")];
         assert_eq!(
-            carried_selection(&previous, &[true, true, false], &next),
+            carried(&previous, &[true, true, false], &next, true),
             [false, true, true]
+        );
+        use FilePriority::*;
+        assert_eq!(
+            carried(&previous, &[High, Normal, Low], &next, Normal),
+            [Low, Normal, High]
         );
     }
 

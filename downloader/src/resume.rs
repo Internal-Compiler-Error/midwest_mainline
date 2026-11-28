@@ -16,7 +16,7 @@
 use crate::bencode::STRICT;
 use crate::feed::{Feed, FeedKey};
 use crate::metadata::build_torrent_file_with;
-use crate::torrent::{Torrent, parse_torrent, swarm_info_hash};
+use crate::torrent::{FilePriority, Torrent, parse_torrent, swarm_info_hash};
 use crate::torrent_swarm::TorrentSwarmStats;
 use anyhow::{Context, bail};
 use bitvec::prelude::*;
@@ -48,6 +48,9 @@ pub struct ResumeData {
     /// one flag per file, whether the user wants it; stored as the indices of the ones they
     /// don't (`skip`)
     pub selected: Vec<bool>,
+    /// one per file, how soon the user wants it; stored as steps from normal (`priority`),
+    /// and not at all when every file is normal
+    pub priorities: Vec<FilePriority>,
     /// bytes uploaded over the torrent's whole life, for the seeding ratio
     pub uploaded: u64,
     pub modes: Modes,
@@ -81,6 +84,7 @@ impl ResumeData {
             ratio_reached: false,
             modes: Modes::default(),
             selected: vec![true; torrent.files.len()],
+            priorities: vec![FilePriority::Normal; torrent.files.len()],
             uploaded: 0,
             web_seeds: torrent.web_seeds.clone(),
             piece_layers: torrent.piece_layers_bencoded(),
@@ -127,6 +131,9 @@ impl ResumeData {
         dict.flag(b"paused", self.paused);
         if let Some(layers) = &self.piece_layers {
             dict.raw(b"piece layers", layers);
+        }
+        if self.priorities.iter().any(|p| *p != FilePriority::Normal) {
+            dict.int_list(b"priority", self.priorities.iter().map(|p| p.to_int()));
         }
         dict.flag(b"ratio reached", self.paused && self.ratio_reached);
         dict.bytes(b"root", self.root.as_os_str().as_encoded_bytes());
@@ -189,6 +196,7 @@ impl ResumeData {
             _ => 0,
         };
         let skip = dict.remove(b"skip".as_slice());
+        let priority = dict.remove(b"priority".as_slice());
 
         let web_seeds = match dict.remove(b"url-list".as_slice()) {
             Some(BencodeItemView::List(urls)) => crate::torrent::web_seed_urls(urls.iter().filter_map(|u| match u {
@@ -219,6 +227,14 @@ impl ResumeData {
                 }
             }
         }
+        let mut priorities = vec![FilePriority::Normal; torrent.files.len()];
+        if let Some(BencodeItemView::List(priority)) = priority {
+            for (slot, p) in priorities.iter_mut().zip(priority) {
+                if let BencodeItemView::Integer(p) = p {
+                    *slot = FilePriority::from_int(p);
+                }
+            }
+        }
         let pieces = torrent.num_pieces();
         if verified.len() != pieces.div_ceil(8) {
             bail!(
@@ -241,6 +257,7 @@ impl ResumeData {
             paused,
             ratio_reached,
             selected,
+            priorities,
             uploaded,
             modes,
             web_seeds,
@@ -502,6 +519,7 @@ pub(crate) async fn save_paused(
 struct Saved {
     verified: BitBox<u8, Msb0>,
     selected: Vec<bool>,
+    priorities: Vec<FilePriority>,
     modes: Modes,
     uploaded: u64,
     feed: Option<Feed>,
@@ -510,13 +528,20 @@ struct Saved {
 impl Saved {
     /// Worth a write straight away, rather than only with the next round of counters.
     fn differs_beyond_counters(&self, other: &Saved) -> bool {
-        (&self.verified, &self.selected, self.modes, &self.feed)
-            != (&other.verified, &other.selected, other.modes, &other.feed)
+        (&self.verified, &self.selected, &self.priorities, self.modes, &self.feed)
+            != (
+                &other.verified,
+                &other.selected,
+                &other.priorities,
+                other.modes,
+                &other.feed,
+            )
     }
 
     fn to_data(&self, torrent: &Torrent, root: &Path) -> ResumeData {
         ResumeData {
             selected: self.selected.clone(),
+            priorities: self.priorities.clone(),
             modes: self.modes,
             uploaded: self.uploaded,
             feed: self.feed.clone(),
@@ -571,7 +596,8 @@ async fn save_every(
             changed = stats.changed() => if changed.is_err() { break },
             changed = inputs.selected.changed() => if changed.is_err() { break },
             changed = inputs.modes.changed() => if changed.is_err() { break },
-            // a feed nobody can change any more is just one that stays put
+            // priorities or a feed nobody can change any more are just ones that stay put
+            Ok(()) = inputs.priorities.changed() => {}
             Ok(()) = inputs.feed.changed() => {}
             _ = tokio::time::sleep_until(counters_due.unwrap_or_else(tokio::time::Instant::now)),
                 if counters_due.is_some() => {}
@@ -584,6 +610,7 @@ async fn save_every(
         }
         stats.mark_unchanged();
         inputs.selected.mark_unchanged();
+        inputs.priorities.mark_unchanged();
         inputs.modes.mark_unchanged();
         inputs.feed.mark_unchanged();
         now = snapshot(&stats, &inputs);
@@ -601,6 +628,7 @@ async fn save_every(
 /// read live, the upload count from before this run, and the bitfield the file already holds.
 pub(crate) struct ResumeInputs {
     pub selected: watch::Receiver<Vec<bool>>,
+    pub priorities: watch::Receiver<Vec<FilePriority>>,
     pub modes: watch::Receiver<Modes>,
     pub uploaded_before: u64,
     /// pieces already claimed by the resume file on disk, so known to be on disk themselves;
@@ -616,6 +644,7 @@ impl ResumeInputs {
         Saved {
             verified: verified.to_bitvec().into_boxed_bitslice(),
             selected: self.selected.borrow().clone(),
+            priorities: self.priorities.borrow().clone(),
             modes: *self.modes.borrow(),
             uploaded: self.uploaded_before + uploaded,
             feed: self.feed.borrow().clone(),
@@ -842,6 +871,16 @@ mod test {
             "nothing skipped, no list"
         );
         assert!(skipping.encode().windows(10).any(|w| w == b"4:skipli0e"));
+        assert!(
+            data.encode().windows(8).all(|w| w != b"priority"),
+            "every file normal, no list"
+        );
+        let ranked = ResumeData {
+            priorities: vec![FilePriority::High],
+            ..data.clone()
+        };
+        assert!(ranked.encode().windows(14).any(|w| w == b"8:priorityli1e"));
+        assert_eq!(ResumeData::decode(&ranked.encode()).unwrap(), ranked);
         assert_eq!(decoded.uploaded, 123_456);
 
         let following = ResumeData {
@@ -1082,6 +1121,7 @@ mod test {
         std::fs::write(dir.join("resume-test.bin"), content(100)).unwrap();
         let (tx, rx) = watch::channel(no_progress());
         let (selected_tx, selected_rx) = watch::channel(vec![true]);
+        let (priorities_tx, priorities_rx) = watch::channel(vec![FilePriority::Normal]);
         let (_modes_tx, modes_rx) = watch::channel(Modes::default());
         let shutdown = CancellationToken::new();
         let saver = tokio::spawn(save_every(
@@ -1090,6 +1130,7 @@ mod test {
             rx,
             ResumeInputs {
                 selected: selected_rx,
+                priorities: priorities_rx,
                 modes: modes_rx,
                 uploaded_before: 1000,
                 persisted: bitvec![u8, Msb0; 0; 7].into_boxed_bitslice(),
@@ -1117,6 +1158,8 @@ mod test {
         tx.send_modify(|stats| stats.uploaded = 20);
         selected_tx.send(vec![false]).unwrap();
         file_comes_to(&path, |data| data.selected == [false]).await;
+        priorities_tx.send(vec![FilePriority::High]).unwrap();
+        file_comes_to(&path, |data| data.priorities == [FilePriority::High]).await;
         tx.send_modify(|stats| stats.uploaded = 30);
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(ResumeData::read(&path).unwrap().uploaded, 1020);
@@ -1151,6 +1194,7 @@ mod test {
                 uploaded_before: 0,
                 persisted: bitvec![u8, Msb0; 0; 7].into_boxed_bitslice(),
                 feed: watch::channel(None).1,
+                priorities: watch::channel(vec![]).1,
             },
             resume_dir.clone(),
             shutdown.clone(),
@@ -1218,6 +1262,7 @@ mod test {
                 uploaded_before: 0,
                 persisted: bitvec![u8, Msb0; 0; 7].into_boxed_bitslice(),
                 feed: watch::channel(None).1,
+                priorities: watch::channel(vec![]).1,
             },
             dir.join("nested"),
             shutdown.clone(),

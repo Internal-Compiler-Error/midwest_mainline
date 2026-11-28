@@ -11,7 +11,7 @@
   import { Switch } from '$lib/components/ui/switch'
   import { Label } from '$lib/components/ui/label'
   import * as Tabs from '$lib/components/ui/tabs'
-  import { isFeedUri, isKnown, isMagnetUri, sourceName, type TorrentRow } from './api'
+  import { isFeedUri, isKnown, isMagnetUri, sourceName, type FilePriority, type TorrentRow } from './api'
   import { humanBytes, rate, wait } from './format'
   import FileTree from './FileTree.svelte'
   import Flip from './Flip.svelte'
@@ -27,6 +27,7 @@
   let {
     torrent,
     onselectfiles,
+    onpriorities,
     onsequential,
     onsuperseed,
     onreveal,
@@ -37,6 +38,7 @@
     /** which of the peers and trackers tables shows */
     tab?: 'peers' | 'trackers'
     onselectfiles: (selected: boolean[]) => Promise<void>
+    onpriorities: (priorities: FilePriority[]) => Promise<void>
     onsequential: (on: boolean) => Promise<void>
     onsuperseed: (on: boolean) => Promise<void>
     onreveal: () => void
@@ -70,6 +72,11 @@
   const files = new Requested(
     () => polledFiles,
     (asked, polled) => asked.every((on, i) => on === polled[i]),
+  )
+  let polledPriorities = $derived(isKnown(torrent) ? torrent.files.map((f) => f.priority) : [])
+  const priorities = new Requested(
+    () => polledPriorities,
+    (asked, polled) => asked.every((p, i) => p === polled[i]),
   )
   const sequential = new Requested(() => isKnown(torrent) && torrent.sequential)
   const superSeed = new Requested(() => isKnown(torrent) && torrent.super_seed)
@@ -235,7 +242,14 @@
         {#snippet body(key)}
           {#if key === 'files'}
             {#if isKnown(torrent)}
-              <FileTree name={torrent.name} files={torrent.files} selected={files.value} onchange={(next) => files.ask(next, onselectfiles)} />
+              <FileTree
+                name={torrent.name}
+                files={torrent.files}
+                selected={files.value}
+                priorities={priorities.value}
+                onchange={(next) => files.ask(next, onselectfiles)}
+                onpriorities={(next) => priorities.ask(next, onpriorities)}
+              />
             {/if}
           {:else if torrent.kind === 'downloading'}
             <Tabs.Content value="trackers">

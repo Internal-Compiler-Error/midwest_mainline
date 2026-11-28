@@ -159,7 +159,7 @@ describe('the default view', () => {
   })
 
   it("resizes the details' sections by their bottom edges and reorders them by their headings", async () => {
-    const files = Array.from({ length: 40 }, (_, i) => ({ path: `film/part-${i}.mkv`, size: 1_000_000, selected: true, pad: false }))
+    const files = Array.from({ length: 40 }, (_, i) => ({ path: `film/part-${i}.mkv`, size: 1_000_000, selected: true, priority: 'normal' as const, pad: false }))
     const peers = ['1.2.3.4:6881', '5.6.7.8:6881'].map((addr) => peer(addr))
     // a tall window: both sections, and the room to carry one past the other, in view at once
     await open(state({ torrents: [downloading(1, 'film', { files, peers, trackers: [tracker('DHT')] })] }), [1280, 1400])
@@ -259,7 +259,7 @@ describe('the default view', () => {
   })
 
   it("shows a torrent's files as a tree: a folder once, its files under it, and a tick for either", async () => {
-    const file = (path: string) => ({ path: `show/${path}`, size: 1_000_000, selected: true, pad: false })
+    const file = (path: string) => ({ path: `show/${path}`, size: 1_000_000, selected: true, priority: 'normal' as const, pad: false })
     const files = ['Season 01/e01.mkv', 'Season 01/e02.mkv', 'Season 01/Subs/en.srt', 'Season 02/e01.mkv', 'Extras/Art/Covers/front.jpg', 'readme.txt'].map(file)
     await open(state({ torrents: [downloading(1, 'show', { files })] }), [1280, 1100])
     await $('main h2').waitForDisplayed()
