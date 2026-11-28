@@ -246,6 +246,7 @@ describe('the main window', () => {
     // the same menu offers the columns back as they came, all of them; the sort is left alone
     await header('Status').click({ button: 'right' })
     await $('[role="menuitem"]*=Reset columns').click()
+    await $('[role="menu"]').waitForExist({ reverse: true })
     expect(await labels()).toEqual(original.map((label) => (label === 'Peers' ? 'Peers ▼' : label)))
     // with nothing left to put back, the offer is there but can't be taken
     await header('Status').click({ button: 'right' })

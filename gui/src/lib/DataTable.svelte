@@ -466,7 +466,9 @@
         {/if}
       {/each}
       <ContextMenu.Separator />
-      <ContextMenu.Item disabled={asGiven} onclick={restore}>Reset columns</ContextMenu.Item>
+      <!-- a moment later: done at once it disables this item under the click, and a click on
+           a disabled item doesn't close the menu -->
+      <ContextMenu.Item disabled={asGiven} onclick={() => setTimeout(restore)}>Reset columns</ContextMenu.Item>
     </ContextMenu.Content>
   </ContextMenu.Root>
 </div>

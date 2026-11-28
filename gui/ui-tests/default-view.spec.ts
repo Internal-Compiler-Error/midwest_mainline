@@ -58,7 +58,7 @@ describe('the default view', () => {
     // a click selects; the details below are that torrent's
     await $('//main//td[normalize-space()="paused.iso"]').click()
     expect(await heading()).toBe('paused.iso')
-    await expect($('main header')).toHaveText(expect.stringContaining('Paused'))
+    await expect($('main h2').parentElement()).toHaveText(expect.stringContaining('Paused'))
     // the arrow keys go by the order on screen
     await browser.keys('ArrowUp')
     expect(await heading()).toBe('film.mkv')
@@ -127,6 +127,78 @@ describe('the default view', () => {
     await browser.refresh()
     await $('main h2').waitForDisplayed()
     expect(Math.abs((await height()) - (before + 120 - 0.04 * whole))).toBeLessThan(3)
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it("resizes the details' sections by their bottom edges and reorders them by their headings", async () => {
+    const files = Array.from({ length: 40 }, (_, i) => ({ path: `film/part-${i}.mkv`, size: 1_000_000, selected: true, pad: false }))
+    const peers = ['1.2.3.4:6881', '5.6.7.8:6881'].map((addr) => peer(addr))
+    // a tall window: both sections, and the room to carry one past the other, in view at once
+    await open(state({ torrents: [downloading(1, 'film', { files, peers, trackers: [tracker('DHT')] })] }), [1280, 1400])
+    await $('main h2').waitForDisplayed()
+    const section = (label: string) => $(`main section[aria-label="${label}"]`)
+    const order = () => $$('main section[aria-label]').map((s) => s.getAttribute('aria-label'))
+    const boxHeight = async (label: string) => (await section(label).$('header + div').getSize()).height
+    /// how far each section is drawn from where it lies
+    const drawn = () =>
+      browser.execute(() => [...document.querySelectorAll('main section[aria-label]')].map((s) => Math.round(parseFloat(getComputedStyle(s).translate.split(' ')[1] ?? '0'))))
+    expect(await order()).toEqual(['Files', 'Peers and trackers'])
+
+    // forty files don't fit the room they start with; the edge under them gives them more
+    const before = await boxHeight('Files')
+    await section('Files').$('[role="separator"]').dragAndDrop({ x: 0, y: 90 })
+    expect(Math.abs((await boxHeight('Files')) - (before + 90))).toBeLessThan(3)
+
+    // Held by its heading and carried below the other, a copy of the section is under the
+    // pointer and the stack shows what letting go would leave: the peers moved up into its
+    // place, the files themselves faint below. Nothing has changed places yet.
+    const heading = section('Files').$('header')
+    const other = section('Peers and trackers')
+    const far = Math.round((await other.getLocation()).y + (await other.getSize()).height / 2 + 15 - (await heading.getLocation()).y)
+    await browser.action('pointer').move({ origin: heading }).down().move({ origin: 'pointer', x: 0, y: 20 }).move({ origin: 'pointer', x: 40, y: far }).perform(true)
+    await browser.waitUntil(async () => (await drawn())[1] < 0)
+    const [down, up] = await drawn()
+    expect(down).toBeGreaterThan(0)
+    expect(up).toBeLessThan(0)
+    expect(await $$('[data-carried]').length).toBe(1)
+    expect(await order()).toEqual(['Files', 'Peers and trackers'])
+    await browser.action('pointer').up().perform()
+
+    // let go, it settles there; and it's there after a restart, at the height it was given
+    await browser.waitUntil(async () => (await order()).join() === 'Peers and trackers,Files')
+    expect(await drawn()).toEqual([0, 0])
+    expect(await $$('[data-carried]').length).toBe(0)
+    await browser.refresh()
+    await $('main h2').waitForDisplayed()
+    expect(await order()).toEqual(['Peers and trackers', 'Files'])
+    expect(Math.abs((await boxHeight('Files')) - (before + 90))).toBeLessThan(3)
+
+    // a section is put away by the button on its heading, and stays away over a restart
+    await section('Files').$('button[title^="hide this section"]').click()
+    expect(await order()).toEqual(['Peers and trackers'])
+    await browser.refresh()
+    await $('main h2').waitForDisplayed()
+    expect(await order()).toEqual(['Peers and trackers'])
+    // the Sections menu, which is there whatever is hidden, brings it back where it was
+    await $('main').$('button*=Sections').click()
+    await $('[role="menuitemcheckbox"]*=Files').click()
+    await browser.keys('Escape')
+    await $('[role="menu"]').waitForExist({ reverse: true })
+    expect(await order()).toEqual(['Peers and trackers', 'Files'])
+    // and puts everything as it came: the order, the heights, nothing hidden
+    await $('main').$('button*=Sections').click()
+    await $('[role="menuitem"]*=Reset sections').click()
+    await $('[role="menu"]').waitForExist({ reverse: true })
+    expect(await order()).toEqual(['Files', 'Peers and trackers'])
+    expect(Math.abs((await boxHeight('Files')) - before)).toBeLessThan(3)
+    await $('main').$('button*=Sections').click()
+    await expect($('[role="menuitem"]*=Reset sections')).toHaveAttribute('aria-disabled', 'true')
+    await browser.keys('Escape')
 
     for (const size of SIZES) {
       await viewport(size)

@@ -18,6 +18,7 @@
   import { Requested } from './requested.svelte'
   import ProgressBar from './ProgressBar.svelte'
   import MiddleTruncate from './MiddleTruncate.svelte'
+  import Panes from './Panes.svelte'
   import { progressOf, stateOf, timeLeft } from './TorrentList.svelte'
   import TrackerTable from './TrackerTable.svelte'
 
@@ -179,49 +180,63 @@
       <Button variant="outline" size="xs" class="shrink-0" onclick={onreveal}><FolderOpen />Show in Finder</Button>
     </div>
 
-    <section class="flex flex-col gap-2">
-      <h3 class="font-medium">Files <span class="font-normal text-muted-foreground">{shownFiles.length}</span></h3>
-      <div class="max-h-40 overflow-auto rounded-md border">
-        <ul class="p-2">
-          {#each shownFiles as [file, i] (file.path)}
-            <li class="flex items-center gap-2">
-              <Checkbox
-                checked={files.value[i]}
-                onCheckedChange={(checked) => toggleFile(i, checked === true)}
-                title={files.value[i] ? 'skip this file' : 'download this file'}
-              />
-              <MiddleTruncate text={file.path} class="select-text" />
-              <span class="ml-auto text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
-            </li>
-          {/each}
-        </ul>
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <div class="flex items-center gap-2" title="pieces are fetched in order, so a video can be watched while it arrives">
+        <Switch id="sequential" checked={sequential.value} onCheckedChange={(on) => sequential.ask(on, onsequential)} />
+        <Label for="sequential">Download in order</Label>
       </div>
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <div class="flex items-center gap-2" title="pieces are fetched in order, so a video can be watched while it arrives">
-          <Switch id="sequential" checked={sequential.value} onCheckedChange={(on) => sequential.ask(on, onsequential)} />
-          <Label for="sequential">Download in order</Label>
-        </div>
-        <div class="flex items-center gap-2" title="once complete: a piece at a time to each peer, for the first seeder of a new torrent">
-          <Switch id="super-seed" checked={superSeed.value} onCheckedChange={(on) => superSeed.ask(on, onsuperseed)} />
-          <Label for="super-seed">Super-seeding</Label>
-        </div>
+      <div class="flex items-center gap-2" title="once complete: a piece at a time to each peer, for the first seeder of a new torrent">
+        <Switch id="super-seed" checked={superSeed.value} onCheckedChange={(on) => superSeed.ask(on, onsuperseed)} />
+        <Label for="super-seed">Super-seeding</Label>
       </div>
-    </section>
+    </div>
 
-    {#if torrent.kind === 'downloading'}
-      <Tabs.Root bind:value={tab}>
-        <Tabs.List>
-          <Tabs.Trigger value="peers">Peers ({torrent.peers.length})</Tabs.Trigger>
-          <Tabs.Trigger value="trackers">Trackers ({torrent.trackers.length})</Tabs.Trigger>
-        </Tabs.List>
-        <Tabs.Content value="trackers" class="max-h-64 overflow-auto rounded-md border">
-          <TrackerTable trackers={torrent.trackers} />
-        </Tabs.Content>
-        <Tabs.Content value="peers" class="max-h-64 overflow-auto rounded-md border">
-          <PeerTable peers={torrent.peers} />
-        </Tabs.Content>
-      </Tabs.Root>
-    {/if}
+    <!-- the tabs wrap the stack whole: their list is one pane's heading and their panels its body -->
+    <Tabs.Root bind:value={tab}>
+      <Panes
+        name="details"
+        panes={[
+          { key: 'files', label: 'Files', height: 160 },
+          // a torrent that isn't running has no peers and announces to nobody
+          ...(torrent.kind === 'downloading' ? [{ key: 'swarm', label: 'Peers and trackers', height: 256 }] : []),
+        ]}
+      >
+        {#snippet heading(key)}
+          {#if key === 'files'}
+            <h3 class="font-medium">Files <span class="font-normal text-muted-foreground">{shownFiles.length}</span></h3>
+          {:else if torrent.kind === 'downloading'}
+            <Tabs.List>
+              <Tabs.Trigger value="peers">Peers ({torrent.peers.length})</Tabs.Trigger>
+              <Tabs.Trigger value="trackers">Trackers ({torrent.trackers.length})</Tabs.Trigger>
+            </Tabs.List>
+          {/if}
+        {/snippet}
+        {#snippet body(key)}
+          {#if key === 'files'}
+            <ul class="p-2">
+              {#each shownFiles as [file, i] (file.path)}
+                <li class="flex items-center gap-2">
+                  <Checkbox
+                    checked={files.value[i]}
+                    onCheckedChange={(checked) => toggleFile(i, checked === true)}
+                    title={files.value[i] ? 'skip this file' : 'download this file'}
+                  />
+                  <MiddleTruncate text={file.path} class="select-text" />
+                  <span class="ml-auto text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
+                </li>
+              {/each}
+            </ul>
+          {:else if torrent.kind === 'downloading'}
+            <Tabs.Content value="trackers">
+              <TrackerTable trackers={torrent.trackers} />
+            </Tabs.Content>
+            <Tabs.Content value="peers">
+              <PeerTable peers={torrent.peers} />
+            </Tabs.Content>
+          {/if}
+        {/snippet}
+      </Panes>
+    </Tabs.Root>
 
   {/if}
 </div>
