@@ -48,10 +48,9 @@
   import * as ContextMenu from '$lib/components/ui/context-menu'
   import { isMagnetUri, sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
-  import { REVEAL, humanBytes, rate, wait } from './format'
+  import { REVEAL, humanBytes, percent, rate, wait } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
-  import ProgressBar from './ProgressBar.svelte'
 
   let {
     torrents,
@@ -85,9 +84,17 @@
   const down = (t: TorrentRow) => (t.kind === 'downloading' && !t.completed ? t.download_bps : null)
   const up = (t: TorrentRow) => (t.kind === 'downloading' ? t.upload_bps : null)
 
+  /// What a torrent's bar is drawn in: the colour of the progress bar in its details while it
+  /// runs, whether it's still coming or all here, and others for stopped and for broken.
+  function tone(t: TorrentRow): string {
+    if (t.kind === 'failed') return 'var(--destructive)'
+    if (t.kind === 'paused' || t.kind === 'queued') return 'color-mix(in oklab, var(--muted-foreground) 55%, transparent)'
+    return 'var(--primary)'
+  }
+
   const columns: Column<TorrentRow>[] = [
     { key: 'name', label: 'Name', width: 380, class: 'truncate', value: name },
-    { key: 'progress', label: 'Progress', width: 190, value: progressOf },
+    { key: 'progress', label: 'Progress', width: 80, right: true, value: progressOf },
     { key: 'state', label: 'Status', width: 130, class: 'truncate text-muted-foreground', value: stateOf },
     { key: 'size', label: 'Size', width: 90, right: true, class: 'text-muted-foreground', value: size },
     { key: 'down', label: 'Down', width: 105, right: true, title: 'how fast it is arriving', value: down },
@@ -103,6 +110,7 @@
   {columns}
   selected={selected === null ? null : String(selected)}
   onrow={(t) => onselect(t.id)}
+  class="[&_tbody_td]:pb-5"
   actionsWidth={36}
 >
   {#snippet cell(t, col)}
@@ -110,7 +118,8 @@
       <span title={name(t)}>{name(t)}</span>
     {:else if col.key === 'progress'}
       {@const done = progressOf(t)}
-      {#if done !== null}<ProgressBar fraction={done} done={isKnown(t) && t.completed} />{/if}
+      <!-- the figure; the bar is the row's own (see `bar`) -->
+      {#if done !== null}<span class={isKnown(t) && t.completed ? 'text-success' : undefined}><Num value={done * 100} format={percent} /></span>{/if}
     {:else if col.key === 'state'}
       <span class={t.kind === 'failed' ? 'text-destructive' : undefined}><Flip text={stateOf(t)} /></span>
     {:else if col.key === 'size'}
@@ -153,6 +162,22 @@
     <ContextMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</ContextMenu.Item>
     <ContextMenu.Item variant="destructive" onclick={() => onremove(t.id, true)}>Remove and delete files</ContextMenu.Item>
   {/snippet}
+  <!-- A torrent's progress, along the foot of its row from one end of the table to the other:
+       how far each has got shows down the whole list at a glance, whichever columns are there
+       and however they're sorted. Made like the app's other progress bars. One that failed
+       has nothing to measure and is marked all along; one not known yet has no bar. -->
+  {#snippet foot(t)}
+    {@const done = t.kind === 'failed' ? 1 : progressOf(t)}
+    {#if done !== null}
+      <div class="mx-2 mb-1.5 h-2 overflow-hidden rounded-full bg-foreground/10">
+        <div
+          data-bar
+          class="h-full rounded-full transition-[width] duration-300 ease-linear"
+          style="width: {+(done * 100).toFixed(2)}%; background: {tone(t)}"
+        ></div>
+      </div>
+    {/if}
+  {/snippet}
   {#snippet actions(t)}
     {#if t.kind === 'downloading' || t.kind === 'queued'}
       <Button
@@ -177,3 +202,4 @@
     {/if}
   {/snippet}
 </DataTable>
+

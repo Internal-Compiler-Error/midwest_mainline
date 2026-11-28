@@ -41,6 +41,7 @@
     selected,
     actions,
     actionsWidth = 0,
+    foot,
     menu,
     name,
     class: className = '',
@@ -61,6 +62,9 @@
     /** buttons at the end of each row, in a column of `actionsWidth` that is no column to
      * sort by, drag or hide */
     actions?: Snippet<[T]>
+    /** something drawn along the foot of each row, across all its columns and under its
+     * cells, which the table's owner leaves room for (padding at the foot of the cells) */
+    foot?: Snippet<[T]>
     actionsWidth?: number
     /** the items of the menu a right click on a row opens, for a table whose rows have one */
     menu?: Snippet<[T]>
@@ -176,6 +180,18 @@
   /// The columns share whatever room is left over, each in proportion to its width, so the
   /// table always reaches the right edge; once they need more than there is, it scrolls.
   let stretch = $derived(width > 0 ? Math.max(1, (room - actionsWidth) / width) : 1)
+  /// When they need more than there is, the first column gives up the difference: it's the
+  /// one that names the row, and a name cut short costs less than the figures after it
+  /// being off the edge. Down to `SQUEEZED` and no further; only then does the table scroll.
+  const SQUEEZED = 120
+  let squeeze = $derived(room > 0 ? Math.max(0, width + actionsWidth - room) : 0)
+  /// how wide a column is on screen
+  function drawn(col: Column<T>): number {
+    if (squeeze > 0 && col.key === columns[0]?.key) return Math.max(Math.min(col.width, SQUEEZED), col.width - squeeze)
+    return col.width * stretch
+  }
+  /// and the table, with them all
+  let drawnWidth = $derived(columns.reduce((sum, c) => sum + drawn(c), 0) + actionsWidth)
 
   /// the one row in the tab order: the selected one, or the first while none is
   let tabStop = $derived(shown.some((row) => rowKey(row) === selected) ? selected : shown[0] && rowKey(shown[0]))
@@ -285,7 +301,7 @@
   let carried = $derived.by(() => {
     if (!drag) return ''
     const { key, from, to } = drag
-    const widths = columns.map((c) => c.width * stretch)
+    const widths = columns.map((c) => drawn(c))
     const shifts = columns.map((c, i) => {
       const by = c.key === key ? landing(from, to, widths) : from < i && i <= to ? -widths[from] : to <= i && i < from ? widths[from] : 0
       return `--shift-${c.key}: ${by}px`
@@ -350,7 +366,7 @@
     const row = (e.currentTarget as HTMLElement).parentElement!
     const [startX, startY] = [e.clientX, e.clientY]
     const from = columns.findIndex((c) => c.key === col.key)
-    const widths = columns.map((c) => c.width * stretch)
+    const widths = columns.map((c) => drawn(c))
     const starts = widths.map((_, i) => widths.slice(0, i).reduce((sum, w) => sum + w, 0))
     let lifted: HTMLElement | undefined
     // a press that turns into a drag mustn't sweep up the page's text on its way
@@ -440,19 +456,31 @@
         <!-- a carried column's own cells go faint: they mark where it would land -->
         <Table.Cell
           class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/60 text-foreground/30']}
-          style="{sized(col.width * stretch)}; {placed(col)}">{@render cell(row, col)}</Table.Cell
+          style="{sized(drawn(col))}; {placed(col)}">{@render cell(row, col)}</Table.Cell
         >
       {/each}
       {#if actions}<Table.Cell data-actions class="pr-1 text-right whitespace-nowrap" style={sized(actionsWidth)}>{@render actions(row)}</Table.Cell>{/if}
+      {#if foot}
+        <!-- A cell of no width at the row's end, for the sake of what's placed against it: as
+             wide as the table and reaching back over the row. Anything put on the row itself,
+             however it's positioned, a browser lays out as a cell among the others. -->
+        <td class="relative" style="{sized(0)}; padding: 0">
+          <div class="pointer-events-none absolute right-0 bottom-0" style="width: {drawnWidth}px">{@render foot(row)}</div>
+        </td>
+      {/if}
     </tr>
   {/each}
 </Table.Body>
 {/snippet}
 
+<!-- The room there is, measured on something of no height: the table's own box grows and
+     shrinks by a scrollbar's height as the table comes to fit or not, and a box that changes
+     size because of what its own measurement set off is a loop to the browser. -->
+<div bind:clientWidth={room} class="h-0"></div>
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
-<div bind:clientWidth={room} style={carried}>
+<div style={carried}>
   <ContextMenu.Root>
-    <Table.Root class={['table-fixed', className]} style="width: {width * stretch + actionsWidth}px">
+    <Table.Root class={['table-fixed', className]} style="width: {drawnWidth}px">
       <!-- a right click on the headers offers the columns back as they came -->
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -461,7 +489,7 @@
               {#each columns as col (col.key)}
                 <Table.Head
                   class={['relative select-none', col.right && 'text-right', moving === col.key && 'bg-muted/60 *:opacity-30']}
-                  style="width: {col.width * stretch}px; {placed(col)}"
+                  style="width: {drawn(col)}px; {placed(col)}"
                   title={col.title}
                   aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
                   onpointerdown={(e: PointerEvent) => grab(e, col)}
@@ -497,6 +525,7 @@
                 </Table.Head>
               {/each}
               {#if actions}<Table.Head style="width: {actionsWidth}px" aria-hidden="true"></Table.Head>{/if}
+              {#if foot}<th style="width: 0; padding: 0" aria-hidden="true"></th>{/if}
             </Table.Row>
           </Table.Header>
         {/snippet}
