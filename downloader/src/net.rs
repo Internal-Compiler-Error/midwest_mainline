@@ -444,10 +444,9 @@ pub fn interfaces() -> Vec<InterfaceInfo> {
 /// system with a bind to port 0 would answer for one socket only, and the session has five that
 /// must agree on a number, since it's the one told to trackers, peers and the router.
 ///
-/// From the range kept for exactly this (RFC 6335's dynamic ports), which is also above what
-/// Linux hands to outgoing connections. Something can still take the port between this look
-/// and the session's own binds; what happens then is what happens with a port from the
-/// settings that's taken.
+/// From the range kept for exactly this (RFC 6335's dynamic ports). Something can still take
+/// the port between this look and the session's own binds; what happens then is what happens
+/// with a port from the settings that's taken.
 pub(crate) fn free_port() -> u16 {
     use crate::defs::{BIND_V4, BIND_V6};
     use std::io::ErrorKind::AddrInUse;
