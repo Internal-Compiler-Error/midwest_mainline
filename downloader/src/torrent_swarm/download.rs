@@ -6,11 +6,13 @@ use crate::layers::Received;
 use crate::wire::{BtMessage, Hashes, Piece};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tracing::{info, warn};
 
 use super::{
-    SwarmEvent, TorrentSwarm,
+    TorrentSwarm,
+    disk::{DiskJob, Run},
     in_flight::{InFlight, Stored},
 };
 
@@ -105,6 +107,8 @@ impl TorrentSwarm {
                 self.piece_assembled(piece, in_flight);
             }
             Stored::Added { .. } => {
+                let runs = self.in_flight.take_unwritten(piece, self.write_behind);
+                self.write(piece, runs);
                 if raced {
                     self.cancel_duplicates(&block, from);
                 }
@@ -115,42 +119,26 @@ impl TorrentSwarm {
         }
     }
 
-    /// Hashes the piece and writes it if it's good, on the blocking pool: neither belongs on
-    /// this loop, where a slow disk would hold up every peer. The blocks are hashed before
-    /// they're written, so nothing is read back. `piece_done` takes it from there.
+    /// Queues `runs` of `piece`'s blocks to be written where they belong.
+    fn write(&mut self, piece: u32, runs: Vec<Run>) {
+        if runs.is_empty() {
+            return;
+        }
+        let bytes: usize = runs.iter().map(Run::len).sum();
+        self.unwritten.fetch_add(bytes, Ordering::Relaxed);
+        let _ = self.disk.send(DiskJob::Write { piece, runs });
+    }
+
+    /// The piece's last block is in: what's left of it in memory is queued to be written, and
+    /// behind that its check, which reads it back and hashes it (see `disk`). `piece_done`
+    /// takes it from there.
     fn piece_assembled(&mut self, piece: u32, mut in_flight: InFlight) {
         self.hashing.insert(piece);
-        let senders = in_flight.senders();
-        let torrent = self.torrent.clone();
-        let storage = self.storage.clone();
-        let events = self.events_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let blocks = in_flight.take_blocks();
-            let outcome = tracing::info_span!(parent: &in_flight.span, "piece.check", piece).in_scope(|| {
-                if torrent.valid_blocks(piece, &blocks) {
-                    storage
-                        .write_blocks(piece, &blocks)
-                        .map(|()| true)
-                        .map_err(|e| format!("{e:#}"))
-                } else {
-                    Ok(false)
-                }
-            });
-            in_flight.span.record(
-                "outcome",
-                match &outcome {
-                    Ok(true) => "verified".to_string(),
-                    Ok(false) => "hash mismatch".to_string(),
-                    Err(e) => format!("write failed: {e}"),
-                },
-            );
-            if let Some(events) = events.upgrade() {
-                let _ = events.blocking_send(SwarmEvent::PieceDone {
-                    piece,
-                    senders,
-                    outcome,
-                });
-            }
+        self.write(piece, in_flight.take_unwritten());
+        let _ = self.disk.send(DiskJob::Check {
+            piece,
+            senders: in_flight.senders(),
+            span: in_flight.span,
         });
     }
 
@@ -233,8 +221,19 @@ impl TorrentSwarm {
     /// Retrying would download the same piece forever into a disk that can't take it, so the
     /// torrent stops here and says why; the resume data keeps what was verified so far.
     fn storage_failed(&mut self, piece: u32, e: String) {
-        warn!("couldn't write piece {piece}: {e}; stopping the download");
+        warn!("couldn't store piece {piece}: {e}; stopping the download");
         self.put_back(piece);
+        self.stop_for_storage(e);
+    }
+
+    /// A write of some piece's blocks failed. That piece comes round as a `PieceDone` if it
+    /// was complete; everything still in flight goes back.
+    pub(super) fn write_failed(&mut self, e: String) {
+        warn!("couldn't write to disk: {e}; stopping the download");
+        self.stop_for_storage(e);
+    }
+
+    fn stop_for_storage(&mut self, e: String) {
         if self.stat.storage_error.is_none() {
             self.stat.storage_error = Some(e);
             for (piece, f) in self.in_flight.take_all() {
@@ -410,6 +409,145 @@ mod test {
             "every piece the dead peer held must be re-requested"
         );
 
+        wait_until_complete(&mut stats).await;
+        assert_eq!(std::fs::read(&path).unwrap(), content());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Serves every request until the torrent is complete.
+    async fn serve_until_complete(peer: &mut Wire, stats: &watch::Receiver<TorrentSwarmStats>) {
+        let serving = async {
+            loop {
+                match peer.next().await {
+                    Some(Ok(BtMessage::Request(req))) => peer.send(block(req)).await.unwrap(),
+                    Some(Ok(BtMessage::Have(_))) if stats.borrow().completed => break,
+                    Some(Ok(BtMessage::Have(_))) => {}
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap();
+    }
+
+    /// Waits for the file to hold `bytes` at `at`.
+    async fn wait_for_bytes_on_disk(path: &std::path::Path, at: usize, bytes: &[u8]) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while std::fs::read(path).unwrap()[at..at + bytes.len()] != *bytes {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the block should have been written");
+    }
+
+    /// A block is on disk before its piece is complete, and the piece is verified from there:
+    /// blocks answered in the reverse of the order they were asked for still make the file.
+    #[tokio::test]
+    async fn blocks_are_written_as_they_arrive_and_the_piece_checked_from_disk() {
+        let (mut swarm, handle, path) = swarm("write-first");
+        swarm.write_behind = 1;
+        let mut stats = handle.stats();
+        tokio::spawn(swarm.work_loop());
+
+        let mut seeder = fake_peer(&handle, "10.0.0.1:6881").await;
+        open_as_seeder(&mut seeder).await;
+        let Some(Ok(BtMessage::Request(first))) = seeder.next().await else {
+            panic!("expected a request");
+        };
+        seeder.send(block(first)).await.unwrap();
+        let at = first.index as usize * PIECE + first.begin as usize;
+        wait_for_bytes_on_disk(&path, at, &content()[at..at + first.length as usize]).await;
+        assert_eq!(stats.borrow().verified_cnt(), 0, "its piece isn't complete");
+
+        let serving = async {
+            let mut asked = vec![];
+            loop {
+                match tokio::time::timeout(Duration::from_millis(100), seeder.next()).await {
+                    Ok(Some(Ok(BtMessage::Request(req)))) => asked.push(req),
+                    Ok(Some(Ok(BtMessage::Have(_)))) if stats.borrow().completed => break,
+                    Ok(Some(Ok(BtMessage::Have(_)))) => {}
+                    Ok(other) => panic!("unexpected {other:?}"),
+                    // nothing more is asked until these are answered: last asked, first sent
+                    Err(_) => {
+                        while let Some(req) = asked.pop() {
+                            seeder.send(block(req)).await.unwrap();
+                        }
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap();
+        wait_until_complete(&mut stats).await;
+        assert_eq!(std::fs::read(&path).unwrap(), content());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A peer writes one wrong block of a piece and vanishes. The piece starts again with the
+    /// next peer, whose blocks land over the wrong one: it isn't the one convicted for it.
+    #[tokio::test]
+    async fn what_a_given_up_piece_left_on_disk_doesnt_convict_the_next_peer() {
+        let (mut swarm, handle, path) = swarm("stale-block");
+        swarm.write_behind = 1;
+        let mut stats = handle.stats();
+        tokio::spawn(swarm.work_loop());
+
+        let mut flaky = fake_peer(&handle, "10.0.0.1:6881").await;
+        open_as_seeder(&mut flaky).await;
+        let Some(Ok(BtMessage::Request(req))) = flaky.next().await else {
+            panic!("expected a request");
+        };
+        let wrong = vec![0xAA; req.length as usize];
+        let stale = Piece {
+            index: req.index,
+            begin: req.begin,
+            data: wrong.clone().into(),
+        };
+        flaky.send(BtMessage::Piece(stale)).await.unwrap();
+        wait_for_bytes_on_disk(&path, req.index as usize * PIECE + req.begin as usize, &wrong).await;
+        drop(flaky);
+
+        let mut steady = fake_peer(&handle, "10.0.0.2:6881").await;
+        open_as_seeder(&mut steady).await;
+        serve_until_complete(&mut steady, &stats).await;
+        wait_until_complete(&mut stats).await;
+        assert_eq!(std::fs::read(&path).unwrap(), content());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A piece that failed its hash is on disk as it came; downloaded again, it's written over
+    /// and passes.
+    #[tokio::test]
+    async fn a_piece_that_failed_its_hash_is_written_over() {
+        let (mut swarm, handle, path) = swarm("rewritten");
+        swarm.write_behind = 1;
+        let mut stats = handle.stats();
+        tokio::spawn(swarm.work_loop());
+
+        let mut liar = fake_peer(&handle, "10.0.0.9:6881").await;
+        open_as_seeder(&mut liar).await;
+        let cut_off = async {
+            while let Some(Ok(BtMessage::Request(req))) = liar.next().await {
+                let garbage = Piece {
+                    index: req.index,
+                    begin: req.begin,
+                    data: vec![0x55; req.length as usize].into(),
+                };
+                if liar.send(BtMessage::Piece(garbage)).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), cut_off)
+            .await
+            .expect("the swarm should have hung up on the liar");
+        assert!(
+            std::fs::read(&path).unwrap().contains(&0x55),
+            "what it sent was written"
+        );
+
+        let mut honest = fake_peer(&handle, "10.0.0.2:6881").await;
+        open_as_seeder(&mut honest).await;
+        serve_until_complete(&mut honest, &stats).await;
         wait_until_complete(&mut stats).await;
         assert_eq!(std::fs::read(&path).unwrap(), content());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

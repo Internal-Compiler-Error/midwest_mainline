@@ -1,6 +1,7 @@
 //! The pieces being downloaded: each one's buffer, which blocks are in and from whom, and how
 //! far each claimant (a peer or a web seed) has got in requesting the rest.
 
+use super::disk::Run;
 use crate::settings::BLOCK_SIZE;
 use crate::torrent::Torrent;
 use crate::wire::{BlockRef, Piece};
@@ -67,10 +68,12 @@ const PADDING: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(std::net:
 /// (see `schedule`) several race for it, and each block records who delivered it so a
 /// failed hash can still convict a lone sender.
 pub(super) struct InFlight {
-    /// The blocks that have arrived, each as it came off its connection: the piece takes the
-    /// memory of what's in, not of its size, and nothing is copied into place. A block of
-    /// nothing but padding has none, being zeros.
+    /// The blocks that have arrived and aren't handed over to be written yet, each as it came
+    /// off its connection: nothing is copied into place, and a piece holds no more of itself
+    /// in memory than this (see `take_unwritten`).
     blocks: Vec<Option<Bytes>>,
+    /// how many of `blocks` there are
+    unwritten: usize,
     /// the piece's length
     size: usize,
     /// where the piece ends as peers see it (`Torrent::wire_piece_len`); a request never runs
@@ -120,6 +123,7 @@ impl InFlight {
         let left = received.iter().filter(|r| r.is_none()).count();
         Self {
             blocks: vec![None; received.len()],
+            unwritten: 0,
             size,
             wire_len: torrent.wire_piece_len(piece).expect("piece index in range"),
             received,
@@ -267,15 +271,8 @@ impl InFlight {
                 claim.unrequested -= 1;
             }
         }
-        self.blocks[n] = Some(if block.data.len() == len {
-            block.data.clone()
-        } else {
-            // short of its place: the last block before padding, which follows as zeros
-            let mut padded = Vec::with_capacity(len);
-            padded.extend_from_slice(&block.data);
-            padded.resize(len, 0);
-            padded.into()
-        });
+        self.blocks[n] = Some(block.data.clone());
+        self.unwritten += 1;
         Stored::Added { blocks_left: self.left }
     }
 
@@ -288,16 +285,34 @@ impl InFlight {
         self.size
     }
 
-    /// The piece's blocks in order, every one in and as long as its place: what's hashed and
-    /// written once the last has arrived. Leaves none behind.
-    pub(super) fn take_blocks(&mut self) -> Vec<Bytes> {
-        static ZEROS: [u8; BLOCK_SIZE] = [0; BLOCK_SIZE];
-        let blocks = std::mem::take(&mut self.blocks);
-        blocks
-            .into_iter()
-            .enumerate()
-            .map(|(n, block)| block.unwrap_or_else(|| Bytes::from_static(&ZEROS[..self.block_len(n)])))
-            .collect()
+    pub(super) fn unwritten(&self) -> usize {
+        self.unwritten
+    }
+
+    /// The blocks that arrived since the last call, as runs of blocks that follow one another,
+    /// for writing; they're the disk's from here. A block short of its place ends its run:
+    /// what follows it isn't where its bytes end.
+    pub(super) fn take_unwritten(&mut self) -> Vec<Run> {
+        let mut runs: Vec<Run> = vec![];
+        let mut open = false;
+        for (n, slot) in self.blocks.iter_mut().enumerate() {
+            let Some(block) = slot.take() else {
+                open = false;
+                continue;
+            };
+            let whole = block.len() == BLOCK_SIZE;
+            if open {
+                runs.last_mut().expect("a run is open").blocks.push(block);
+            } else {
+                runs.push(Run {
+                    begin: (n * BLOCK_SIZE) as u32,
+                    blocks: vec![block],
+                });
+            }
+            open = whole;
+        }
+        self.unwritten = 0;
+        runs
     }
 
     /// Everyone who delivered a block of it.
@@ -339,6 +354,14 @@ impl InFlightPieces {
 
     pub(super) fn get(&self, piece: u32) -> Option<&InFlight> {
         self.pieces.get(&piece)
+    }
+
+    /// `InFlight::take_unwritten` of `piece`, if it has as many blocks waiting as `at_least`.
+    pub(super) fn take_unwritten(&mut self, piece: u32, at_least: usize) -> Vec<Run> {
+        match self.pieces.get_mut(&piece) {
+            Some(f) if f.unwritten() >= at_least => f.take_unwritten(),
+            _ => vec![],
+        }
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (u32, &InFlight)> {
@@ -517,11 +540,11 @@ mod test {
         }
     }
 
-    /// The blocks come back in order whatever order they arrived in, each as long as its
-    /// place: one that came short is filled out with zeros, one that's too long is refused,
-    /// and the last is as long as what's left of the piece.
+    /// Blocks are handed over for writing once, as runs of neighbours whatever order they
+    /// arrived in; one that's too long for its place, or past the piece's end, is refused,
+    /// and a short one ends its run.
     #[test]
-    fn the_blocks_of_a_finished_piece_are_the_piece() {
+    fn arrived_blocks_are_handed_over_once_as_runs() {
         let torrent = single_file_torrent();
         let peer = addr(1);
         let mut piece = InFlight::new(&torrent, 0, peer, peer);
@@ -542,19 +565,39 @@ mod test {
             piece.store(peer, &piece_block(0, vec![1; BLOCK_SIZE])),
             Stored::Added { blocks_left: 1 }
         );
+        assert_eq!(piece.unwritten(), 2);
+        let run = |begin: usize, blocks: &[Vec<u8>]| Run {
+            begin: begin as u32,
+            blocks: blocks.iter().cloned().map(Bytes::from).collect(),
+        };
+        assert_eq!(
+            piece.take_unwritten(),
+            [run(0, &[vec![1; BLOCK_SIZE]]), run(2 * BLOCK_SIZE, &[vec![3; last]])]
+        );
+        assert_eq!(piece.unwritten(), 0);
         assert_eq!(
             piece.store(peer, &piece_block(0, vec![9; BLOCK_SIZE])),
             Stored::Duplicate
         );
         assert_eq!(
-            piece.store(peer, &piece_block(BLOCK_SIZE, vec![2; 100])),
+            piece.store(peer, &piece_block(BLOCK_SIZE, vec![2; BLOCK_SIZE])),
             Stored::Added { blocks_left: 0 }
         );
-        let blocks = piece.take_blocks();
-        let mut second = vec![2; 100];
-        second.resize(BLOCK_SIZE, 0);
-        assert_eq!(blocks, [vec![1; BLOCK_SIZE], second, vec![3; last]]);
-        assert_eq!(blocks.iter().map(|block| block.len()).sum::<usize>(), PIECE);
+        assert_eq!(piece.take_unwritten(), [run(BLOCK_SIZE, &[vec![2; BLOCK_SIZE]])]);
+        assert!(piece.take_unwritten().is_empty());
+
+        // neighbours make one run; a short block is the last of its run
+        let mut piece = InFlight::new(&torrent, 1, peer, peer);
+        piece.store(peer, &piece_block(0, vec![1; 100]));
+        piece.store(peer, &piece_block(BLOCK_SIZE, vec![2; BLOCK_SIZE]));
+        piece.store(peer, &piece_block(2 * BLOCK_SIZE, vec![3; last]));
+        assert_eq!(
+            piece.take_unwritten(),
+            [
+                run(0, &[vec![1; 100]]),
+                run(BLOCK_SIZE, &[vec![2; BLOCK_SIZE], vec![3; last]])
+            ]
+        );
     }
 
     fn addr(n: u8) -> SocketAddr {

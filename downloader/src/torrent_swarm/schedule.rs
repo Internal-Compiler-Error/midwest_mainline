@@ -10,6 +10,7 @@ use rand::seq::IndexedRandom;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use super::{TorrentSwarm, in_flight::InFlight};
@@ -184,7 +185,9 @@ impl TorrentSwarm {
     /// as that peer takes, and the budget would end up with the slowest peers, who hold their
     /// pieces longest.
     pub(super) fn assign_pieces(&mut self, only: Option<usize>) {
-        let mut in_flight_bytes = self.in_flight.bytes();
+        // what's queued for the disk is in memory too: a disk that falls behind holds back
+        // new pieces rather than piling up what it hasn't written
+        let mut in_flight_bytes = self.in_flight.bytes() + self.unwritten.load(Ordering::Relaxed);
         let rate_scale = self.rate_scale();
         if let Some(idx) = only {
             let peer = &self.peers[idx];

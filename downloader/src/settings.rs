@@ -8,9 +8,10 @@ pub const METADATA_PIECE_SIZE: usize = 16 * 1024;
 
 /// Total bytes of pieces being downloaded at once, across all peers, for a torrent of
 /// ordinary pieces (see `in_flight_budget`). In bytes rather than pieces because piece sizes
-/// range from 16 KiB to several MiB, and each in-flight piece is held in memory until it
-/// completes. On a torrent of 256 KiB pieces, eight times this was no faster and took
-/// 540 MiB more memory.
+/// range from 16 KiB to several MiB. A piece's blocks go to disk as they arrive, so a piece in
+/// flight is no longer that much memory; what is, the blocks queued for the disk, counts
+/// against the same budget, which is how a disk that falls behind holds the download back.
+/// On a torrent of 256 KiB pieces, eight times this was no faster.
 pub const MAX_INFLIGHT_BYTES: usize = 128 * 1024 * 1024;
 
 /// Pieces the in-flight budget always has room for, whatever their size. A piece is one
@@ -34,6 +35,11 @@ pub const fn in_flight_budget(piece_size: usize) -> usize {
         wanted
     }
 }
+
+/// Blocks of a piece that have arrived and wait in memory to be written together: enough
+/// that a fast peer's piece goes to disk in a few writes rather than one per block, few
+/// enough that what waits is small beside what's on the wire.
+pub const WRITE_BEHIND_BLOCKS: usize = 16;
 
 /// How much of a peer's measured throughput to keep requested from it: its request window
 /// is this many seconds of data, in blocks (see `Peer::request_window`). The same idea as a
@@ -226,7 +232,7 @@ pub const WEB_SEED_RUN_TARGET: Duration = Duration::from_secs(4);
 /// Requests one web seed job keeps in flight when its run spans several files.
 pub const WEB_SEED_PIPELINE: usize = 4;
 
-/// The most one web seed request fetches; it's all held in memory until verified.
+/// The most one web seed request fetches.
 pub const WEB_SEED_MAX_RUN: usize = 16 * 1024 * 1024;
 
 /// After a failed request, a web seed rests this long, doubling per consecutive failure up

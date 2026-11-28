@@ -179,36 +179,45 @@ impl TorrentStorage {
     /// Writes a whole piece; `data` must be exactly the piece's size.
     #[cfg(test)]
     pub fn write_piece(&self, piece: u32, data: &[u8]) -> anyhow::Result<()> {
-        self.write_blocks(piece, &[data])
+        let range = self.piece_range(piece)?;
+        if data.len() as u64 != range.end - range.start {
+            anyhow::bail!(
+                "{} bytes for piece {piece}, which is {}",
+                data.len(),
+                range.end - range.start
+            );
+        }
+        self.write_at(piece, 0, &[data])
     }
 
-    /// Writes a whole piece that comes in several parts, in order, which together must be
-    /// exactly the piece's size: one vectored write per file it lies in, with nothing copied
-    /// together first.
-    pub fn write_blocks<B: AsRef<[u8]>>(&self, piece: u32, blocks: &[B]) -> anyhow::Result<()> {
-        let range = self.piece_range(piece)?;
-        let size: u64 = blocks.iter().map(|block| block.as_ref().len() as u64).sum();
-        if size != range.end - range.start {
-            anyhow::bail!("{size} bytes for piece {piece}, which is {}", range.end - range.start);
+    /// Writes `parts`, one after another, from `begin` bytes into `piece`: one vectored write
+    /// per file they lie in, with nothing copied together first. They mustn't run past the
+    /// piece's end.
+    pub fn write_at<B: AsRef<[u8]>>(&self, piece: u32, begin: u32, parts: &[B]) -> anyhow::Result<()> {
+        let piece_range = self.piece_range(piece)?;
+        let len: u64 = parts.iter().map(|part| part.as_ref().len() as u64).sum();
+        let start = piece_range.start + begin as u64;
+        if start + len > piece_range.end {
+            anyhow::bail!("{len} bytes at {begin} run past the end of piece {piece}");
         }
-        let mut blocks = blocks.iter().map(AsRef::as_ref);
-        // what's left to write of the block the last file ended in
-        let mut block: &[u8] = &[];
-        for (file, within) in self.torrent.file_segments(range) {
+        let mut parts = parts.iter().map(AsRef::as_ref);
+        // what's left to write of the part the last file ended in
+        let mut part: &[u8] = &[];
+        for (file, within) in self.torrent.file_segments(start..start + len) {
             let mut left = (within.end - within.start) as usize;
-            let mut parts = vec![];
+            let mut slices = vec![];
             while left > 0 {
-                if block.is_empty() {
-                    block = blocks.next().expect("the blocks are as long as the piece");
+                if part.is_empty() {
+                    part = parts.next().expect("the parts are as long as the range");
                     continue;
                 }
-                let (part, rest) = block.split_at(block.len().min(left));
-                parts.push(IoSlice::new(part));
-                left -= part.len();
-                block = rest;
+                let (now, rest) = part.split_at(part.len().min(left));
+                slices.push(IoSlice::new(now));
+                left -= now.len();
+                part = rest;
             }
             if let Some(file) = self.files.get(&self.torrent, file)? {
-                write_all_vectored_at(&file, &mut parts, within.start)?;
+                write_all_vectored_at(&file, &mut slices, within.start)?;
             }
         }
         Ok(())
@@ -233,17 +242,43 @@ impl TorrentStorage {
 
     fn read_range(&self, range: Range<u64>) -> anyhow::Result<Box<[u8]>> {
         let mut buf = vec![0u8; (range.end - range.start) as usize];
-        let mut at = 0;
-        for (file, within) in self.torrent.file_segments(range) {
-            let len = (within.end - within.start) as usize;
-            if let Some(file) = self.files.get(&self.torrent, file)? {
-                file.read_exact_at(&mut buf[at..at + len], within.start)?;
-            }
-            at += len;
-        }
+        self.read_into(range.start, &mut buf)?;
         Ok(buf.into_boxed_slice())
     }
+
+    /// Fills `buf` from `start` in the torrent; what no file on disk holds (padding) is zeros.
+    fn read_into(&self, start: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        let mut at = 0;
+        for (file, within) in self.torrent.file_segments(start..start + buf.len() as u64) {
+            let part = &mut buf[at..at + (within.end - within.start) as usize];
+            match self.files.get(&self.torrent, file)? {
+                Some(file) => file.read_exact_at(part, within.start)?,
+                None => part.fill(0),
+            }
+            at += part.len();
+        }
+        Ok(())
+    }
+
+    /// Whether `piece` as it is on disk matches its hashes (`Torrent::valid_piece`), read a
+    /// `CHECK_CHUNK` at a time: checking a piece takes that much memory, not the piece's size.
+    pub fn check_piece(&self, piece: u32) -> anyhow::Result<bool> {
+        let range = self.piece_range(piece)?;
+        let mut check = self.torrent.check(piece);
+        let mut buf = vec![0u8; ((range.end - range.start) as usize).min(CHECK_CHUNK)];
+        let mut at = range.start;
+        while at < range.end {
+            let chunk = &mut buf[..((range.end - at) as usize).min(CHECK_CHUNK)];
+            self.read_into(at, chunk)?;
+            chunk.chunks(crate::merkle::BLOCK).for_each(|block| check.feed(block));
+            at += chunk.len() as u64;
+        }
+        Ok(check.finish())
+    }
 }
+
+/// How much of a piece `check_piece` reads at once: a whole number of 16 KiB blocks.
+const CHECK_CHUNK: usize = 1024 * 1024;
 
 /// Buffers in one vectored write: systems take 1024 (`IOV_MAX`), and a piece of 32 MiB is
 /// 2048 blocks.
@@ -855,22 +890,23 @@ mod test {
         TorrentStorage::new(torrent.clone(), dir)
     }
 
-    /// A piece handed over in parts that end nowhere near the files' ends lands as the same
-    /// bytes one buffer would have, in every file it lies in.
+    /// Parts that end nowhere near the files' ends, starting part-way into a piece, land as
+    /// the same bytes one buffer would have, in every file they lie in.
     #[test]
-    fn a_piece_written_in_parts_is_the_piece() {
+    fn parts_written_into_a_piece_land_in_their_place() {
         let storage = storage("vectored");
-        // piece 0 is file one's 10 bytes and 6 of file two's; piece 1 is 16 more of file two's
-        storage.write_blocks(0, &[&[1u8; 3][..], &[2; 9], &[3; 4]]).unwrap();
-        storage.write_blocks(1, &[vec![4u8; 16]]).unwrap();
-        let mut expected = vec![1u8; 3];
-        expected.extend([2; 9]);
-        expected.extend([3; 4]);
+        // piece 0 is file one's 10 bytes and 6 of file two's
+        storage.write_piece(0, &[0; 16]).unwrap();
+        storage.write_at(0, 2, &[&[1u8; 3][..], &[2; 7], &[3; 2]]).unwrap();
+        let mut expected = vec![0u8; 2];
+        expected.extend([1; 3]);
+        expected.extend([2; 7]);
+        expected.extend([3; 2]);
+        expected.extend([0; 2]);
         assert_eq!(*storage.read_piece(0).unwrap(), expected);
-        assert_eq!(*storage.read_piece(1).unwrap(), [4; 16]);
         assert!(
-            storage.write_blocks(0, &[&[0u8; 8][..], &[0; 7]]).is_err(),
-            "a byte short"
+            storage.write_at(0, 10, &[[0u8; 7]]).is_err(),
+            "a byte past the piece's end"
         );
     }
 

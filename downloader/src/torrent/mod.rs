@@ -203,45 +203,24 @@ impl Torrent {
     /// hash and, once its file's piece layer is known, its Merkle hash. A v2-only piece whose
     /// file's piece layer isn't known yet can't be checked, and fails.
     pub fn valid_piece(&self, piece: u32, data: &[u8]) -> bool {
-        self.valid_blocks(piece, &data.chunks(merkle::BLOCK).collect::<Vec<_>>())
+        let mut check = self.check(piece);
+        data.chunks(merkle::BLOCK).for_each(|block| check.feed(block));
+        check.finish()
     }
 
-    /// `valid_piece` of a piece that comes as its 16 KiB blocks, the last one possibly short,
-    /// as they arrived: nothing is put together to hash it.
-    pub fn valid_blocks<B: AsRef<[u8]>>(&self, piece: u32, blocks: &[B]) -> bool {
-        let size: usize = blocks.iter().map(|block| block.as_ref().len()).sum();
-        let v2_valid = |(expected, len, leaves): (Hash, usize, usize)| {
-            // the blocks of the first `len` bytes, the last of them cut off there
-            let data = blocks.iter().enumerate().map_while(|(i, block)| {
-                let (start, block) = (i * merkle::BLOCK, block.as_ref());
-                (start < len).then(|| &block[..block.len().min(len - start)])
-            });
-            size >= len && merkle::blocks_root(data, leaves) == expected
-        };
-        if self.v2_only() {
-            return self.v2_piece_hash(piece).is_some_and(v2_valid);
+    /// `valid_piece` for a piece that's fed in a block at a time, so that it needn't be in
+    /// memory whole.
+    pub fn check(&self, piece: u32) -> PieceCheck<'_> {
+        PieceCheck {
+            torrent: self,
+            piece,
+            sha1: (!self.v2_only()).then(Sha1::new),
+            v2: self
+                .v2_piece_hash(piece)
+                .filter(|_| self.v2_only() || self.v2_consistent()),
+            leaves: vec![],
+            fed: 0,
         }
-        let mut sha1 = Sha1::new();
-        for block in blocks {
-            sha1.update(block.as_ref());
-        }
-        if *sha1.finalize() != self.pieces[piece as usize] {
-            return false;
-        }
-        // data can't be forged to pass SHA-1, so a v2 mismatch here is the torrent's fault,
-        // not the peer's: no peer could ever send a piece that passes both
-        if self.v2_consistent()
-            && let Some(expected) = self.v2_piece_hash(piece)
-            && !v2_valid(expected)
-            && let Some(v2) = &self.v2
-            && v2.inconsistent.set(()).is_ok()
-        {
-            tracing::warn!(
-                "{}: piece {piece} matches its SHA-1 hash but not its v2 hash; the hybrid's halves disagree, so SHA-1 alone checks it from now on",
-                self.name
-            );
-        }
-        true
     }
 
     /// False once a hybrid turned out to describe different data in its two halves; its v2
@@ -469,5 +448,63 @@ impl Torrent {
     /// to know to request all of it.
     pub fn metadata_size(&self) -> u32 {
         self.raw_info.len() as u32
+    }
+}
+
+/// A piece being checked against its hashes as its bytes come by: see `Torrent::check`.
+pub struct PieceCheck<'a> {
+    torrent: &'a Torrent,
+    piece: u32,
+    /// `None` for a v2-only torrent, which has no SHA-1 hashes
+    sha1: Option<Sha1>,
+    /// the piece's Merkle hash where it's known and to be checked, how many of the piece's
+    /// bytes are file data, and how many leaves wide its tree is
+    v2: Option<(Hash, usize, usize)>,
+    leaves: Vec<Hash>,
+    /// bytes so far
+    fed: usize,
+}
+
+impl PieceCheck<'_> {
+    /// The piece's next 16 KiB block; only the last may be shorter.
+    pub fn feed(&mut self, block: &[u8]) {
+        if let Some(sha1) = &mut self.sha1 {
+            sha1.update(block);
+        }
+        // the tree is over the file's data alone: a block that runs into padding is cut off
+        // there, and those past it have no leaf
+        if let Some((_, len, _)) = self.v2
+            && self.fed < len
+        {
+            self.leaves
+                .push(merkle::leaf(&block[..block.len().min(len - self.fed)]));
+        }
+        self.fed += block.len();
+    }
+
+    pub fn finish(self) -> bool {
+        let torrent = self.torrent;
+        let v2_valid = self
+            .v2
+            .map(|(expected, len, width)| self.fed >= len && merkle::leaves_root(self.leaves, width) == expected);
+        let Some(sha1) = self.sha1 else {
+            return v2_valid == Some(true);
+        };
+        if *sha1.finalize() != torrent.pieces[self.piece as usize] {
+            return false;
+        }
+        // data can't be forged to pass SHA-1, so a v2 mismatch here is the torrent's fault,
+        // not the peer's: no peer could ever send a piece that passes both
+        if v2_valid == Some(false)
+            && let Some(v2) = &torrent.v2
+            && v2.inconsistent.set(()).is_ok()
+        {
+            tracing::warn!(
+                "{}: piece {} matches its SHA-1 hash but not its v2 hash; the hybrid's halves disagree, so SHA-1 alone checks it from now on",
+                torrent.name,
+                self.piece
+            );
+        }
+        true
     }
 }

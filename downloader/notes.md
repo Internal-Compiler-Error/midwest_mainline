@@ -892,3 +892,43 @@ for a long time.
   counts a piece at its full size, so it bounds what can arrive, not what has.
 - Tried first: an anonymous mapping per piece buffer, pages handed out on first write.
   306 MiB peak RSS, but a copy per block remains and it's an allocator workaround.
+
+# Blocks are written as they arrive, and a piece is checked from disk, 2026-11-28
+What other clients do, and what makes keeping a part-downloaded piece possible at all (it
+isn't kept yet, see below). Until now a piece was hashed in memory and written only if it
+was good.
+
+- A block goes into its piece's `InFlight` as before, and once `WRITE_BEHIND_BLOCKS` (16)
+  of a piece's blocks wait there they're queued for the disk as runs of neighbours
+  (`take_unwritten`), each run one `pwritev` (`TorrentStorage::write_at`). When the last
+  block is in, what's left is queued and a check behind it.
+- `torrent_swarm/disk.rs` is the queue: one per swarm, one job at a time, writes and checks
+  in the order the swarm queued them. That order is the point. A check is reached only
+  after every write of its piece; and blocks still queued from a download of a piece that
+  was given up land before the next download's. Either the other way round is a hash
+  failure no peer caused, and `piece_failed` bans a lone sender for two hours. The check
+  itself (`TorrentStorage::check_piece`) runs beside the queue, reading the piece 1 MiB at
+  a time into `Torrent::check`, so several pieces are hashed at once and none is in memory
+  whole. Read whole, 28 pieces of 8 MiB checked together were 224 MiB.
+- A write that fails stops the torrent (`WriteFailed`), and its piece's check reports the
+  failure rather than a hash that couldn't have matched.
+- Uploads were already limited to verified pieces (`serve_request`), so nothing unverified
+  is served from disk.
+- The bytes queued and not yet written (`TorrentSwarm::unwritten`) count against the
+  in-flight budget in `assign_pieces`. `RUST_LOG=downloader::disk=debug` logs them once a
+  second with the pieces in flight and being checked.
+- Measured, release CLI, 30 s each. Private torrent of 8 MiB pieces: 225-244 MiB/s as
+  before, 171% CPU; peak RSS 313 MiB (465 with blocks held until the piece was whole, 854
+  before that). The queue is empty in most seconds and jumps to 140-195 MiB every six to
+  ten seconds, when a write stalls on the pool, until the budget stops new pieces: the peak
+  is those jumps, and the heap peak under heaptrack (347 MiB) is no lower than before for
+  that reason. Ubuntu ISO, 256 KiB pieces and up to 500 peers: 96-185 MiB/s as before,
+  1.2 MiB queued on average and 16 MiB at most, 258 MiB peak RSS (356).
+- Not done, and what it needs:
+  - A piece whose last claimant leaves is still put back whole, though its blocks are on
+    disk; and nothing of a part-downloaded piece survives a restart. Blocks taken over from
+    disk have no sender, so a failed hash can't convict anyone for them, and the resume
+    file has to say which blocks are there.
+  - The budget still counts a piece in flight at its full size, which it no longer costs.
+    Counting only what waits for the disk would cap the jumps above, at the price of the
+    network pausing whenever the disk does.

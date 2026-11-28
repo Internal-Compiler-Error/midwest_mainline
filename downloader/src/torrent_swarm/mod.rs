@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::time::interval;
@@ -28,6 +29,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::info;
 
 mod connect;
+mod disk;
 mod download;
 mod holepunch;
 mod in_flight;
@@ -237,13 +239,15 @@ pub(crate) enum SwarmEvent {
         to: SocketAddr,
         block: Result<Piece, BlockRef>,
     },
-    /// A completed piece was hashed and, if it was good, written (see `piece_assembled`).
+    /// A completed piece, all written, was read back and hashed (see `disk`).
     PieceDone {
         piece: u32,
         senders: BTreeSet<SocketAddr>,
-        /// whether it matched its hash, or why it couldn't be written
+        /// whether it matched its hash, or why it couldn't be written or read back
         outcome: Result<bool, String>,
     },
+    /// blocks of a piece couldn't be written (see `disk`), and why
+    WriteFailed(String),
     /// A dial spawned by `connect_to_peers` failed. Without this the address would
     /// sit in `dialing` forever, and since dedup against re-discovering the same address checks
     /// `dialing`, it could never be retried -- an address a peer keeps re-gossiping over PEX
@@ -303,6 +307,12 @@ pub struct TorrentSwarm {
     in_flight: InFlightPieces,
     /// complete pieces off being hashed and written (see `piece_assembled`)
     hashing: BTreeSet<u32>,
+    /// where blocks go to be written and finished pieces to be checked, in order (see `disk`)
+    disk: mpsc::UnboundedSender<disk::DiskJob>,
+    /// bytes of the blocks queued on `disk` and not yet written
+    unwritten: Arc<AtomicUsize>,
+    /// how many of a piece's blocks wait in memory before they're queued to be written
+    write_behind: usize,
     /// BEP 52: the piece layers a v2 torrent from a magnet still needs from peers; its pieces
     /// can't be checked (so aren't picked) until their file's layer is in
     layers: LayerFetch,
@@ -399,6 +409,9 @@ impl TorrentSwarm {
             .map(|(i, url)| WebSeed::new(i, url.clone()))
             .collect();
         let blocklist = shared.id.blocklist.subscribe();
+        let (disk, jobs) = mpsc::unbounded_channel();
+        let unwritten = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(disk::work(jobs, storage.clone(), events_tx.clone(), unwritten.clone()));
         let swarm = TorrentSwarm {
             peers: vec![],
             directory: Directory::default(),
@@ -414,6 +427,9 @@ impl TorrentSwarm {
             picker,
             in_flight: InFlightPieces::default(),
             hashing: BTreeSet::new(),
+            disk,
+            unwritten,
+            write_behind: crate::settings::WRITE_BEHIND_BLOCKS,
             web_seeds,
             next_web_job: 0,
             uploads: Uploads::default(),
@@ -536,6 +552,7 @@ impl TorrentSwarm {
                 senders,
                 outcome,
             } => self.piece_done(piece, senders, outcome),
+            SwarmEvent::WriteFailed(error) => self.write_failed(error),
             SwarmEvent::HashesRead { to, reply } => self.hashes_read(to, reply),
             SwarmEvent::HashTreeBuilt(answers) => self.hash_tree_built(answers),
             SwarmEvent::WebSeedBlock { seed, job, block } => self.web_block_arrived(seed, job, block),
@@ -584,6 +601,14 @@ impl TorrentSwarm {
     /// Once a second: time out stalled requests, drop silent peers, keep the request pipeline
     /// full, and publish progress.
     fn housekeeping(&mut self) {
+        // `RUST_LOG=downloader::disk=debug` shows whether the disk keeps up
+        tracing::debug!(
+            target: "downloader::disk",
+            "{} pieces in flight, {} being checked, {} KiB waiting to be written",
+            self.in_flight.len(),
+            self.hashing.len(),
+            self.unwritten.load(std::sync::atomic::Ordering::Relaxed) / 1024
+        );
         self.drop_blocked_peers();
         self.time_out_peers();
         self.request_layers();
