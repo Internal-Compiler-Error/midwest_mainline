@@ -76,18 +76,18 @@ keeps running) polls 30 s after its DHT is up and logs "its BEP 46 key ... is at
 .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 45
 # screenshot: /tmp/midwest-mainline-run/gui.png (window 552)
 # metadata: 0  dht up: 1  dht lookups: 2  peer connections: 225  pieces: 224  ...
-PANE=console .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 20  # open the Console pane (PANE turns diagnostics on)
+PANE=console .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 20  # the diagnostics view on its Console (PANE turns diagnostics on)
 SHOW=settings .claude/skills/run-midwest-mainline/driver.sh gui "" 12        # with the settings dialog open
 SHOW=trackers .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # the details panel on its Trackers tab
-SHOW=diagnostics .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # with diagnostics on (off by default; PANE and SHOW=trackers turn them on too)
+SHOW=diagnostics .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # the diagnostics view instead of the torrents (off by default; PANE turns it on too)
 OPEN=/path/to/a.torrent .claude/skills/run-midwest-mainline/driver.sh gui "" 12  # as if opened from Finder: the add dialog
 OPEN=/path/to/a.torrent CLICK=Download .claude/skills/run-midwest-mainline/driver.sh gui "" 20  # ...and press its Download button (CLICK takes button labels, comma separated, pressed in turn)
 ```
 
 Look at `gui.png`: it should show the torrent row with a progress bar and rates, the details
-panel (the first torrent is selected by itself) with its peers and trackers, and, with
-diagnostics on, the bottom pane: `PANE` (`console` or `insights`; passed to the app as
-`DOWNLOADER_PANE`) picks which. There is no trace view in the app; a torrent's spans go to
+panel (the first torrent is selected by itself) with its peers and trackers. With
+diagnostics on the window shows them in place of the torrents: `PANE` (`console` or
+`insights`; passed to the app as `DOWNLOADER_PANE`) picks which. There is no trace view in the app; a torrent's spans go to
 Jaeger (below). The GUI downloads into `$RUN_DIR/gui-download` (the driver writes a scratch
 `settings.json` saying so; without it the app's default is `~/Downloads`). The GUI's console is also streamed to
 `/tmp/midwest-mainline-run/gui.log`, which is how the summary is computed ("metadata" stays

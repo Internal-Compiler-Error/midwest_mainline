@@ -1,8 +1,7 @@
 <script lang="ts">
   // The selected torrent, for someone who knows what a swarm is and still wants the answer
   // first: what it is, how far along, how fast, how long still; then what it has shared and
-  // the swarm, where it's going, its files, and its peers and trackers. What's only of use
-  // for looking into the client itself (piece and waste counts) shows with diagnostics on.
+  // the swarm, where it's going, its files, and its peers and trackers.
   import FolderOpen from '@lucide/svelte/icons/folder-open'
   import LoaderCircle from '@lucide/svelte/icons/loader-circle'
   import { Button } from '$lib/components/ui/button'
@@ -23,7 +22,6 @@
 
   let {
     torrent,
-    diagnostics = false,
     onselectfiles,
     onsequential,
     onsuperseed,
@@ -31,8 +29,6 @@
     tab = $bindable('peers'),
   }: {
     torrent: TorrentRow
-    /** whether the figures and tables for looking into the swarm show */
-    diagnostics?: boolean
     /** which of the peers and trackers tables shows */
     tab?: 'peers' | 'trackers'
     onselectfiles: (selected: boolean[]) => Promise<void>
@@ -103,10 +99,7 @@
     <div class="text-destructive select-text">{torrent.error}</div>
   {:else if torrent.kind === 'checking'}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={false} tall />
-    <div class="text-muted-foreground">Making sure what is already on disk is intact.</div>
-    {#if diagnostics}
-      <div class="text-muted-foreground"><Num value={torrent.checked_pieces} /> / {torrent.total_pieces} pieces hashed</div>
-    {/if}
+    <div class="text-muted-foreground tabular-nums"><Num value={torrent.checked_pieces} /> of {count(torrent.total_pieces)} pieces checked</div>
   {:else}
     {@const left = timeLeft(torrent)}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={torrent.completed} tall />
@@ -156,7 +149,25 @@
           <dd><Num value={swarm.seeders} format={count} /> seeds, <Num value={swarm.leechers} format={count} /> leechers</dd>
         </div>
       {/if}
+      <div>
+        {@render figure('Pieces')}
+        <dd><Num value={torrent.verified_pieces} format={count} /> of {count(torrent.total_pieces)}</dd>
+      </div>
+      <div title="received and thrown away: sent twice, or part of a piece that failed its check">
+        {@render figure('Wasted')}
+        <dd><Num value={torrent.wasted} format={humanBytes} /></dd>
+      </div>
     </dl>
+
+    {#if torrent.feed}
+      <div
+        class="text-muted-foreground select-text"
+        title="BEP 46: the torrent named by this ed25519 key's DHT item, polled hourly; key {torrent.feed.key}{torrent.feed.salt ? `, salt ` + torrent.feed.salt : ''}"
+      >
+        Updates through DHT key {torrent.feed.key.slice(0, 8)}…{#if torrent.feed.seq !== null}, at seq {torrent.feed.seq}{/if}{#if torrent.feed.superseded !== null}; superseded
+          by seq {torrent.feed.superseded}, seeding until removed{/if}
+      </div>
+    {/if}
 
     <div class="flex min-w-0 items-center gap-3">
       <span class="shrink-0 text-muted-foreground">Saved in</span>
@@ -208,22 +219,5 @@
       </Tabs.Root>
     {/if}
 
-    {#if diagnostics}
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 border-t pt-4 select-text" aria-label="Diagnostics">
-        <dt class="font-medium">Pieces</dt>
-        <dd class="tabular-nums"><Num value={torrent.verified_pieces} /> / {torrent.total_pieces} verified</dd>
-        <dt class="font-medium">Received</dt>
-        <dd class="tabular-nums"><Num value={torrent.downloaded} format={humanBytes} /></dd>
-        <dt class="font-medium">Wasted</dt>
-        <dd class="tabular-nums"><Num value={torrent.wasted} format={humanBytes} /></dd>
-        {#if torrent.feed}
-          <dt class="font-medium">Updates</dt>
-          <dd class="tabular-nums" title="BEP 46: the torrent named by this ed25519 key's DHT item, polled hourly; key {torrent.feed.key}{torrent.feed.salt ? `, salt ` + torrent.feed.salt : ''}">
-            via DHT key {torrent.feed.key.slice(0, 8)}…{#if torrent.feed.seq !== null}, seq {torrent.feed.seq}{/if}{#if torrent.feed.superseded !== null}
-              · <span class="text-muted-foreground">superseded by seq {torrent.feed.superseded}, seeding until removed</span>{/if}
-          </dd>
-        {/if}
-      </dl>
-    {/if}
   {/if}
 </div>

@@ -6,9 +6,9 @@
   import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
   import { revealItemInDir } from '@tauri-apps/plugin-opener'
   import Activity from '@lucide/svelte/icons/activity'
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left'
   import { ModeWatcher } from 'mode-watcher'
   import { Button } from '$lib/components/ui/button'
-  import * as Resizable from '$lib/components/ui/resizable'
   import { Separator } from '$lib/components/ui/separator'
   import * as api from './lib/api'
   import { isKnown, type Resumable, type Status, type TorrentId, type TorrentRow } from './lib/api'
@@ -36,14 +36,13 @@
     ['console', 'Console'],
     ['insights', 'Insights'],
   ] as const
-  type Pane = (typeof PANES)[number][0] | null
-  /// Whether the views for looking into the client itself show: the charts and the log,
-  /// and a torrent's piece and waste counts. Off until asked for, and then remembered. What
-  /// a power user reads a torrent by (its peers, trackers, swarm and ratio, the DHT and the
-  /// port mapping) is not among them and always shows.
+  type Pane = (typeof PANES)[number][0]
+  /// Whether the window shows the client's own diagnostics (the charts, the log) in place of
+  /// the torrents. They are a view of their own and take the whole window while they're up,
+  /// so they never sit over part of a torrent. Off until asked for, and then remembered.
   let diagnostics = $state(remembered('diagnostics') === 'on')
-  /// what the bottom pane shows while diagnostics are on; the choice survives a restart
-  let pane = $state<Pane>(PANES.find(([p]) => p === remembered('pane'))?.[0] ?? null)
+  /// which of them; the choice survives a restart
+  let pane = $state<Pane>(PANES.find(([p]) => p === remembered('pane'))?.[0] ?? 'insights')
   function remembered(key: string): string | null {
     try {
       return localStorage.getItem(key)
@@ -54,16 +53,8 @@
   $effect(() => {
     try {
       localStorage.setItem('diagnostics', diagnostics ? 'on' : 'off')
-      localStorage.setItem('pane', pane ?? 'none')
+      localStorage.setItem('pane', pane)
     } catch {}
-  })
-  let showing = $derived(diagnostics ? pane : null)
-  /// the bottom pane of the splitter, collapsed when nothing is shown in it
-  let bottom = $state<Resizable.Pane>()
-  $effect(() => {
-    if (!bottom) return
-    if (showing === null) bottom.collapse()
-    else if (bottom.isCollapsed()) bottom.expand()
   })
   const insights = new Insights()
   const logs = new Logs()
@@ -115,7 +106,7 @@
     // torrents that were there at startup (resumed, or given on the command line) get the
     // details panel too, without a click, and so does the next one when the selected one goes
     if (!torrents.some((t) => t.id === selected)) selected = torrents[0]?.id ?? null
-    if (showing === 'console') await logs.poll()
+    if (diagnostics && pane === 'console') await logs.poll()
   }
 
   async function rescan() {
@@ -213,63 +204,72 @@
   <SettingsDialog bind:open={showSettings} onsaved={(s) => (downloadDir = s.download_dir)} />
   <AddDialog torrent={choosing} onstart={start} oncancel={turnDown} />
 
-  <Resizable.PaneGroup direction="vertical" class="flex-1">
-    <Resizable.Pane defaultSize={70} minSize={25}>
-      <main class="h-full overflow-auto p-3">
-        {#if torrents.length === 0}
-          <div class="flex flex-col items-center gap-1 py-12 text-center">
-            <p class="text-base font-medium">Nothing downloading yet</p>
-            <p class="text-muted-foreground">Open a .torrent file, paste a magnet link above, or drop a .torrent file on this window.</p>
-          </div>
+  {#if diagnostics}
+    <section class="flex min-h-0 flex-1 flex-col" aria-label="Diagnostics">
+      <div class="flex items-center gap-2 border-b px-3 py-1.5">
+        {#each PANES as [id, label] (id)}
+          <Button variant={pane === id ? 'secondary' : 'ghost'} size="xs" aria-pressed={pane === id} onclick={() => (pane = id)}>{label}</Button>
+        {/each}
+        {#if pane === 'console'}
+          <span class="text-xs text-muted-foreground">{logs.lines.length} lines</span>
+          <Button variant="ghost" size="xs" onclick={() => logs.clear()}>clear</Button>
         {:else}
-          <TorrentList
-            {torrents}
-            {selected}
-            onselect={(id) => (selected = id)}
-            onpause={api.pauseTorrent}
-            onunpause={api.unpauseTorrent}
-            onrecheck={api.recheckTorrent}
-            onreveal={reveal}
-            onremove={remove}
-          />
+          <span class="text-xs text-muted-foreground">{insights.received} events</span>
         {/if}
-
-        {#if selectedTorrent}
-          <Separator class="my-3" />
-          <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
-          {#key selectedTorrent.id}
-            <Details
-              torrent={selectedTorrent}
-              {diagnostics}
-              bind:tab={detailsTab}
-              onreveal={() => reveal(selectedTorrent.id)}
-              onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
-              onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
-              onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
-            />
-          {/key}
+        <Button variant="ghost" size="xs" class="ml-auto" onclick={() => (diagnostics = false)}><ArrowLeft />Back to torrents</Button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto">
+        {#if pane === 'console'}
+          <ConsolePane lines={logs.lines} first={logs.first} />
+        {:else}
+          <InsightsPane {insights} />
         {/if}
-
-        {#if resumable.length > 0}
-          <Separator class="my-3" />
-          <ResumableList entries={resumable} onresume={resume} onrescan={rescan} />
-        {/if}
-      </main>
-    </Resizable.Pane>
-    <!-- always mounted: a pane added to the group later gets no size, so a closed pane is
-         a collapsed one -->
-    <Resizable.Handle withHandle class={showing === null ? 'hidden' : ''} />
-    <Resizable.Pane bind:this={bottom} defaultSize={showing === null ? 0 : 35} minSize={10} collapsible collapsedSize={0}>
-      {#if showing === 'console'}
-        <ConsolePane lines={logs.lines} first={logs.first} />
-      {:else if showing === 'insights'}
-        <InsightsPane {insights} />
+      </div>
+    </section>
+  {:else}
+    <main class="min-h-0 flex-1 overflow-auto p-3">
+      {#if torrents.length === 0}
+        <div class="flex flex-col items-center gap-1 py-12 text-center">
+          <p class="text-base font-medium">Nothing downloading yet</p>
+          <p class="text-muted-foreground">Open a .torrent file, paste a magnet link above, or drop a .torrent file on this window.</p>
+        </div>
+      {:else}
+        <TorrentList
+          {torrents}
+          {selected}
+          onselect={(id) => (selected = id)}
+          onpause={api.pauseTorrent}
+          onunpause={api.unpauseTorrent}
+          onrecheck={api.recheckTorrent}
+          onreveal={reveal}
+          onremove={remove}
+        />
       {/if}
-    </Resizable.Pane>
-  </Resizable.PaneGroup>
 
-  <!-- wraps: in a narrow window the status doesn't fit beside the pane buttons, and takes a
-       line of its own rather than running out of the window -->
+      {#if selectedTorrent}
+        <Separator class="my-3" />
+        <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
+        {#key selectedTorrent.id}
+          <Details
+            torrent={selectedTorrent}
+                bind:tab={detailsTab}
+            onreveal={() => reveal(selectedTorrent.id)}
+            onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
+            onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
+            onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
+          />
+        {/key}
+      {/if}
+
+      {#if resumable.length > 0}
+        <Separator class="my-3" />
+        <ResumableList entries={resumable} onresume={resume} onrescan={rescan} />
+      {/if}
+    </main>
+  {/if}
+
+  <!-- wraps: in a narrow window the status doesn't fit beside the button, and takes a line
+       of its own rather than running out of the window -->
   <footer class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t bg-card px-3 py-1">
     <Button
       variant={diagnostics ? 'secondary' : 'ghost'}
@@ -280,20 +280,6 @@
     >
       <Activity />Diagnostics
     </Button>
-    {#if diagnostics}
-      <Separator orientation="vertical" class="h-4!" />
-      {#each PANES as [id, label] (id)}
-        <Button variant={pane === id ? 'secondary' : 'ghost'} size="xs" aria-pressed={pane === id} onclick={() => (pane = pane === id ? null : id)}>
-          {label}
-        </Button>
-      {/each}
-      {#if pane === 'console'}
-        <span class="text-xs text-muted-foreground">{logs.lines.length} lines</span>
-        <Button variant="ghost" size="xs" onclick={() => logs.clear()}>clear</Button>
-      {:else if pane === 'insights'}
-        <span class="text-xs text-muted-foreground">{insights.received} events</span>
-      {/if}
-    {/if}
     {#if status}
       <StatusBar {status} />
     {/if}

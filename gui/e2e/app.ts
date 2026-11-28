@@ -10,7 +10,8 @@ type Row = { id: number; kind: string; name?: string; [field: string]: unknown }
 export const torrents = () => invoke<Row[]>('torrents')
 
 /** Puts the app back as a test expects to find it: no torrents (files and all), no dialog,
- * the window at its default size, and the page caught up with all of that. A test that
+ * the torrents' view up, the window at its default size, and the page caught up with all
+ * of that. A test that
  * starts while the last one's dialog is still on its way out ends up clicking in it. */
 export async function reset() {
   await browser.setWindowSize(...SIZES[0])
@@ -18,6 +19,11 @@ export async function reset() {
   await browser.waitUntil(async () => (await torrents()).length === 0, { timeoutMsg: 'torrents were left behind' })
   // a dialog left open (the add dialog closes by itself with its torrent, settings doesn't)
   await browser.keys('Escape')
+  // the diagnostics view is remembered from one run to the next, and has no torrents in it
+  await browser.execute(() => {
+    const back = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Back to torrents'))
+    back?.click()
+  })
   await browser.waitUntil(
     () => browser.execute(() => !document.querySelector('[role="dialog"]') && !document.querySelector('main tbody tr')),
     { timeoutMsg: 'the page still shows a dialog or a torrent' },

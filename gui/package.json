@@ -30,7 +30,6 @@
     "@wdio/tauri-service": "^1.5.1",
     "bits-ui": "^2.22.0",
     "clsx": "^2.1.1",
-    "paneforge": "^1.0.2",
     "shadcn-svelte": "^1.8.2",
     "svelte": "^5.59.2",
     "svelte-check": "^4.7.8",

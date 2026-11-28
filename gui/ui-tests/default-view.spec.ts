@@ -1,13 +1,13 @@
 // The window a power user opens: a torrent's essentials first, its peers, trackers and swarm
-// below, and the client's own diagnostics (charts, log, piece counts) only when asked
-// for (MID-20).
+// below. The client's own diagnostics (charts, log) are a view of their own, shown in place
+// of the torrents when asked for and never over them (MID-20).
 import { SIZES, layoutProblems } from '../e2e/app'
 import type { TorrentRow } from '../src/lib/api'
 import { open, trouble, viewport } from './backend'
 import { downloading, peer, state, status, tracker } from './fixtures'
 
-/// what belongs to someone looking into the client itself
-const JARGON = ['Insights', 'Console', 'Pieces', 'Wasted']
+/// what the diagnostics view is made of
+const JARGON = ['Insights', 'Console', 'Back to torrents']
 
 const TORRENTS: TorrentRow[] = [
   downloading(1, 'film.mkv', {
@@ -35,7 +35,7 @@ describe('the default view', () => {
     expect(await $$('canvas').length).toBe(0)
     // the first torrent is selected: what it is, how far, how fast, how long, and where
     expect(await heading()).toBe('film.mkv')
-    for (const said of ['Downloading', '858.3 MiB of 1.4 GiB', '1.91 MiB/s', '5 min', 'Ratio', 'Swarm', 'Peers (2)', 'Trackers (2)', 'Super-seeding', 'DHT 412 nodes', 'Saved in', '/Users/someone/Downloads']) {
+    for (const said of ['Downloading', '858.3 MiB of 1.4 GiB', '1.91 MiB/s', '5 min', 'Ratio', 'Swarm', 'Peers (2)', 'Trackers (2)', 'Super-seeding', 'Pieces', 'Wasted', 'DHT 412 nodes', 'Saved in', '/Users/someone/Downloads']) {
       expect(page).toContain(said)
     }
 
@@ -79,33 +79,42 @@ describe('the default view', () => {
 })
 
 describe('diagnostics', () => {
-  it('are a click away, remembered, and fit at every window size', async () => {
+  const VIEW = 'section[aria-label="Diagnostics"]'
+
+  it('take the window in place of the torrents, are remembered, and fit at every window size', async () => {
     await open(state({ torrents: TORRENTS }))
     await $('main h2').waitForDisplayed()
     const toggle = $('footer').$('button*=Diagnostics')
     await expect(toggle).toHaveAttribute('aria-pressed', 'false')
 
+    // the charts first; the torrents give the window up to them, so nothing of a torrent
+    // is left half covered
     await toggle.click()
-    await $('button=Insights').click()
     await browser.waitUntil(async () => (await $$('canvas').length) > 0)
+    await expect($('main')).not.toExist()
     const page = await text()
     for (const word of JARGON) expect(page).toContain(word)
-
     for (const size of SIZES) {
       await viewport(size)
-      expect(await layoutProblems('main')).toEqual([])
+      expect(await layoutProblems(VIEW)).toEqual([])
       expect(await layoutProblems('footer')).toEqual([])
     }
 
-    // still on, and on the same pane, after a restart
-    await browser.refresh()
-    await browser.waitUntil(async () => (await $$('canvas').length) > 0)
-    await expect($('footer').$('button*=Diagnostics')).toHaveAttribute('aria-pressed', 'true')
-
-    // and off again takes all of it away, the pane too
-    await $('footer').$('button*=Diagnostics').click()
+    // the log is the other half
+    await viewport(SIZES[0])
+    await $(VIEW).$('button=Console').click()
     await browser.waitUntil(async () => (await $$('canvas').length) === 0)
-    for (const word of JARGON) expect(await text()).not.toContain(word)
+    await expect($(VIEW)).toHaveText(expect.stringContaining('lines'))
+
+    // still up, and on the log, after a restart
+    await browser.refresh()
+    await $(VIEW).waitForDisplayed()
+    await expect($(VIEW).$('button=Console')).toHaveAttribute('aria-pressed', 'true')
+
+    // and back to the torrents, as they were
+    await $('button*=Back to torrents').click()
+    await $('main h2').waitForDisplayed()
+    await expect($(VIEW)).not.toExist()
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 })
