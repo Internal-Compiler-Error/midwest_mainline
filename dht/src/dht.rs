@@ -890,7 +890,9 @@ mod lifecycle_tests {
         }
         assert!(answered, "the ping waited behind the flood");
         drop(held);
-        std::fs::remove_dir_all(&dir).unwrap();
+        // the queries that were waiting now run and write to the database while it's being
+        // removed, which on Linux can leave the directory behind; that's not what's tested
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
