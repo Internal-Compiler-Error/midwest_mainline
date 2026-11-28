@@ -159,6 +159,13 @@ describe('the colour scheme in settings', () => {
           const [text, back] = [light(rgb('--foreground')), light(rgb('--background'))]
           const ratio = (Math.max(text, back) + 0.05) / (Math.min(text, back) + 0.05)
           if (ratio < 4.5) found.push(`${id} (${dark ? 'dark' : 'light'}): ${ratio.toFixed(2)} to 1`)
+          // what failed is written in the scheme's red, on the page and in menus, and has to
+          // show there: 3 to 1, WCAG's bar for what isn't running text
+          for (const under of ['--background', '--popover']) {
+            const [red, back] = [light(rgb('--destructive-text')), light(rgb(under))]
+            const ratio = (Math.max(red, back) + 0.05) / (Math.min(red, back) + 0.05)
+            if (ratio < 3) found.push(`${id} (${dark ? 'dark' : 'light'}), its red on ${under}: ${ratio.toFixed(2)} to 1`)
+          }
         }
       }
       return found

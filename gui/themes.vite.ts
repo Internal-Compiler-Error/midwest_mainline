@@ -6,14 +6,16 @@
 //   maintainers or the base16 project give them. This file only says which files make up
 //   which scheme, and which of base16's sixteen slots plays which of the interface's roles.
 // - schemes/tweakcn: themes designed for this very set of roles (they're shadcn's), as the
-//   registry of github.com/jnsahaj/tweakcn publishes them. Those are taken as they are.
+//   registry of github.com/jnsahaj/tweakcn publishes them. Those are taken as they are, whole:
+//   a theme there is type, corners and shadows as well as colours, and its fonts are carried
+//   in the app (Fontsource packages), never fetched from anywhere.
 //
 // A new scheme is a file dropped in and, for a base16 one, a line in `SCHEMES`.
 //
 // Two modules come out of it: `virtual:themes.css`, the schemes as CSS (`data-theme` on <html>
 // names the scheme, the `dark` class picks its form), and `virtual:themes`, the list of them
 // for the settings to offer.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Plugin } from 'vite'
 
@@ -94,15 +96,69 @@ type Preset = { name: string; title: string; cssVars: { light: Record<string, st
  * to base16, so that scheme is in the list once. */
 const presets = (): Preset[] => (JSON.parse(readFileSync(TWEAKCN, 'utf8')).items as Preset[]).filter((p) => !SCHEMES.some(([id]) => id === p.name))
 
-/** The colours of a tweakcn theme this interface has roles for. A theme there says more
- * (type, corner radius, shadows, spacing), which would make it a different interface and not
- * a differently coloured one; only its colours are taken. */
-const COLOURS = [...Object.keys(ROLES), 'primary', 'muted-foreground'].filter((role) => role !== 'success')
+/** The fonts a theme may name that the machine is left to supply: CSS's generic families and
+ * the ones systems come with, which themes list as fallbacks. Any other name has to be a
+ * font this app carries, or the build stops: a theme quietly shown in the wrong type is
+ * worse than no build. */
+const SYSTEM = new Set([
+  ...['serif', 'sans-serif', 'monospace', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', '-apple-system', 'BlinkMacSystemFont'],
+  ...['Georgia', 'Cambria', 'Times', 'Times New Roman', 'Arial', 'Helvetica Neue', 'Segoe UI', 'Noto Sans'],
+  ...['Menlo', 'Monaco', 'Consolas', 'SFMono-Regular', 'Courier New', 'Liberation Mono'],
+  ...['Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji'],
+])
 
-function fromTweakcn(selector: string, vars: Record<string, string>): string {
+type Font = { family: string; faces: string }
+/** A font the app carries, by the name themes call it: a Fontsource package among the
+ * dependencies, the variable one where the font has one and else its static weights. The
+ * package's stylesheets are every script the font covers, each a file of its own that the
+ * page fetches (from the app's own bundle) only when it shows text in that script, in that
+ * font. `family` is the name the package registers the font under, which for a variable one
+ * isn't the font's plain name; `faces` is its @font-face rules, with the files' addresses
+ * made ones that resolve from anywhere and the .woff copies dropped: every webview this runs
+ * in reads .woff2, and a file that's named gets bundled whether or not it's ever fetched. */
+function carried(name: string): Font | null {
+  const slug = name.toLowerCase().replaceAll(' ', '-')
+  for (const [scope, wanted] of [
+    ['@fontsource-variable', ['index']],
+    ['@fontsource', ['400', '500', '600', '700']],
+  ] as const) {
+    const dir = fileURLToPath(new URL(`./node_modules/${scope}/${slug}/`, import.meta.url))
+    const sheets = wanted.filter((sheet) => existsSync(`${dir}${sheet}.css`)).map((sheet) => readFileSync(`${dir}${sheet}.css`, 'utf8'))
+    if (!sheets.length) continue
+    const family = /font-family:\s*'([^']+)'/.exec(sheets[0])?.[1]
+    if (!family) throw new Error(`${scope}/${slug}: no font-family in its stylesheet`)
+    const faces = sheets
+      .join('\n')
+      .replaceAll(/,\s*url\([^)]*\.woff\)\s*format\('woff'\)/g, '')
+      .replaceAll('url(./files/', `url(${scope}/${slug}/files/`)
+    return { family, faces }
+  }
+  return null
+}
+
+/** A theme's font stack with each font the app carries under the name its package gives it,
+ * and those fonts noted in `used`. */
+function stack(theme: string, fonts: string, used: Map<string, Font>): string {
+  return fonts
+    .split(',')
+    .map((part) => {
+      const name = part.trim().replace(/^(['"])(.*)\1$/, '$2')
+      if (SYSTEM.has(name)) return part.trim()
+      const font = used.get(name) ?? carried(name)
+      if (!font) throw new Error(`${theme} wants the font "${name}", which isn't a system font and has no Fontsource package installed`)
+      used.set(name, font)
+      return `'${font.family}'`
+    })
+    .join(', ')
+}
+
+/** A tweakcn theme, all of it: its colours, its type, how round its corners are, its shadows
+ * and its spacing. The names are the ones this interface's stylesheet already goes by (both
+ * are shadcn's), so they're passed through as they come, the font stacks apart. */
+function fromTweakcn(selector: string, theme: string, vars: Record<string, string>, used: Map<string, Font>): string {
   return block(
     selector,
-    COLOURS.filter((role) => vars[role]).map((role) => `--${role}: ${vars[role]}`),
+    Object.entries(vars).map(([name, value]) => `--${name}: ${name.startsWith('font-') ? stack(theme, value, used) : value}`),
   )
 }
 
@@ -112,11 +168,13 @@ function css(): string {
     const rules = light && dark ? [fromBase16(at, light, lead), fromBase16(`${at}.dark`, dark, lead)] : [fromBase16(at, (light ?? dark)!, lead)]
     return `/* ${name} */\n${rules.join('')}`
   })
+  const used = new Map<string, Font>()
   const themes = presets().map(({ name, title, cssVars }) => {
     const at = `[data-theme='${name}']`
-    return `/* ${title} (tweakcn) */\n${fromTweakcn(at, cssVars.light)}${fromTweakcn(`${at}.dark`, cssVars.dark)}`
+    return `/* ${title} (tweakcn) */\n${fromTweakcn(at, title, cssVars.light, used)}${fromTweakcn(`${at}.dark`, title, cssVars.dark, used)}`
   })
-  return [...schemes, ...themes].join('\n')
+  const fonts = [...used.values()].map((font) => font.faces)
+  return [...fonts, ...schemes, ...themes].join('\n')
 }
 
 /** What the page is told of each scheme: which list it's offered under, and `only`, the one

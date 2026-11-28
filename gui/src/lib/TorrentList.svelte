@@ -146,7 +146,9 @@
           <Button {...props} variant="ghost" size="icon-xs" title="more"><EllipsisVertical /></Button>
         {/snippet}
       </DropdownMenu.Trigger>
-      <DropdownMenu.Content align="end">
+      <!-- as wide as its longest item, where the component's own width is its trigger's: a
+           small button here, which left the items to wrap -->
+      <DropdownMenu.Content align="end" class="w-max">
         {#if isKnown(t)}
           <DropdownMenu.Item onclick={() => onreveal(t.id)}>Show in Finder</DropdownMenu.Item>
           <DropdownMenu.Item onclick={() => onrecheck(t.id)}>Check files again</DropdownMenu.Item>

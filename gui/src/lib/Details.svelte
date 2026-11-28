@@ -94,7 +94,7 @@
               <Button {...props} variant="ghost" size="icon-xs" title="sections: which show, and back to how they came"><LayoutList /></Button>
             {/snippet}
           </DropdownMenu.Trigger>
-          <DropdownMenu.Content align="end" class="min-w-52">
+          <DropdownMenu.Content align="end" class="w-max min-w-52">
             {#each stack.sections() as { key, label, shown } (key)}
               <DropdownMenu.CheckboxItem closeOnSelect={false} checked={shown} onCheckedChange={(on) => stack?.show(key, on)}>{label}</DropdownMenu.CheckboxItem>
             {/each}
