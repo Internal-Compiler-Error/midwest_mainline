@@ -35,6 +35,20 @@ export function rate(bps: number, like: number = bps): string {
   return `${v.toFixed(digits)} ${unit}`
 }
 
+/** How long something is still to take, said as coarsely as it matters: to the second in
+ * the last minute, to the minute within the hour, and so on up. A figure that ticks every
+ * second for half an hour draws the eye to itself and tells it nothing. */
+export function wait(secs: number): string {
+  if (secs <= 0) return 'now'
+  if (secs < 60) return `${Math.ceil(secs)} s`
+  const minutes = Math.round(secs / 60)
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`
+  const days = Math.floor(hours / 24)
+  return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`
+}
+
 /** A span's length: milliseconds under a second, then seconds. */
 export function duration(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`

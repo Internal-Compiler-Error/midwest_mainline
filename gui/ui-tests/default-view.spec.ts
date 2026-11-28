@@ -1,0 +1,109 @@
+// What someone who only wants a download to finish sees, and what they don't until they ask:
+// the charts, traces and log, a torrent's pieces, peers and trackers (MID-20).
+import { SIZES, layoutProblems } from '../e2e/app'
+import type { TorrentRow } from '../src/lib/api'
+import { open, trouble, viewport } from './backend'
+import { downloading, peer, state, status, tracker } from './fixtures'
+
+/// words that belong to someone looking into the swarm
+const JARGON = ['Insights', 'Console', 'Traces', 'DHT', 'Pieces', 'Wasted', 'Trackers', 'Super-seeding', 'Swarm', 'port 6881', 'Flags']
+
+const TORRENTS: TorrentRow[] = [
+  downloading(1, 'film.mkv', {
+    left: 600_000_000,
+    download_bps: 2_000_000,
+    peers: ['1.2.3.4:6881', '5.6.7.8:6881'].map((addr) => peer(addr)),
+    trackers: [tracker('DHT'), tracker('udp://tracker.example.org:1337/announce')],
+  }),
+  downloading(2, 'ubuntu.iso', { completed: true, left: 0, verified_pieces: 3000, total_size: 6_000_000_000 }),
+  { ...downloading(3, 'paused.iso', { total_size: 700_000_000 }), kind: 'paused', reason: 'user' },
+]
+
+const text = () => browser.execute(() => document.body.innerText)
+const names = () => $$('main tbody tr td:first-child').map((cell) => cell.getText())
+const heading = () => $('main h2').getText()
+
+describe('the default view', () => {
+  it("shows a download's essentials and none of the diagnostics, at every window size", async () => {
+    await open(state({ torrents: TORRENTS, status: { ...status, download_bps: 2_000_000 } }))
+    await $('main h2').waitForDisplayed()
+
+    const page = await text()
+    for (const word of JARGON) expect(page).not.toContain(word)
+    expect(await $$('canvas').length).toBe(0)
+    // the first torrent is selected: what it is, how far, how fast, how long, and where
+    expect(await heading()).toBe('film.mkv')
+    for (const said of ['Downloading', '858.3 MiB of 1.4 GiB', '1.91 MiB/s', '5 min', 'Connected to', '2 peers', 'Saved in', '/Users/someone/Downloads']) {
+      expect(page).toContain(said)
+    }
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+      expect(await layoutProblems('footer')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('sorts the torrents by a column, and walks them with the arrow keys', async () => {
+    await open(state({ torrents: TORRENTS }))
+    await $('main h2').waitForDisplayed()
+    expect(await names()).toEqual(['film.mkv', 'ubuntu.iso', 'paused.iso'])
+
+    await $('main').$('button*=Size').click()
+    expect(await names()).toEqual(['ubuntu.iso', 'film.mkv', 'paused.iso'])
+
+    // a click selects; the details below are that torrent's
+    await $('//main//td[normalize-space()="paused.iso"]').click()
+    expect(await heading()).toBe('paused.iso')
+    await expect($('main header')).toHaveText(expect.stringContaining('Paused'))
+    // the arrow keys go by the order on screen
+    await browser.keys('ArrowUp')
+    expect(await heading()).toBe('film.mkv')
+    await browser.keys('Home')
+    expect(await heading()).toBe('ubuntu.iso')
+    // done, it says its size and no longer how long is left
+    const figures = await $('main dl').getText()
+    expect(figures).toContain('Size')
+    expect(figures).not.toContain('Time left')
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('says so when there is nothing yet', async () => {
+    await open(state({ torrents: [] }))
+    await expect($('main')).toHaveText(expect.stringContaining('Nothing downloading yet'))
+    expect(await text()).not.toContain('nothing to resume')
+  })
+})
+
+describe('diagnostics', () => {
+  it('are a click away, remembered, and fit at every window size', async () => {
+    await open(state({ torrents: TORRENTS }))
+    await $('main h2').waitForDisplayed()
+    const toggle = $('footer').$('button*=Diagnostics')
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+
+    await toggle.click()
+    await $('button=Insights').click()
+    await browser.waitUntil(async () => (await $$('canvas').length) > 0)
+    const page = await text()
+    for (const word of JARGON) expect(page).toContain(word)
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+      expect(await layoutProblems('footer')).toEqual([])
+    }
+
+    // still on, and on the same pane, after a restart
+    await browser.refresh()
+    await browser.waitUntil(async () => (await $$('canvas').length) > 0)
+    await expect($('footer').$('button*=Diagnostics')).toHaveAttribute('aria-pressed', 'true')
+
+    // and off again takes all of it away, the pane too
+    await $('footer').$('button*=Diagnostics').click()
+    await browser.waitUntil(async () => (await $$('canvas').length) === 0)
+    for (const word of JARGON) expect(await text()).not.toContain(word)
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})

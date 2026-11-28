@@ -41,6 +41,12 @@ describe('the trackers tab', () => {
     await browser.waitUntil(async () => (await torrents()).some((t) => t.kind === 'downloading'))
 
     await $(`//td[normalize-space()="${torrent.name}"]`).click()
+    // the trackers are diagnostics, which a window starts without
+    const diagnostics = $('footer').$('button*=Diagnostics')
+    if ((await diagnostics.getAttribute('aria-pressed')) !== 'true') {
+      expect(await $('main').getText()).not.toContain('Trackers')
+      await diagnostics.click()
+    }
     await $('//button[@role="tab"][starts-with(normalize-space(), "Trackers")]').click()
     const panel = '[role="tabpanel"][data-state="active"]'
     for (const count of [COUNTS.complete, COUNTS.incomplete, COUNTS.downloaded]) {

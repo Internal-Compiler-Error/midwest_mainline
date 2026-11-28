@@ -1,13 +1,14 @@
 <script lang="ts">
-  // The session at a glance, for the right of the footer: total rates, the interface
-  // everything is bound to (when one is chosen), the DHT, and whether the router forwards
-  // our port.
+  // The session at a glance, for the right of the footer: total rates, and the interface or
+  // proxy everything goes through when one is chosen (a VPN user's reassurance, or their
+  // warning when it's down). With diagnostics on, the DHT and whether the router forwards
+  // our port as well.
   import type { Status } from './api'
   import Flip from './Flip.svelte'
   import { rate } from './format'
   import Num from './Num.svelte'
 
-  let { status }: { status: Status } = $props()
+  let { status, diagnostics = false }: { status: Status; /** the DHT and the port mapping show too */ diagnostics?: boolean } = $props()
 
   const MAPPING: Record<Status['port_mapping'], [label: string, title: string]> = {
     off: ['no mapping', 'port mapping is off in the settings'],
@@ -43,6 +44,8 @@
       proxied
     </span>
   {/if}
-  <span title="nodes in the DHT routing table">DHT {#if status.dht_nodes === null}off{:else}<Num value={status.dht_nodes} /> nodes{/if}</span>
-  <span title={mappingTitle}>port {status.listen_port} · <Flip text={mapping[0]} /></span>
+  {#if diagnostics}
+    <span title="nodes in the DHT routing table">DHT {#if status.dht_nodes === null}off{:else}<Num value={status.dht_nodes} /> nodes{/if}</span>
+    <span title={mappingTitle}>port {status.listen_port} · <Flip text={mapping[0]} /></span>
+  {/if}
 </span>

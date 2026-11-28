@@ -329,7 +329,8 @@ fn main() {
             update_settings,
         ])
         // the run driver opens a given bottom pane (console, insights, traces) for its
-        // screenshots; it's the same remembered choice the footer buttons make
+        // screenshots, and the diagnostics the panes belong to; they're the same remembered
+        // choices the footer buttons make
         .on_page_load(|webview, payload| {
             // likewise for the run driver: presses the buttons labelled so, one after another
             // as each turns up, so a screenshot can show what a click leads to
@@ -347,7 +348,8 @@ fn main() {
                 && let Ok(pane) = std::env::var("DOWNLOADER_PANE")
             {
                 let _ = webview.eval(format!(
-                    "if (localStorage.getItem('pane') !== {pane:?}) {{ localStorage.setItem('pane', {pane:?}); location.reload() }}"
+                    "if (localStorage.getItem('pane') !== {pane:?} || localStorage.getItem('diagnostics') !== 'on') {{ \
+                     localStorage.setItem('pane', {pane:?}); localStorage.setItem('diagnostics', 'on'); location.reload() }}"
                 ));
             }
         })

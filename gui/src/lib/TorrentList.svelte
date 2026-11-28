@@ -1,12 +1,51 @@
+<script lang="ts" module>
+  import { fraction } from './format'
+  import { isKnown, type TorrentRow } from './api'
+
+  /** What a torrent is doing, in the words of someone waiting for a download. */
+  export function stateOf(t: TorrentRow): string {
+    switch (t.kind) {
+      case 'resolving':
+        return 'Getting details'
+      case 'choosing':
+        return 'Choose files'
+      case 'failed':
+        return 'Failed'
+      case 'checking':
+        return 'Checking files'
+      case 'queued':
+        return 'Waiting its turn'
+      case 'paused':
+        if (t.reason === 'ratio_reached') return 'Finished seeding'
+        return t.completed ? 'Done' : 'Paused'
+      case 'downloading':
+        return t.completed ? 'Seeding' : 'Downloading'
+    }
+  }
+
+  /** How far along it is, of what's known to be wanted; null where that isn't known yet. */
+  export function progressOf(t: TorrentRow): number | null {
+    if (isKnown(t)) return fraction(t.verified_pieces, t.total_pieces)
+    return t.kind === 'checking' ? fraction(t.checked_pieces, t.total_pieces) : null
+  }
+
+  /** Seconds until it's all here at the rate it's coming, null when nothing says. */
+  export function timeLeft(t: TorrentRow): number | null {
+    return t.kind === 'downloading' && !t.completed && t.download_bps > 0 ? t.left / t.download_bps : null
+  }
+</script>
+
 <script lang="ts">
+  // The torrents, one a row: what each is, how far along, how fast and how long still.
+  // Sortable and arrangeable like any table here (see DataTable).
   import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical'
   import Pause from '@lucide/svelte/icons/pause'
   import Play from '@lucide/svelte/icons/play'
   import { Button } from '$lib/components/ui/button'
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
-  import * as Table from '$lib/components/ui/table'
-  import { isKnown, sourceName, type TorrentId, type TorrentRow } from './api'
-  import { fraction, rate } from './format'
+  import { sourceName, type TorrentId } from './api'
+  import DataTable, { type Column } from './DataTable.svelte'
+  import { humanBytes, rate, wait } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
   import ProgressBar from './ProgressBar.svelte'
@@ -31,120 +70,91 @@
     onremove: (id: TorrentId, deleteFiles: boolean) => void
   } = $props()
 
-  function name(t: TorrentRow): string {
-    // a magnet's own name for itself reads better than the whole link
-    return t.kind === 'resolving' || t.kind === 'failed' ? (sourceName(t.source) ?? t.source) : t.name
-  }
+  // a magnet's own name for itself reads better than the whole link
+  const name = (t: TorrentRow) => (t.kind === 'resolving' || t.kind === 'failed' ? (sourceName(t.source) ?? t.source) : t.name)
+  const size = (t: TorrentRow) => ('total_size' in t ? t.total_size : null)
+  const down = (t: TorrentRow) => (t.kind === 'downloading' && !t.completed ? t.download_bps : null)
+  const up = (t: TorrentRow) => (t.kind === 'downloading' ? t.upload_bps : null)
 
-  // the state and the rates are separate fixed-width columns, so a longer word or a wider
-  // number in one row doesn't shift the bar in every other
-  function state(t: TorrentRow): string {
-    switch (t.kind) {
-      case 'resolving':
-        return 'resolving…'
-      case 'choosing':
-        return 'choose files…'
-      case 'failed':
-        return '⚠ failed'
-      case 'checking':
-        return `checking ${Math.floor(fraction(t.checked_pieces, t.total_pieces) * 100)}%`
-      case 'queued':
-        return 'queued'
-      case 'paused':
-        if (t.reason === 'ratio_reached') return 'seeded to limit'
-        return t.completed ? 'paused, done' : 'paused'
-      case 'downloading':
-        return t.completed ? 'seeding' : 'downloading'
-    }
-  }
-
-  /** the one row in the tab order: the selected one, arrow keys move between rows */
-  let tabStop = $derived(torrents.some((t) => t.id === selected) ? selected : torrents[0]?.id)
-
-  const STEPS: Record<string, (at: number) => number> = {
-    ArrowDown: (at) => at + 1,
-    ArrowUp: (at) => at - 1,
-    Home: () => 0,
-    End: () => torrents.length - 1,
-  }
-
-  function onkeydown(e: KeyboardEvent & { currentTarget: HTMLElement }, at: number) {
-    if (e.target !== e.currentTarget) return
-    if (e.key === 'Enter') return onselect(torrents[at].id)
-    const step = STEPS[e.key]
-    if (!step) return
-    e.preventDefault()
-    const to = Math.max(0, Math.min(torrents.length - 1, step(at)))
-    onselect(torrents[to].id)
-    ;(e.currentTarget.parentElement?.children[to] as HTMLElement | undefined)?.focus()
-  }
+  const columns: Column<TorrentRow>[] = [
+    { key: 'name', label: 'Name', width: 380, class: 'truncate', value: name },
+    { key: 'progress', label: 'Progress', width: 190, value: progressOf },
+    { key: 'state', label: 'Status', width: 130, class: 'truncate text-muted-foreground', value: stateOf },
+    { key: 'size', label: 'Size', width: 90, right: true, class: 'text-muted-foreground', value: size },
+    { key: 'down', label: 'Down', width: 105, right: true, title: 'how fast it is arriving', value: down },
+    { key: 'up', label: 'Up', width: 105, right: true, title: 'how fast it is being shared', class: 'text-muted-foreground', value: up },
+    { key: 'left', label: 'Time left', width: 100, right: true, title: 'at the speed it is arriving now', value: timeLeft },
+  ]
 </script>
 
-<Table.Root>
-  <Table.Body>
-    {#each torrents as t, i (t.id)}
-      <Table.Row
-        data-state={t.id === selected ? 'selected' : undefined}
-        tabindex={t.id === tabStop ? 0 : -1}
-        onclick={() => onselect(t.id)}
-        onkeydown={(e) => onkeydown(e, i)}
+<DataTable
+  name="torrents"
+  rows={torrents}
+  rowKey={(t) => String(t.id)}
+  {columns}
+  selected={selected === null ? null : String(selected)}
+  onrow={(t) => onselect(t.id)}
+  actionsWidth={68}
+>
+  {#snippet cell(t, col)}
+    {#if col.key === 'name'}
+      <span title={name(t)}>{name(t)}</span>
+    {:else if col.key === 'progress'}
+      {@const done = progressOf(t)}
+      {#if done !== null}<ProgressBar fraction={done} done={isKnown(t) && t.completed} />{/if}
+    {:else if col.key === 'state'}
+      <span class={t.kind === 'failed' ? 'text-destructive' : undefined}><Flip text={stateOf(t)} /></span>
+    {:else if col.key === 'size'}
+      {@const bytes = size(t)}
+      {#if bytes !== null}{humanBytes(bytes)}{/if}
+    {:else if col.key === 'down'}
+      {@const bps = down(t)}
+      {#if bps !== null}<Num value={bps} format={rate} />{/if}
+    {:else if col.key === 'up'}
+      {@const bps = up(t)}
+      {#if bps !== null}<Num value={bps} format={rate} />{/if}
+    {:else}
+      {@const secs = timeLeft(t)}
+      {#if secs !== null}{wait(secs)}{/if}
+    {/if}
+  {/snippet}
+  {#snippet actions(t)}
+    {#if t.kind === 'downloading' || t.kind === 'queued'}
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        title="pause"
+        onclick={(e) => {
+          e.stopPropagation()
+          onpause(t.id)
+        }}><Pause /></Button
       >
-        <Table.Cell class="w-full max-w-0 truncate" title={name(t)}>{name(t)}</Table.Cell>
-        <Table.Cell class="w-44 min-w-44">
-          {#if isKnown(t)}
-            <ProgressBar fraction={fraction(t.verified_pieces, t.total_pieces)} done={t.completed} />
-          {:else if t.kind === 'checking'}
-            <ProgressBar fraction={fraction(t.checked_pieces, t.total_pieces)} done={false} />
-          {/if}
-        </Table.Cell>
-        <Table.Cell class="w-28 min-w-28 whitespace-nowrap text-muted-foreground"><Flip text={state(t)} /></Table.Cell>
-        <Table.Cell class="w-44 min-w-44 whitespace-nowrap text-right text-muted-foreground tabular-nums">
-          {#if t.kind === 'downloading'}
-            {#if !t.completed}↓ <Num value={t.download_bps} format={rate} />&nbsp;&nbsp;{/if}↑ <Num value={t.upload_bps} format={rate} />
-          {/if}
-        </Table.Cell>
-        <Table.Cell class="w-16 pr-1 whitespace-nowrap">
-          {#if t.kind === 'downloading' || t.kind === 'queued'}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title="pause"
-              onclick={(e) => {
-                e.stopPropagation()
-                onpause(t.id)
-              }}><Pause /></Button
-            >
-          {:else if t.kind === 'paused'}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              title="resume"
-              onclick={(e) => {
-                e.stopPropagation()
-                onunpause(t.id)
-              }}><Play /></Button
-            >
-          {/if}
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger onclick={(e) => e.stopPropagation()}>
-              {#snippet child({ props })}
-                <Button {...props} variant="ghost" size="icon-xs" title="more"><EllipsisVertical /></Button>
-              {/snippet}
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content align="end">
-              {#if isKnown(t)}
-                <DropdownMenu.Item onclick={() => onreveal(t.id)}>Show in Finder</DropdownMenu.Item>
-                <DropdownMenu.Item onclick={() => onrecheck(t.id)}>Force recheck</DropdownMenu.Item>
-                <DropdownMenu.Separator />
-              {/if}
-              <DropdownMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</DropdownMenu.Item>
-              <DropdownMenu.Item variant="destructive" onclick={() => onremove(t.id, true)}>
-                Remove and delete files
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
-        </Table.Cell>
-      </Table.Row>
-    {/each}
-  </Table.Body>
-</Table.Root>
+    {:else if t.kind === 'paused'}
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        title="resume"
+        onclick={(e) => {
+          e.stopPropagation()
+          onunpause(t.id)
+        }}><Play /></Button
+      >
+    {/if}
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger onclick={(e) => e.stopPropagation()}>
+        {#snippet child({ props })}
+          <Button {...props} variant="ghost" size="icon-xs" title="more"><EllipsisVertical /></Button>
+        {/snippet}
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content align="end">
+        {#if isKnown(t)}
+          <DropdownMenu.Item onclick={() => onreveal(t.id)}>Show in Finder</DropdownMenu.Item>
+          <DropdownMenu.Item onclick={() => onrecheck(t.id)}>Check files again</DropdownMenu.Item>
+          <DropdownMenu.Separator />
+        {/if}
+        <DropdownMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</DropdownMenu.Item>
+        <DropdownMenu.Item variant="destructive" onclick={() => onremove(t.id, true)}>Remove and delete files</DropdownMenu.Item>
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
+  {/snippet}
+</DataTable>

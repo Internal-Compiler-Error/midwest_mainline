@@ -3,6 +3,7 @@
   // swarm as each counts it. Sortable and resizable (see DataTable).
   import type { Tracker } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
+  import { wait } from './format'
 
   let { trackers }: { trackers: Tracker[] } = $props()
 
@@ -10,16 +11,6 @@
   const status = (t: Tracker) => (t.state === 'failed' ? (t.error ?? 'failed') : t.state === 'working' ? 'working' : 'waiting')
   const count = (n: number | null) => (n === null ? '' : n.toLocaleString('en-US'))
 
-  /// How long until the next announce, said as coarsely as it matters: to the minute until
-  /// the last one, then to the second. A figure that ticks every second for half an hour
-  /// draws the eye to the least important thing in the row.
-  function wait(secs: number | null): string {
-    if (secs === null) return ''
-    if (secs <= 0) return 'now'
-    if (secs < 60) return `${secs} s`
-    const minutes = Math.round(secs / 60)
-    return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
-  }
 
   const columns: Column<Tracker>[] = [
     { key: 'url', label: 'Source', width: 340, class: 'truncate select-text', value: (t) => t.url },
@@ -62,7 +53,7 @@
     {:else if col.key === 'completed'}
       {count(tracker.downloaded)}
     {:else}
-      <span class="text-muted-foreground">{wait(tracker.next_announce_secs)}</span>
+      <span class="text-muted-foreground">{tracker.next_announce_secs === null ? '' : wait(tracker.next_announce_secs)}</span>
     {/if}
   {/snippet}
 </DataTable>

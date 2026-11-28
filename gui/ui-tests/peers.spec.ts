@@ -11,7 +11,7 @@ describe('the peer table', () => {
   it('lines IPv4 addresses up at the colon and leaves IPv6 ones at the left', async () => {
     const v4 = ['1.2.3.4:6881', '45.89.249.13:24796', '212.102.44.164:60256', '255.255.255.255:65535']
     const v6 = ['[2001:db8::1]:6881', '[2001:db8:85a3:8d3:1319:8a2e:370:7348]:51413']
-    await open(state({ torrents: [downloading(1, 'a.iso', { peers: [...v4, ...v6].map((addr) => peer(addr)) })] }))
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers: [...v4, ...v6].map((addr) => peer(addr)) })], shown: ['diagnostics'] }))
     await $$(ADDRESSES)[0].waitForDisplayed()
 
     const cells = await browser.execute((addresses) => {
@@ -47,7 +47,7 @@ describe('the peer table', () => {
         download_bps: i * 54_321,
       }),
     )
-    await open(state({ torrents: [downloading(1, 'a.iso', { peers })] }))
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers })], shown: ['diagnostics'] }))
     await $$(ADDRESSES)[0].waitForDisplayed()
     expect(await $$(ADDRESSES).length).toBe(peers.length)
 

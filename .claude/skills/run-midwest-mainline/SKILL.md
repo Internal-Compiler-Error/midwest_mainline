@@ -79,6 +79,7 @@ keeps running) polls 30 s after its DHT is up and logs "its BEP 46 key ... is at
 PANE=traces .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 20   # open the Traces pane instead
 SHOW=settings .claude/skills/run-midwest-mainline/driver.sh gui "" 12        # with the settings dialog open
 SHOW=trackers .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # the details panel on its Trackers tab
+SHOW=diagnostics .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # with diagnostics on (off by default; PANE and SHOW=trackers turn them on too)
 OPEN=/path/to/a.torrent .claude/skills/run-midwest-mainline/driver.sh gui "" 12  # as if opened from Finder: the add dialog
 OPEN=/path/to/a.torrent CLICK=Download .claude/skills/run-midwest-mainline/driver.sh gui "" 20  # ...and press its Download button (CLICK takes button labels, comma separated, pressed in turn)
 ```

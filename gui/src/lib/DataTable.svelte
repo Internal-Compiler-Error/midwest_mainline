@@ -35,6 +35,9 @@
     cell,
     onrow,
     rowTitle,
+    selected,
+    actions,
+    actionsWidth = 0,
     name,
     class: className = '',
   }: {
@@ -48,6 +51,13 @@
     onrow?: (row: T) => void
     /** the tooltip of a row that can be clicked */
     rowTitle?: string
+    /** The key of the row that's selected, for a table that has one: its rows are then
+     * walked with the arrow keys, each step calling `onrow`. */
+    selected?: string | null
+    /** buttons at the end of each row, in a column of `actionsWidth` that is no column to
+     * sort by, drag or hide */
+    actions?: Snippet<[T]>
+    actionsWidth?: number
     class?: string
   } = $props()
 
@@ -155,7 +165,27 @@
   let width = $derived(columns.reduce((sum, c) => sum + c.width, 0))
   /// The columns share whatever room is left over, each in proportion to its width, so the
   /// table always reaches the right edge; once they need more than there is, it scrolls.
-  let stretch = $derived(width > 0 ? Math.max(1, room / width) : 1)
+  let stretch = $derived(width > 0 ? Math.max(1, (room - actionsWidth) / width) : 1)
+
+  /// the one row in the tab order: the selected one, or the first while none is
+  let tabStop = $derived(shown.some((row) => rowKey(row) === selected) ? selected : shown[0] && rowKey(shown[0]))
+  const STEPS: Record<string, (at: number) => number> = {
+    ArrowDown: (at) => at + 1,
+    ArrowUp: (at) => at - 1,
+    Home: () => 0,
+    End: () => shown.length - 1,
+  }
+  function rowKeydown(e: KeyboardEvent & { currentTarget: HTMLElement }, at: number) {
+    // not for a key pressed in one of the row's own buttons
+    if (selected === undefined || e.target !== e.currentTarget) return
+    if (e.key === 'Enter') return onrow?.(shown[at])
+    const step = STEPS[e.key]
+    if (!step) return
+    e.preventDefault()
+    const to = Math.max(0, Math.min(shown.length - 1, step(at)))
+    onrow?.(shown[to])
+    ;(e.currentTarget.parentElement?.children[to] as HTMLElement | undefined)?.focus()
+  }
 
   /// Moves the edge between `col` and the column after it by `by`, from where the two
   /// widths `start` had it. What one gains the other gives up, so that edge is the only
@@ -349,7 +379,7 @@
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
 <div bind:clientWidth={room} style={carried}>
   <ContextMenu.Root>
-    <Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
+    <Table.Root class={['table-fixed', className]} style="width: {width * stretch + actionsWidth}px">
       <!-- a right click on the headers offers the columns back as they came -->
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -393,13 +423,21 @@
                   ></span>
                 </Table.Head>
               {/each}
+              {#if actions}<Table.Head style="width: {actionsWidth}px" aria-hidden="true"></Table.Head>{/if}
             </Table.Row>
           </Table.Header>
         {/snippet}
       </ContextMenu.Trigger>
       <Table.Body>
-        {#each shown as row (rowKey(row))}
-          <Table.Row class={onrow && 'cursor-pointer'} title={onrow && rowTitle} onclick={() => onrow?.(row)}>
+        {#each shown as row, at (rowKey(row))}
+          <Table.Row
+            class={onrow && 'cursor-pointer'}
+            title={onrow && rowTitle}
+            data-state={selected !== undefined && rowKey(row) === selected ? 'selected' : undefined}
+            tabindex={selected === undefined ? undefined : rowKey(row) === tabStop ? 0 : -1}
+            onclick={() => onrow?.(row)}
+            onkeydown={(e: KeyboardEvent & { currentTarget: HTMLElement }) => rowKeydown(e, at)}
+          >
             {#each columns as col (col.key)}
               <!-- a carried column's own cells go faint: they mark where it would land -->
               <Table.Cell
@@ -407,6 +445,7 @@
                 style={placed(col)}>{@render cell(row, col)}</Table.Cell
               >
             {/each}
+            {#if actions}<Table.Cell class="pr-1 text-right whitespace-nowrap">{@render actions(row)}</Table.Cell>{/if}
           </Table.Row>
         {/each}
       </Table.Body>
