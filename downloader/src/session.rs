@@ -2992,7 +2992,12 @@ impl Drop for SlotPermit {
     }
 }
 
-/// Rolling transfer-rate estimate.
+/// Rolling transfer-rate estimate: what a front end shows as a speed.
+///
+/// Pieces arrive in bursts, and a count over half a second swings between nothing and several
+/// times the going rate, which is no figure to read. Each count is folded into a running
+/// average that leans on the last few seconds (`RATE_MEMORY`): steady under bursts, and at a
+/// new speed within a few seconds of the transfer changing.
 struct Rates {
     last_sample: Instant,
     last_downloaded: u64,
@@ -3000,6 +3005,9 @@ struct Rates {
     download_bps: f64,
     upload_bps: f64,
 }
+
+/// How far back a rate looks: a count this old weighs about a third of a new one.
+const RATE_MEMORY: Duration = Duration::from_secs(3);
 
 impl Rates {
     fn new() -> Self {
@@ -3019,11 +3027,29 @@ impl Rates {
         if elapsed < Duration::from_millis(500) {
             return;
         }
-        self.download_bps = downloaded.saturating_sub(self.last_downloaded) as f64 / elapsed.as_secs_f64();
-        self.upload_bps = uploaded.saturating_sub(self.last_uploaded) as f64 / elapsed.as_secs_f64();
+        self.sample(downloaded, uploaded, elapsed);
+        self.last_sample = Instant::now();
+    }
+
+    /// Folds in the totals as they stand `elapsed` after the last ones.
+    fn sample(&mut self, downloaded: u64, uploaded: u64, elapsed: Duration) {
+        let weight = 1.0 - (-elapsed.as_secs_f64() / RATE_MEMORY.as_secs_f64()).exp();
+        let fold = |average: &mut f64, bytes: u64| {
+            let now = bytes as f64 / elapsed.as_secs_f64();
+            *average = match *average {
+                // from nothing there's no average to lean on: the first count is the rate
+                was if was == 0.0 => now,
+                was => was + weight * (now - was),
+            };
+            // an average only ever nears nothing; a transfer that stopped has stopped
+            if now == 0.0 && *average < 1024.0 {
+                *average = 0.0;
+            }
+        };
+        fold(&mut self.download_bps, downloaded.saturating_sub(self.last_downloaded));
+        fold(&mut self.upload_bps, uploaded.saturating_sub(self.last_uploaded));
         self.last_downloaded = downloaded;
         self.last_uploaded = uploaded;
-        self.last_sample = Instant::now();
     }
 }
 
@@ -3614,6 +3640,53 @@ mod test {
         assert_eq!(std::fs::metadata(root.join("session.bin")).unwrap().len(), 40);
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A speed is steady while the bytes come in bursts, follows a real change within a few
+    /// seconds, and is nothing once nothing moves.
+    #[test]
+    fn a_rate_is_steady_under_bursts_and_follows_a_real_change() {
+        let second = Duration::from_secs(1);
+        let mut rates = Rates::new();
+        let mut total = 0;
+        // a megabyte a second on average, arriving as two megabytes every other second
+        let mut seen = vec![];
+        for tick in 0..40 {
+            total += if tick % 2 == 0 { 2_000_000 } else { 0 };
+            rates.sample(total, 0, second);
+            seen.push(rates.download_bps);
+        }
+        let settled = &seen[10..];
+        let (low, high) = settled
+            .iter()
+            .fold((f64::MAX, 0.0f64), |(l, h), r| (l.min(*r), h.max(*r)));
+        assert!(low > 600_000.0 && high < 1_400_000.0, "between {low} and {high}");
+        assert!(
+            high / low < 2.0,
+            "where the counts themselves go from nothing to 2 MB/s"
+        );
+
+        // four times as fast, steadily: most of the way there in five seconds
+        for _ in 0..5 {
+            total += 4_000_000;
+            rates.sample(total, 0, second);
+        }
+        assert!(rates.download_bps > 3_000_000.0, "{}", rates.download_bps);
+
+        // and stopped: down fast, and to nothing rather than a trickle that never ends
+        for _ in 0..5 {
+            rates.sample(total, 0, second);
+        }
+        assert!(rates.download_bps < 1_000_000.0, "{}", rates.download_bps);
+        for _ in 0..30 {
+            rates.sample(total, 0, second);
+        }
+        assert_eq!(rates.download_bps, 0.0);
+
+        // from nothing the first count is the rate, with no climb up to it
+        total += 500_000;
+        rates.sample(total, 0, second);
+        assert_eq!(rates.download_bps, 500_000.0);
     }
 
     /// A known torrent's magnet link opens as that torrent: its hash, its name, and the
