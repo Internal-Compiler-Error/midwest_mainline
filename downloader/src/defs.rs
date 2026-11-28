@@ -1,7 +1,8 @@
 use crate::config::Encryption;
+use crate::net::Net;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-#[derive(Debug, Clone, Eq, PartialEq, Copy)]
+#[derive(Debug, Clone)]
 pub struct Identity {
     pub peer_id: [u8; 20],
     /// Only `.port()` is actually used as a bind address: `bt_client::accept_incoming` listens
@@ -11,6 +12,8 @@ pub struct Identity {
     /// we run a DHT node: announced in the handshake, and followed by a Port message
     pub dht: bool,
     pub encryption: Encryption,
+    /// the interface everything we send goes through (see `net`)
+    pub net: Net,
 }
 
 /// A fresh peer id in the Azureus style other clients recognise: `-DL0100-` (this client,

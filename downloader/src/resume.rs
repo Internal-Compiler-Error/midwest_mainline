@@ -783,6 +783,7 @@ mod test {
             serving: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into(),
             dht: false,
             encryption: crate::config::Encryption::Disabled,
+            net: crate::net::Net::any(),
         }
     }
 

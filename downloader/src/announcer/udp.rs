@@ -4,6 +4,7 @@
 
 use super::tracker::{AnnounceEvent, Announced, NUMWANT, Tracker, announce_interval, preview};
 use super::{SwarmCounts, compact_peers, tracker_key};
+use crate::net::Net;
 use crate::settings::{UDP_CONNECTION_ID_TTL, UDP_TRACKER_ATTEMPTS, UDP_TRACKER_TIMEOUT};
 use anyhow::{Context, anyhow, bail};
 use rand::RngExt;
@@ -70,7 +71,7 @@ impl UdpClient {
     /// One announce: the peers, and the interval until the next. Connects first if need be.
     pub async fn announce(&mut self, tracker: &Tracker, event: AnnounceEvent) -> anyhow::Result<Announced> {
         if self.socket.is_none() {
-            let (socket, connection) = open(&tracker.url).await?;
+            let (socket, connection) = open(&tracker.url, &tracker.announcer.identity.net).await?;
             self.socket = Some(socket);
             self.connection = Some(connection);
         }
@@ -185,7 +186,8 @@ async fn resolve<I: Iterator<Item = SocketAddr>>(
 }
 
 /// Resolves the tracker and connects to the first address that answers, IPv4 first.
-async fn open(url: &Url) -> anyhow::Result<(UdpSocket, Connection)> {
+async fn open(url: &Url, net: &Net) -> anyhow::Result<(UdpSocket, Connection)> {
+    net.require_up()?;
     let port = url.port().context("tracker URL has no port")?;
     let mut addresses: Vec<SocketAddr> = match url.host().context("tracker URL has no host")? {
         Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
@@ -205,7 +207,7 @@ async fn open(url: &Url) -> anyhow::Result<(UdpSocket, Connection)> {
         } else {
             1
         };
-        match open_at(address, attempts).await {
+        match open_at(address, attempts, net).await {
             Ok(opened) => {
                 info!("Tracker [{url}] connected on {address}");
                 return Ok(opened);
@@ -219,13 +221,13 @@ async fn open(url: &Url) -> anyhow::Result<(UdpSocket, Connection)> {
     Err(last_error.unwrap_or_else(|| anyhow!("tracker did not resolve to any address")))
 }
 
-async fn open_at(address: SocketAddr, attempts: u32) -> anyhow::Result<(UdpSocket, Connection)> {
+async fn open_at(address: SocketAddr, attempts: u32, net: &Net) -> anyhow::Result<(UdpSocket, Connection)> {
     let ours: SocketAddr = match address {
         SocketAddr::V4(_) => SocketAddrV4::new(crate::defs::BIND_V4, 0).into(),
         SocketAddr::V6(_) => SocketAddrV6::new(crate::defs::BIND_V6, 0, 0, 0).into(),
     };
-    let socket = UdpSocket::bind(ours)
-        .await
+    let socket = net
+        .udp(ours)
         .with_context(|| format!("binding a UDP socket on {ours}"))?;
     socket.connect(address).await.context("connecting the UDP socket")?;
     let connection = connect(&socket, attempts).await?;

@@ -3,6 +3,7 @@
 
 use super::tracker::{AnnounceEvent, Announced, NUMWANT, Progress, Tracker, announce_interval, preview};
 use super::{SwarmCounts, compact_peers, tracker_key};
+use crate::net::{Http, Net};
 use crate::settings::{HTTP_TRACKER_TIMEOUT, TRACKER_RESPONSE_MAX};
 use anyhow::{Context, bail};
 use juicy_bencode::BencodeItemView;
@@ -11,17 +12,14 @@ use reqwest::{Client, StatusCode};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::LazyLock;
 use tracing::{debug, warn};
 use url::Url;
 
-/// One shared client, so announces reuse connections; the timeout covers the whole request.
-static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
-    Client::builder()
-        .timeout(HTTP_TRACKER_TIMEOUT)
-        .build()
-        .expect("the tracker HTTP client should build")
-});
+/// One client shared by every tracker, so announces reuse connections; the timeout covers
+/// the whole request.
+fn client(net: &Net) -> Client {
+    net.http(Http::Tracker, |builder| builder.timeout(HTTP_TRACKER_TIMEOUT))
+}
 
 impl AnnounceEvent {
     fn http_str(self) -> Option<&'static str> {
@@ -47,7 +45,7 @@ pub(super) async fn announce(tracker: &Tracker, event: AnnounceEvent) -> anyhow:
         event,
     )?;
     debug!("Announcing to {url}");
-    let (status, body) = get(url, "the announce").await?;
+    let (status, body) = get(url, "the announce", &identity.net).await?;
     debug!("Tracker [{}] responded {status}: {}", tracker.url, preview(&body));
 
     let response = parse_response(&body).map_err(|e| {
@@ -73,14 +71,15 @@ pub(super) async fn announce(tracker: &Tracker, event: AnnounceEvent) -> anyhow:
 pub(super) async fn scrape(tracker: &Tracker) -> anyhow::Result<SwarmCounts> {
     let info_hash = &tracker.announcer.info_hash;
     let url = scrape_url(&tracker.url, info_hash).context("the tracker has no scrape URL")?;
-    let (_, body) = get(url, "the scrape").await?;
+    let (_, body) = get(url, "the scrape", &tracker.announcer.identity.net).await?;
     parse_scrape(&body, info_hash)
 }
 
 /// A GET's status and body. Errors leave the URL out: private trackers' URLs carry a passkey,
 /// and errors end up in the GUI.
-async fn get(url: Url, what: &str) -> anyhow::Result<(StatusCode, Vec<u8>)> {
-    let response = HTTP_CLIENT
+async fn get(url: Url, what: &str, net: &Net) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+    net.require_up()?;
+    let response = client(net)
         .get(url)
         .send()
         .await
@@ -428,14 +427,14 @@ mod test {
         let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
         response.extend(std::iter::repeat_n(b'x', 64 * 1024));
         let (base, served) = http_server(response).await;
-        let response = HTTP_CLIENT.get(&base).send().await.unwrap();
+        let response = client(&Net::any()).get(&base).send().await.unwrap();
         let e = read_capped(response, 1024).await.unwrap_err();
         assert!(format!("{e:#}").contains("larger than 1024 bytes"), "{e:#}");
         served.await.unwrap();
 
         let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec();
         let (base, served) = http_server(response).await;
-        let response = HTTP_CLIENT.get(&base).send().await.unwrap();
+        let response = client(&Net::any()).get(&base).send().await.unwrap();
         assert_eq!(read_capped(response, 5).await.unwrap(), b"hello");
         served.await.unwrap();
     }

@@ -189,6 +189,7 @@ impl TorrentSwarm {
             start,
             end,
             redirects: w.redirects.clone(),
+            net: self.shared.id.net.clone(),
         };
         let events = self.events_tx.clone();
         tokio::spawn(async move {

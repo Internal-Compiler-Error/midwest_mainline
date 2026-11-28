@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The session at a glance, for the right of the footer: total rates, the DHT, and whether
-  // the router forwards our port.
+  // The session at a glance, for the right of the footer: total rates, the interface
+  // everything is bound to (when one is chosen), the DHT, and whether the router forwards
+  // our port.
   import type { Status } from './api'
   import Flip from './Flip.svelte'
   import { rate } from './format'
@@ -23,6 +24,15 @@
 
 <span class="ml-auto flex gap-4 text-xs text-muted-foreground tabular-nums">
   <span>↓ <Num value={status.download_bps} format={rate} /> ↑ <Num value={status.upload_bps} format={rate} /></span>
+  {#if status.interface}
+    {#if status.interface.up}
+      <span title="all traffic goes through this interface">via {status.interface.name}</span>
+    {:else}
+      <span class="font-medium text-destructive" title="the chosen interface is down: nothing is sent or received until it's back">
+        {status.interface.name} is down
+      </span>
+    {/if}
+  {/if}
   <span title="nodes in the DHT routing table">DHT {#if status.dht_nodes === null}off{:else}<Num value={status.dht_nodes} /> nodes{/if}</span>
   <span title={mappingTitle}>port {status.listen_port} · <Flip text={mapping[0]} /></span>
 </span>

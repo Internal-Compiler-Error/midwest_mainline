@@ -6,6 +6,7 @@
 //! until the socket is up, and a dropped sender for "no uTP, ever". Dials that run before
 //! it's ready just don't try uTP.
 
+use crate::net::Net;
 use crate::settings::{PEER_TIMEOUT, UTP_MAX_CONNECTIONS, UTP_UDP_RECV_BUFFER, UTP_WINDOW};
 use dontfrag::UdpSocketExt;
 use librqbit_utp::{SocketOpts, UtpSocketUdp};
@@ -20,16 +21,25 @@ use tracing::{debug, info, warn};
 pub type UtpWatch = watch::Receiver<Option<Arc<UtpSocketUdp>>>;
 
 /// Binds the uTP socket on the current runtime; its dispatcher stops with `shutdown`.
-pub(crate) fn start(port: u16, shutdown: CancellationToken) -> UtpWatch {
+pub(crate) fn start(port: u16, shutdown: CancellationToken, net: Net) -> UtpWatch {
     let (tx, rx) = watch::channel(None);
+    // the socket is bound to the interface as it was when it was opened; when that changes
+    // the socket is replaced, its connections with it, and the watch has none meanwhile
     tokio::spawn(async move {
-        match bind(port, shutdown).await {
-            Ok(socket) => {
-                info!("uTP on UDP port {}", socket.bind_addr().port());
-                let _ = tx.send(Some(socket));
+        let (tx, net) = (&tx, &net);
+        crate::net::supervise(net.clone(), shutdown, |life| async move {
+            match bind(port, life.clone(), net).await {
+                Ok(socket) => {
+                    info!("uTP on UDP port {}", socket.bind_addr().port());
+                    let _ = tx.send(Some(socket));
+                    life.cancelled().await;
+                    let _ = tx.send(None);
+                }
+                Err(e) => warn!("no uTP: {e:#}"),
             }
-            Err(e) => warn!("no uTP: {e:#}"),
-        }
+            true
+        })
+        .await
     });
     rx
 }
@@ -39,20 +49,21 @@ pub(crate) fn none() -> UtpWatch {
     watch::channel(None).1
 }
 
-async fn bind(port: u16, shutdown: CancellationToken) -> anyhow::Result<Arc<UtpSocketUdp>> {
+async fn bind(port: u16, shutdown: CancellationToken, net: &Net) -> anyhow::Result<Arc<UtpSocketUdp>> {
+    net.require_up()?;
     // dual-stack when the platform allows it, else v4 only; like the TCP listener
     let attempts = [
         SocketAddr::from((crate::defs::BIND_V6, port)),
         SocketAddr::from((crate::defs::BIND_V4, port)),
     ];
     for addr in attempts {
-        match bind_udp(addr) {
+        match bind_udp(addr, net) {
             Ok(udp) => return Ok(UtpSocketUdp::new_with_opts(udp, Default::default(), opts(shutdown))?),
             Err(e) => debug!("couldn't bind uTP on {addr}: {e:#}"),
         }
     }
     warn!("UDP port {port} is taken; uTP is on some free port instead, which inbound peers can't know about");
-    let udp = bind_udp((crate::defs::BIND_V4, 0).into())?;
+    let udp = bind_udp((crate::defs::BIND_V4, 0).into(), net)?;
     Ok(UtpSocketUdp::new_with_opts(udp, Default::default(), opts(shutdown))?)
 }
 
@@ -77,8 +88,9 @@ fn opts(shutdown: CancellationToken) -> SocketOpts {
 /// Binds the UDP socket the way `UtpSocketUdp::new_udp_with_opts` does, except for the
 /// receive buffer: that asks for room for every connection's whole window (gigabytes with our
 /// options), which macOS refuses outright and leaves the small default in place.
-fn bind_udp(addr: SocketAddr) -> anyhow::Result<librqbit_dualstack_sockets::UdpSocket> {
+fn bind_udp(addr: SocketAddr, net: &Net) -> anyhow::Result<librqbit_dualstack_sockets::UdpSocket> {
     let udp = librqbit_dualstack_sockets::UdpSocket::bind_udp(addr, Default::default())?;
+    net.bind_device(socket2::SockRef::from(udp.socket()), addr.is_ipv6())?;
     // path MTU probing needs oversized probes dropped, not fragmented
     let dontfrag = if addr.is_ipv4() {
         udp.socket().set_dontfrag_v4(true)

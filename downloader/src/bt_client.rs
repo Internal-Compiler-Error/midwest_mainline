@@ -6,6 +6,7 @@ use crate::events::{Event, EventBus, PeerSource};
 use crate::external::ExternalAddress;
 use crate::limiter::RateLimiter;
 use crate::lsd::Lsd;
+use crate::net::{Link, Net};
 use crate::peer::PeerSnapshot;
 use crate::portmap::{self, MappingWatch};
 use crate::settings::MAX_INBOUND_HANDSHAKES;
@@ -108,11 +109,14 @@ impl BtClient {
     ) -> Self {
         let swarms = Arc::new(Mutex::new(HashMap::new()));
         let utp = if settings.borrow().utp {
-            utp::start(id.serving.port(), shutdown.clone())
+            utp::start(id.serving.port(), shutdown.clone(), id.net.clone())
         } else {
             utp::none()
         };
-        let port_mapping = if settings.borrow().port_mapping {
+        // Port mapping and local discovery talk to the LAN through sockets of their own (and
+        // of the mapping libraries'), which is exactly what choosing an interface rules out
+        let any_interface = id.net.link() == Link::Any;
+        let port_mapping = if settings.borrow().port_mapping && any_interface {
             let ports = portmap::Ports {
                 peer: id.serving.port(),
                 dht: id.dht.then(|| settings.borrow().dht_port()),
@@ -122,7 +126,11 @@ impl BtClient {
             portmap::none()
         };
         let client = Self {
-            lsd: Arc::new(Lsd::spawn(Arc::downgrade(&swarms), id.serving.port(), shutdown.clone())),
+            lsd: Arc::new(if any_interface {
+                Lsd::spawn(Arc::downgrade(&swarms), id.serving.port(), shutdown.clone())
+            } else {
+                Lsd::off()
+            }),
             id: Arc::new(id),
             swarms,
             adding: Arc::default(),
@@ -135,12 +143,14 @@ impl BtClient {
             events,
             external: ExternalAddress::default(),
         };
-        tokio::spawn(Self::accept_incoming(
-            client.id.clone(),
-            Arc::downgrade(&client.swarms),
-            client.shutdown.clone(),
-            client.events.clone(),
-        ));
+        // the listeners are bound to the interface as it was when they opened, so they're
+        // opened again whenever it changes
+        tokio::spawn({
+            let (id, swarms, events) = (client.id.clone(), Arc::downgrade(&client.swarms), client.events.clone());
+            crate::net::supervise(client.id.net.clone(), client.shutdown.clone(), move |life| {
+                Self::accept_incoming(id.clone(), swarms.clone(), life, events.clone())
+            })
+        });
         tokio::spawn(Self::accept_utp(
             client.id.clone(),
             Arc::downgrade(&client.swarms),
@@ -311,12 +321,15 @@ impl BtClient {
     /// listening port to trackers, so we must actually accept connections on it, not only dial
     /// out). The remote's info hash isn't known until after we read their handshake, so this
     /// reads first and only replies once we've matched it to a torrent we're serving.
+    ///
+    /// Returns whether to try again once the interface changes: yes when nothing could be
+    /// bound, no when the client is gone.
     async fn accept_incoming(
         id: Arc<Identity>,
         swarms: Weak<Mutex<HashMap<InfoHash, TorrentSwarmHandle>>>,
         shutdown: CancellationToken,
         events: EventBus,
-    ) {
+    ) -> bool {
         // one listener per family, the IPv6 one v6-only (see `bind_listener`); with port 0 the
         // IPv4 one takes whatever the IPv6 one got, so there's one port to announce
         let mut port = id.serving.port();
@@ -332,7 +345,7 @@ impl BtClient {
                     "ipv4 peers can't dial us",
                 ),
             };
-            match bind_listener(addr) {
+            match bind_listener(addr, &id.net) {
                 Ok(listener) => {
                     let bound = listener.local_addr().unwrap_or(addr);
                     port = bound.port();
@@ -349,13 +362,13 @@ impl BtClient {
 
         if listeners.is_empty() {
             tracing::error!("failed to bind any inbound listener on port {port}; not accepting inbound connections");
-            return;
+            return true;
         }
 
         loop {
             // the client is gone: nothing to route connections to
             if swarms.strong_count() == 0 {
-                break;
+                return false;
             }
             let (tcp, remote_addr) = tokio::select! {
                 (accepted, _idx, _rest) = select_all(listeners.iter().map(|l| Box::pin(l.accept()))) => match accepted {
@@ -368,14 +381,15 @@ impl BtClient {
                         continue;
                     }
                 },
-                _ = shutdown.cancelled() => break,
+                _ = shutdown.cancelled() => return true,
             };
 
             tokio::spawn(welcome(PeerStream::Tcp(tcp), remote_addr, id.clone(), swarms.clone()));
         }
     }
 
-    /// Like `accept_incoming`, for uTP: waits for the socket, then accepts on it until shutdown.
+    /// Like `accept_incoming`, for uTP: accepts on the socket until shutdown, and on the one
+    /// that replaces it when the interface changes (see `utp::start`).
     async fn accept_utp(
         id: Arc<Identity>,
         swarms: Weak<Mutex<HashMap<InfoHash, TorrentSwarmHandle>>>,
@@ -383,50 +397,61 @@ impl BtClient {
         mut utp: UtpWatch,
         events: EventBus,
     ) {
-        let socket = loop {
-            if let Some(socket) = utp.borrow().clone() {
-                break socket;
-            }
-            tokio::select! {
-                _ = shutdown.cancelled() => return,
-                changed = utp.changed() => if changed.is_err() { return },
-            }
-        };
-        events.emit(Event::Listening {
-            transport: "utp",
-            port: socket.bind_addr().port(),
-        });
         loop {
-            if swarms.strong_count() == 0 {
-                break;
-            }
-            let stream = tokio::select! {
-                accepted = socket.accept() => match accepted {
-                    Ok(stream) => stream,
-                    // the only error is the socket being gone, so retrying would spin
-                    Err(e) => {
-                        if !shutdown.is_cancelled() {
-                            tracing::warn!("no more inbound uTP connections: {e}");
+            let Some(socket) = utp.borrow_and_update().clone() else {
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    changed = utp.changed() => if changed.is_err() { return },
+                }
+                continue;
+            };
+            events.emit(Event::Listening {
+                transport: "utp",
+                port: socket.bind_addr().port(),
+            });
+            loop {
+                if swarms.strong_count() == 0 {
+                    return;
+                }
+                let stream = tokio::select! {
+                    accepted = socket.accept() => match accepted {
+                        Ok(stream) => stream,
+                        // the only error is the socket being gone, so retrying would spin:
+                        // wait for the next one
+                        Err(e) => {
+                            if !shutdown.is_cancelled() {
+                                tracing::warn!("no more inbound uTP connections on this socket: {e}");
+                            }
+                            tokio::select! {
+                                _ = shutdown.cancelled() => return,
+                                changed = utp.changed() => if changed.is_err() { return },
+                            }
+                            break;
+                        }
+                    },
+                    _ = shutdown.cancelled() => return,
+                    changed = utp.changed() => {
+                        if changed.is_err() {
+                            return;
                         }
                         break;
                     }
-                },
-                _ = shutdown.cancelled() => break,
-            };
-            let remote_addr = stream.remote_addr();
-            tokio::spawn(welcome(
-                PeerStream::Utp(stream),
-                remote_addr,
-                id.clone(),
-                swarms.clone(),
-            ));
+                };
+                let remote_addr = stream.remote_addr();
+                tokio::spawn(welcome(
+                    PeerStream::Utp(stream),
+                    remote_addr,
+                    id.clone(),
+                    swarms.clone(),
+                ));
+            }
         }
     }
 }
 
 /// A TCP listener on `addr`. An IPv6 one is v6-only: whether `[::]` also takes IPv4 is up to
 /// the platform (macOS says yes), and one that does holds the port the IPv4 listener needs.
-fn bind_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
+fn bind_listener(addr: SocketAddr, net: &Net) -> std::io::Result<TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
     if addr.is_ipv6() {
@@ -435,6 +460,7 @@ fn bind_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
     // what tokio's own `bind` does on Unix: a restart can rebind while old connections linger
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
+    net.bind_device(socket2::SockRef::from(&socket), addr.is_ipv6())?;
     socket.bind(&addr.into())?;
     socket.listen(1024)?;
     TcpListener::from_std(socket.into())
@@ -655,6 +681,7 @@ mod test {
                 serving: SocketAddr::from(([127, 0, 0, 1], 1)),
                 dht: false,
                 encryption: crate::config::Encryption::Disabled,
+                net: crate::net::Net::any(),
             },
             crate::dht::Dht::none(),
         );
@@ -687,7 +714,7 @@ mod test {
     /// port from the other.
     #[tokio::test]
     async fn listens_on_both_families_at_one_port() {
-        let v6 = bind_listener(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))).unwrap();
+        let v6 = bind_listener(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)), &Net::any()).unwrap();
         assert!(socket2::SockRef::from(&v6).only_v6().unwrap());
         drop(v6);
 
@@ -701,6 +728,7 @@ mod test {
                 serving: SocketAddr::from(([0, 0, 0, 0], port)),
                 dht: false,
                 encryption: crate::config::Encryption::Disabled,
+                net: crate::net::Net::any(),
             },
             crate::dht::Dht::none(),
             bus,

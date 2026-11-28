@@ -7,6 +7,7 @@
 use crate::config::Encryption;
 use crate::defs::Identity;
 use crate::mse;
+use crate::net::Net;
 use crate::wire::{HANDSHAKE_STR, Handshake, V2Support, read_handshake, read_handshake_body, shake_hands};
 use librqbit_utp::{UtpSocketUdp, UtpStream};
 use midwest_mainline::types::InfoHash;
@@ -66,10 +67,10 @@ impl Transport {
         }
     }
 
-    async fn dial(&self, addr: SocketAddr) -> io::Result<PeerStream> {
+    async fn dial(&self, addr: SocketAddr, net: &Net) -> io::Result<PeerStream> {
         match self {
             Transport::Tcp => {
-                let stream = tokio::time::timeout(crate::settings::CONNECT_TIMEOUT, TcpStream::connect(addr))
+                let stream = tokio::time::timeout(crate::settings::CONNECT_TIMEOUT, net.connect(addr))
                     .await
                     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "connect timed out"))??;
                 Ok(PeerStream::Tcp(stream))
@@ -112,9 +113,9 @@ pub(crate) async fn connect(
     let (first, transport) = if hints.utp_only {
         let utp = utp.ok_or_else(|| io::Error::other("holepunch without a uTP socket"))?;
         let transport = Transport::Utp(utp.clone());
-        (transport.dial(addr).await?, transport)
+        (transport.dial(addr, &our_id.net).await?, transport)
     } else {
-        open_transport(addr, utp, hints.prefer_utp).await?
+        open_transport(addr, utp, hints.prefer_utp, &our_id.net).await?
     };
     let policy = match our_id.encryption {
         Encryption::Prefer if hints.plaintext => Encryption::Disabled,
@@ -132,7 +133,7 @@ pub(crate) async fn connect(
             Ok(stream) => stream,
             Err(e) => {
                 tracing::debug!("{addr} didn't take an encrypted opening ({e}); retrying in plaintext");
-                transport.dial(addr).await?
+                transport.dial(addr, &our_id.net).await?
             }
         },
     };
@@ -146,10 +147,11 @@ async fn open_transport(
     addr: SocketAddr,
     utp: Option<&Arc<UtpSocketUdp>>,
     utp_first: bool,
+    net: &Net,
 ) -> io::Result<(PeerStream, Transport)> {
     let Some(utp) = utp else {
         let stream = Transport::Tcp
-            .dial(addr)
+            .dial(addr, net)
             .await
             .map_err(|e| io::Error::other(format!("tcp: {e}")))?;
         return Ok((stream, Transport::Tcp));
@@ -160,7 +162,7 @@ async fn open_transport(
     } else {
         (&Transport::Tcp, &utp)
     };
-    race(addr, first, second, crate::settings::HAPPY_EYEBALLS_DELAY).await
+    race(addr, first, second, crate::settings::HAPPY_EYEBALLS_DELAY, net).await
 }
 
 /// Happy eyeballs (RFC 8305) over two transports: `first` is dialled at once and `second`
@@ -172,9 +174,10 @@ async fn race(
     first: &Transport,
     second: &Transport,
     head_start: Duration,
+    net: &Net,
 ) -> io::Result<(PeerStream, Transport)> {
     let failed = |transport: &Transport, e: io::Error| format!("{}: {e}", transport.name());
-    let mut first_dial = pin!(first.dial(addr));
+    let mut first_dial = pin!(first.dial(addr, net));
     let early_failure = tokio::select! {
         result = &mut first_dial => match result {
             Ok(stream) => return Ok((stream, first.clone())),
@@ -182,7 +185,7 @@ async fn race(
         },
         () = tokio::time::sleep(head_start) => None,
     };
-    let mut second_dial = pin!(second.dial(addr));
+    let mut second_dial = pin!(second.dial(addr, net));
     let (failure, last, last_dial) = match early_failure {
         Some(failure) => (failure, second, second_dial),
         None => tokio::select! {
@@ -302,6 +305,7 @@ mod test {
             serving: (Ipv4Addr::LOCALHOST, 0).into(),
             dht: false,
             encryption,
+            net: Net::any(),
         }
     }
 
@@ -633,7 +637,7 @@ mod test {
         drop(free);
         let client = UtpSocketUdp::new_udp((Ipv4Addr::LOCALHOST, 0).into()).await.unwrap();
         let utp = Transport::Utp(client);
-        let err = race(addr, &Transport::Tcp, &utp, Duration::from_secs(60))
+        let err = race(addr, &Transport::Tcp, &utp, Duration::from_secs(60), &Net::any())
             .await
             .err()
             .unwrap()

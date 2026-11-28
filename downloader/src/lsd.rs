@@ -59,6 +59,13 @@ pub(crate) struct Lsd {
 }
 
 impl Lsd {
+    /// Local discovery that does nothing, for a client that isn't to speak on the LAN.
+    pub fn off() -> Lsd {
+        Lsd {
+            announce_now: Default::default(),
+        }
+    }
+
     pub fn spawn(swarms: Swarms, tcp_port: u16, shutdown: CancellationToken) -> Lsd {
         // tells our own announces apart from another client's on this machine
         let cookie: Arc<str> = format!("{:08x}", rand::rng().random::<u32>()).into();

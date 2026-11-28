@@ -705,3 +705,23 @@ page calls `events_ready` after registering its listener; a resumed torrent's
 exploration bonus and is sent as `null`; a `Lagged` notice keeps the last sequence number. ECharts was chosen over LayerChart (shadcn's pick) because it animates by itself
 and has every chart type needed, and over hand-rolled SVG on the user's "don't reinvent the
 wheel".
+
+# Binding to a network interface, 2026-11-28 (MID-2)
+
+`Settings::interface` names one interface (a VPN's) and every socket is tied to that device
+(`IP_BOUND_IF` on macOS, `SO_BINDTODEVICE` on Linux), not merely to its address: a packet
+leaves through it or isn't sent, so nothing falls back to another interface when it drops.
+`net::Net` is the one place sockets come from, and it rides in `Identity`, which everything
+that dials or announces already has.
+
+- Short-lived sockets (dials, tracker announces, HTTP requests) fail while the interface is
+  down and are retried by whoever wanted them.
+- Long-lived ones (TCP listeners, the uTP socket, the DHT nodes) are bound to a device that
+  may be gone for good once it drops, a tunnel usually coming back as a new device. Their
+  owners run under `net::supervise`, which reopens them whenever the link changes; the uTP and
+  DHT watches hold `None` in between. The interface is polled every 2 s.
+- Port mapping and LSD are off with an interface chosen. They speak to the LAN, the mapping
+  libraries open sockets we can't bind, and a tunnel has no gateway of ours to map on.
+- Not covered: DNS. Tracker and DHT router names go to the system resolver.
+- On macOS a VPN's `utunN` number can differ between connections; the setting names one.
+- Windows has no binding here yet; choosing an interface is refused there, not ignored.

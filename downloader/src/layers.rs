@@ -749,6 +749,7 @@ mod test {
             serving: SocketAddr::from(([127, 0, 0, 1], port)),
             dht: false,
             encryption: crate::config::Encryption::Disabled,
+            net: crate::net::Net::any(),
         };
         let seed_port = free_port();
         let seeder = BtClient::new(identity(seed_port, b"-DL0100-v2-seeder..."), crate::dht::Dht::none());
@@ -887,6 +888,7 @@ mod test {
             serving: SocketAddr::from(([127, 0, 0, 1], 1)),
             dht: false,
             encryption: crate::config::Encryption::Disabled,
+            net: crate::net::Net::any(),
         };
         crate::wire::shake_hands(&mut tcp, &full.info_hash, &us, V2Support::Only)
             .await

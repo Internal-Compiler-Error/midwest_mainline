@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Edits a copy of the settings and saves on OK; the port, the DHT, uTP and port mapping
-  // switches, and the encryption policy only take effect after a restart, which the dialog
-  // says when they changed.
+  // Edits a copy of the settings and saves on OK; the port, the interface, the DHT, uTP and
+  // port mapping switches, and the encryption policy only take effect after a restart, which
+  // the dialog says when they changed.
   import { open } from '@tauri-apps/plugin-dialog'
   import { Button } from '$lib/components/ui/button'
   import * as Dialog from '$lib/components/ui/dialog'
@@ -10,7 +10,7 @@
   import * as Select from '$lib/components/ui/select'
   import { Switch } from '$lib/components/ui/switch'
   import * as api from './api'
-  import type { Settings } from './api'
+  import type { NetworkInterface, Settings } from './api'
 
   const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
 
@@ -20,13 +20,23 @@
   let uploadKib = $state(0)
   let error = $state('')
   let notice = $state('')
+  /// the select's value: an interface's name, or '' for none
+  let boundTo = $state('')
+  let interfaces = $state<NetworkInterface[]>([])
+  /// the chosen one stays on offer while it's down (a VPN that isn't connected right now)
+  let offered = $derived(
+    boundTo && !interfaces.some((i) => i.name === boundTo) ? [...interfaces, { name: boundTo, addresses: [] }] : interfaces,
+  )
+  const describe = (i: NetworkInterface) => (i.addresses.length ? `${i.name} · ${i.addresses[0]}` : `${i.name} · down`)
 
   $effect(() => {
     if (isOpen) {
       error = ''
       notice = ''
+      api.interfaces().then((found) => (interfaces = found))
       api.settings().then((s) => {
         draft = s
+        boundTo = s.interface ?? ''
         downloadKib = Math.round(s.download_limit / 1024)
         uploadKib = Math.round(s.upload_limit / 1024)
       })
@@ -45,6 +55,7 @@
       ...draft,
       download_limit: Math.max(0, downloadKib) * 1024,
       upload_limit: Math.max(0, uploadKib) * 1024,
+      interface: boundTo || null,
     }
     try {
       const restart = await api.updateSettings(settings)
@@ -76,6 +87,23 @@
 
         <Label for="listen-port">Listen port</Label>
         <Input id="listen-port" type="number" min="1" max="65535" bind:value={draft.listen_port} class="h-8 w-28" />
+
+        <Label
+          for="interface"
+          title="Everything is sent through this interface and nothing is while it's down; choose a VPN's so no traffic leaves outside it. Port mapping and local discovery are off with one chosen."
+          >Network interface</Label
+        >
+        <Select.Root type="single" bind:value={boundTo}>
+          <Select.Trigger id="interface" size="sm" class="w-64">
+            {boundTo ? describe(offered.find((i) => i.name === boundTo) ?? { name: boundTo, addresses: [] }) : 'Any (the system chooses)'}
+          </Select.Trigger>
+          <Select.Content>
+            <Select.Item value="" label="Any (the system chooses)" />
+            {#each offered as i (i.name)}
+              <Select.Item value={i.name} label={describe(i)} />
+            {/each}
+          </Select.Content>
+        </Select.Root>
 
         <Label for="dht">DHT</Label>
         <Switch id="dht" bind:checked={draft.dht} />

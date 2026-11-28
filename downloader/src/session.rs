@@ -13,6 +13,7 @@ use crate::defs::Identity;
 use crate::dht::{Dht, DhtWatch};
 use crate::events::{Event, EventBus, Events};
 use crate::feed::{Feed, FeedKey, Found};
+use crate::net::{InterfaceStatus, Net};
 use crate::peer::PeerSnapshot;
 use crate::portmap::MappingState;
 use crate::resume::{
@@ -1378,6 +1379,8 @@ pub struct SessionStatus {
     /// our public address: what the gateway says, else what peers and trackers report
     /// (BEP 10 `yourip`, BEP 24) once two of them agree
     pub external_ip: Option<std::net::IpAddr>,
+    /// the interface all traffic is bound to and whether it's up; `None` when none is chosen
+    pub interface: Option<InterfaceStatus>,
 }
 
 /// The session's side of one torrent; the task that actually runs it holds the other side.
@@ -1511,13 +1514,21 @@ impl Session {
         let lock = lock_data_dir(&config.data_dir)?;
         let rt = Runtime::new()?;
         let port = config.settings.listen_port;
+        let shutdown = CancellationToken::new();
+        let net = {
+            let _on_runtime = rt.enter();
+            match &config.settings.interface {
+                Some(name) => Net::on(name.clone(), shutdown.clone()),
+                None => Net::any(),
+            }
+        };
         let identity = Identity {
             peer_id: config.peer_id,
             serving: std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port).into(),
             dht: config.settings.dht,
             encryption: config.settings.encryption,
+            net: net.clone(),
         };
-        let shutdown = CancellationToken::new();
         let (settings_tx, settings_rx) = watch::channel(config.settings.clone());
         let events = EventBus::new();
         // the client and the DHT node start on whatever runtime is current
@@ -1529,11 +1540,12 @@ impl Session {
                     config.settings.dht_port(),
                     config.settings.dht_read_only,
                     events.clone(),
+                    net,
                 )
             });
             let watch = dht.as_ref().map_or_else(Dht::none, Dht::watch);
             (
-                BtClient::new_with_shutdown(identity, shutdown.clone(), watch, settings_rx, events.clone()),
+                BtClient::new_with_shutdown(identity.clone(), shutdown.clone(), watch, settings_rx, events.clone()),
                 dht,
             )
         };
@@ -1577,6 +1589,12 @@ impl Session {
     /// once; others (the listen port, the DHT switch) at the next start, which is the caller's
     /// to arrange: returns whether any of those changed (see `Settings::restart_needed`).
     pub fn update_settings(&mut self, settings: Settings) -> anyhow::Result<bool> {
+        if let Some(name) = &settings.interface {
+            anyhow::ensure!(
+                crate::net::SUPPORTED,
+                "binding to an interface ({name}) isn't supported on this platform"
+            );
+        }
         settings.save(&self.data_dir)?;
         let restart = settings.restart_needed(&self.settings.borrow());
         self.slots.set_limit(slot_count(&settings));
@@ -1980,6 +1998,7 @@ impl Session {
             listen_port: self.identity.serving.port(),
             port_mapping: port_mapping.clone(),
             external_ip: gateway_ip.or_else(|| self.client.external_address()),
+            interface: self.identity.net.status(),
         }
     }
 
@@ -2514,6 +2533,7 @@ mod test {
             listen_port: 1,
             port_mapping: MappingState::Mapped { external_ip: None },
             external_ip: Some("203.0.113.9".parse().unwrap()),
+            interface: None,
         };
         let s = json(&status);
         assert_eq!(

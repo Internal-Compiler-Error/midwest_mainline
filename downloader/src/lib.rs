@@ -16,6 +16,7 @@ pub mod magnet;
 mod merkle;
 pub mod metadata;
 mod mse;
+pub mod net;
 pub mod paths;
 mod peer;
 pub mod portmap;

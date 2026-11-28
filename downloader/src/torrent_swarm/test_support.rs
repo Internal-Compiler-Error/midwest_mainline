@@ -149,6 +149,7 @@ pub(super) fn shared(settings: crate::config::SettingsWatch) -> Shared {
             serving: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into(),
             dht: false,
             encryption: crate::config::Encryption::Prefer,
+            net: crate::net::Net::any(),
         }),
         dht: crate::dht::Dht::none(),
         utp: crate::utp::none(),

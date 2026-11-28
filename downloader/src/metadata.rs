@@ -512,6 +512,7 @@ mod test {
             serving: "127.0.0.1:0".parse().unwrap(),
             dht: false,
             encryption: crate::config::Encryption::Disabled,
+            net: crate::net::Net::any(),
         }
     }
 

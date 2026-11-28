@@ -150,6 +150,12 @@ fn take_opened(opened: State<Opened>) -> Vec<String> {
     opened.take()
 }
 
+/// The network interfaces the settings dialog offers to bind to.
+#[tauri::command(async)]
+fn interfaces() -> Vec<downloader::net::InterfaceInfo> {
+    downloader::net::interfaces()
+}
+
 #[tauri::command]
 fn settings(app: State<App>) -> Settings {
     app.session().settings()
@@ -288,6 +294,7 @@ fn main() {
             events_ready,
             take_opened,
             settings,
+            interfaces,
             update_settings,
         ])
         // the run driver opens a given bottom pane (console, insights, traces) for its

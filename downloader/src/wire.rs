@@ -636,6 +636,7 @@ mod test {
             serving: "127.0.0.1:0".parse().unwrap(),
             dht,
             encryption: crate::config::Encryption::Disabled,
+            net: crate::net::Net::any(),
         };
 
         let server = tokio::spawn(async move {
@@ -672,6 +673,7 @@ mod test {
             serving: "127.0.0.1:0".parse().unwrap(),
             dht: false,
             encryption: crate::config::Encryption::Disabled,
+            net: crate::net::Net::any(),
         };
         // the acceptor's view, as `bt_client::welcome` has it, and what the dialler ends up with
         async fn open(
@@ -682,7 +684,7 @@ mod test {
         ) -> (Handshake, io::Result<Handshake>) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let id = *identity;
+            let id = identity.clone();
             let server = tokio::spawn(async move {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let theirs = read_handshake(&mut sock).await.unwrap();

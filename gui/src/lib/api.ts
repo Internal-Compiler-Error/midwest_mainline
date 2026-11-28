@@ -129,6 +129,8 @@ export interface Status {
   listen_port: number
   port_mapping: 'off' | 'searching' | 'mapped' | 'unavailable'
   external_ip: string | null
+  /** the interface all traffic is bound to, when one is chosen; nothing is sent while it's down */
+  interface: { name: string; up: boolean } | null
 }
 
 export interface LogChunk {
@@ -174,7 +176,17 @@ export interface Settings {
   port_mapping: boolean
   /** torrents downloading at once, 0 for no limit; seeding doesn't count */
   max_active_downloads: number
+  /** the network interface all traffic is bound to (a VPN's, say); null leaves routing to the system */
+  interface: string | null
 }
+
+/** An interface that's up with an address, for the settings dialog to offer. */
+export interface NetworkInterface {
+  name: string
+  addresses: string[]
+}
+
+export const interfaces = () => invoke<NetworkInterface[]>('interfaces')
 
 export const settings = () => invoke<Settings>('settings')
 /** resolves to whether a restart is needed for everything to take effect */

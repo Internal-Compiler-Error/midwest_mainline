@@ -9,10 +9,10 @@
 //! watch that stays `None` (`Dht::none`).
 
 use crate::events::{Event, EventBus};
+use crate::net::Net;
 use midwest_mainline::dht::DhtSession;
 use midwest_mainline::dht::client::DhtClient;
 use midwest_mainline::types::Family;
-use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -96,10 +96,22 @@ impl Dht {
     /// Starts the nodes on the current tokio runtime, listening on UDP `port` (or any free
     /// port if that one is taken) and keeping their routing tables in the database at `db`.
     /// `read_only` makes them BEP 43 read-only nodes.
-    pub fn start(db: PathBuf, port: u16, read_only: bool, bus: EventBus) -> Dht {
+    pub fn start(db: PathBuf, port: u16, read_only: bool, bus: EventBus, net: Net) -> Dht {
         let (tx, rx) = watch::channel(None);
         let stop = CancellationToken::new();
-        tokio::spawn(run(db, port, read_only, tx, stop.clone(), bus));
+        // the nodes' sockets are bound to the interface as it was when they started; when it
+        // changes the nodes start over on new ones, and the watch has none meanwhile
+        tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                crate::net::supervise(net.clone(), stop, |life| async {
+                    run(db.clone(), port, read_only, &tx, life, bus.clone(), &net).await;
+                    let _ = tx.send(None);
+                    true
+                })
+                .await
+            }
+        });
         Dht {
             handle: rx,
             _stop: stop.drop_guard(),
@@ -130,11 +142,12 @@ async fn run(
     db: PathBuf,
     port: u16,
     read_only: bool,
-    ready: watch::Sender<Option<DhtHandle>>,
+    ready: &watch::Sender<Option<DhtHandle>>,
     stop: CancellationToken,
     bus: EventBus,
+    net: &Net,
 ) {
-    let socket = match bind(port).await {
+    let socket = match bind(port, net) {
         Ok(socket) => socket,
         Err(e) => {
             warn!("no DHT: couldn't bind a UDP socket ({e:#})");
@@ -143,7 +156,7 @@ async fn run(
     };
     let udp_port = socket.local_addr().map(|a| a.port()).unwrap_or(port);
     // the same port for IPv6 where it's free, so peers see one DHT port
-    let socket6 = bind6(udp_port)
+    let socket6 = bind6(udp_port, net)
         .inspect_err(|e| warn!("no IPv6 DHT: couldn't bind an IPv6 UDP socket ({e:#})"))
         .ok();
 
@@ -197,30 +210,24 @@ async fn run(
     let _ = tokio::task::spawn_blocking(move || nodes.iter().for_each(|node| node.flush())).await;
 }
 
-async fn bind(port: u16) -> std::io::Result<UdpSocket> {
-    match UdpSocket::bind(SocketAddrV4::new(crate::defs::BIND_V4, port)).await {
-        Ok(socket) => Ok(socket),
-        Err(e) => {
+fn bind(port: u16, net: &Net) -> std::io::Result<UdpSocket> {
+    net.require_up()?;
+    net.udp(SocketAddrV4::new(crate::defs::BIND_V4, port).into())
+        .or_else(|e| {
             warn!("UDP port {port} is taken ({e}), the DHT node will use any free port");
-            UdpSocket::bind(SocketAddrV4::new(crate::defs::BIND_V4, 0)).await
-        }
-    }
+            net.udp(SocketAddrV4::new(crate::defs::BIND_V4, 0).into())
+        })
 }
 
 /// An IPv6-only UDP socket: the IPv4 traffic belongs to the other node, and on Linux a
 /// dual-stack socket couldn't share the port with it anyway
-fn bind6(port: u16) -> std::io::Result<UdpSocket> {
-    let bind_at = |port: u16| -> std::io::Result<UdpSocket> {
-        let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
-        socket.set_only_v6(true)?;
-        socket.set_nonblocking(true)?;
-        socket.bind(&SocketAddrV6::new(crate::defs::BIND_V6, port, 0, 0).into())?;
-        UdpSocket::from_std(socket.into())
-    };
-    bind_at(port).or_else(|e| {
-        warn!("IPv6 UDP port {port} is taken ({e}), the IPv6 DHT node will use any free port");
-        bind_at(0)
-    })
+fn bind6(port: u16, net: &Net) -> std::io::Result<UdpSocket> {
+    net.require_up()?;
+    net.udp(SocketAddrV6::new(crate::defs::BIND_V6, port, 0, 0).into())
+        .or_else(|e| {
+            warn!("IPv6 UDP port {port} is taken ({e}), the IPv6 DHT node will use any free port");
+            net.udp(SocketAddrV6::new(crate::defs::BIND_V6, 0, 0, 0).into())
+        })
 }
 
 /// The routers' addresses, each name given `within` to resolve: the system resolver has no

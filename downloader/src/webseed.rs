@@ -7,6 +7,7 @@
 //! assembly and hash check as blocks from peers.
 
 use crate::announcer::percent_encode;
+use crate::net::{Http, Net};
 use crate::peer::PeerStatistics;
 use crate::settings::{
     BLOCK_SIZE, WEB_SEED_BACKOFF, WEB_SEED_BACKOFF_MAX, WEB_SEED_CONNECT_TIMEOUT, WEB_SEED_JOBS, WEB_SEED_MAX_RUN,
@@ -20,7 +21,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -29,16 +30,16 @@ use tracing::Instrument;
 
 /// One client for every web seed of every torrent: connections to a host are pooled and kept
 /// alive across requests, and HTTP/2 is negotiated where the server offers it.
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent(concat!("midwest_mainline/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(WEB_SEED_CONNECT_TIMEOUT)
-        .read_timeout(WEB_SEED_READ_TIMEOUT)
-        .pool_idle_timeout(Duration::from_secs(90))
-        .http2_adaptive_window(true)
-        .build()
-        .expect("the HTTP client's configuration is static")
-});
+fn client(net: &Net) -> reqwest::Client {
+    net.http(Http::WebSeed, |builder| {
+        builder
+            .user_agent(concat!("midwest_mainline/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(WEB_SEED_CONNECT_TIMEOUT)
+            .read_timeout(WEB_SEED_READ_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .http2_adaptive_window(true)
+    })
+}
 
 /// A stretch of one file: what one Range request fetches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +117,7 @@ pub(crate) struct Job {
     pub start: u64,
     pub end: u64,
     pub redirects: Arc<Mutex<Redirects>>,
+    pub net: Net,
 }
 
 /// Where a web seed's URLs redirected to last time. A mirror network that redirects every
@@ -259,12 +261,13 @@ impl Job {
         let torrent = self.torrent.clone();
         let base = self.base.clone();
         let redirects = self.redirects.clone();
+        let net = self.net.clone();
         let task = tokio::spawn(
             async move {
                 let span = tracing::Span::current();
                 let mut read = 0u64;
                 let fetched = async {
-                    let mut response = request(&url, range).await?;
+                    let mut response = request(&url, range, &net).await?;
                     if response.url() != &url {
                         redirects
                             .lock()
@@ -329,9 +332,10 @@ impl Drop for AbortOnDrop {
 }
 
 /// One Range request, checked down to its head.
-async fn request(url: &Url, range: FileRange) -> Result<reqwest::Response, Failure> {
+async fn request(url: &Url, range: FileRange, net: &Net) -> Result<reqwest::Response, Failure> {
+    net.require_up().map_err(|e| transient(e.to_string()))?;
     let last = range.offset + range.len - 1;
-    let response = CLIENT
+    let response = client(net)
         .get(url.clone())
         .header(header::RANGE, format!("bytes={}-{last}", range.offset))
         .header(header::ACCEPT_ENCODING, "identity")
@@ -673,6 +677,7 @@ pub(crate) mod test {
             start,
             end,
             redirects: Arc::default(),
+            net: Net::any(),
         };
 
         let mut got = vec![];
@@ -782,6 +787,7 @@ pub(crate) mod test {
             start: 0,
             end: (PIECE + 3000) as u64,
             redirects: Arc::default(),
+            net: Net::any(),
         };
         let mut rebuilt = vec![];
         job.run(|b| {

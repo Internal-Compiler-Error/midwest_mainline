@@ -53,6 +53,9 @@ pub struct Settings {
     /// torrents downloading at once, 0 for no limit; the rest wait their turn (seeding
     /// doesn't count). Applies live, though a running download keeps its place.
     pub max_active_downloads: usize,
+    /// The network interface all traffic is bound to (`utun4`, `wg0`); `None` leaves routing
+    /// to the system. See `net`.
+    pub interface: Option<String>,
 }
 
 impl Default for Settings {
@@ -70,6 +73,7 @@ impl Default for Settings {
             utp: true,
             port_mapping: true,
             max_active_downloads: 0,
+            interface: None,
         }
     }
 }
@@ -95,6 +99,7 @@ impl Settings {
             || self.encryption != before.encryption
             || self.utp != before.utp
             || self.port_mapping != before.port_mapping
+            || self.interface != before.interface
     }
 
     /// `max_peers_per_torrent` with 0 read as no limit
