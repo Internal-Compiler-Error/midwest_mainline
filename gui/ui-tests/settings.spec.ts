@@ -174,6 +174,39 @@ describe('the blocklist in settings', () => {
   })
 })
 
+describe('what closing the window does, in settings', () => {
+  it('is a switch saved as the app shell setting, apart from the session', async () => {
+    await open(state({ shown: ['settings'] }))
+    await $('#quit-on-close').waitForDisplayed()
+    // the label says what closing does, and its title what happens when it's off
+    const label = $('label[for="quit-on-close"]')
+    await expect(label).toHaveText('Quit when the window is closed')
+    await expect(label).toHaveAttribute('title', expect.stringContaining('leaves downloads and seeding running'))
+    await expect($('#quit-on-close')).toHaveAttribute('aria-checked', 'false')
+
+    await $('#quit-on-close').click()
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await viewport(SIZES[0])
+    await $('button=Save').click()
+    await $(DIALOG).waitForDisplayed({ reverse: true })
+    expect(await calls('update_shell_settings')).toEqual([{ settings: { quit_on_close: true } }])
+    const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
+    expect(saved).not.toHaveProperty('quit_on_close')
+
+    // opened again, it shows what was saved; cancelled, nothing is
+    await $('button[title="settings"]').click()
+    await expect($('#quit-on-close')).toHaveAttribute('aria-checked', 'true')
+    await $('#quit-on-close').click()
+    await $('button=Cancel').click()
+    await $(DIALOG).waitForDisplayed({ reverse: true })
+    expect(await calls('update_shell_settings')).toHaveLength(1)
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
+
 describe('the colour scheme in settings', () => {
   /// a scheme file's colour for a base16 slot, as the file has it
   function slot(scheme: string, name: string): string {

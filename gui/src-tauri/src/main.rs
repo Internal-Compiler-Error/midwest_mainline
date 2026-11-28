@@ -11,6 +11,8 @@
 mod chooser;
 mod countries;
 mod opened;
+mod shell;
+mod tray;
 
 use downloader::control::{Control, LogChunk, TorrentRow};
 use downloader::{
@@ -18,6 +20,7 @@ use downloader::{
     TorrentId, data_dir, random_peer_id,
 };
 use opened::Opened;
+use shell::Shell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -344,6 +347,8 @@ fn main() {
             events_ready,
             take_opened,
             settings,
+            shell::shell_settings,
+            shell::update_shell_settings,
             interfaces,
             shown_at_start,
             update_settings,
@@ -373,10 +378,13 @@ fn main() {
                 ));
             }
         })
+        .on_window_event(shell::on_window_event)
         .setup(move |app| {
             chooser::warm(app.handle());
+            app.manage(Shell::load(&data_dir()));
             app.manage(start(logs, telemetry));
             forward_events(app.handle().clone());
+            tray::install(app.handle())?;
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
             let given = sources_from_args(std::env::args(), &cwd);
             if !given.is_empty() {
@@ -395,10 +403,21 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building the tauri application")
         .run(|app, event| {
-            // the session owns a tokio runtime, which must be stopped from a plain thread:
-            // here, on the main thread, once the last window has closed
             match event {
-                RunEvent::ExitRequested { .. } => app.state::<App>().control.shutdown(),
+                // The session owns a tokio runtime, which must be stopped from a plain thread:
+                // here, on the main thread, on the way out. `Exit` and not `ExitRequested`,
+                // which Cmd-Q on macOS never sends.
+                RunEvent::Exit => {
+                    if let Some(app) = app.try_state::<App>() {
+                        app.control.shutdown();
+                    }
+                }
+                // the Dock icon clicked while the window is hidden
+                #[cfg(target_os = "macos")]
+                RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => shell::show_window(app),
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 RunEvent::Opened { urls } => {
                     opened::deliver(app, urls.iter().filter_map(opened::source_from_url).collect());

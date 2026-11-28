@@ -3,12 +3,13 @@
 // state showable (three hundred peers, an IPv6 one among them, a tracker with a seven-digit
 // count) without a swarm that happens to be in it. What it can't show is whether the real
 // session behaves; the end-to-end tests (../e2e) are for that.
-import type { Peer, Settings, Status, TorrentRow } from '../src/lib/api'
+import type { Peer, Settings, ShellSettings, Status, TorrentRow } from '../src/lib/api'
 
 export interface State {
   torrents: TorrentRow[]
   status: Status
   settings: Settings
+  shell: ShellSettings
   interfaces: { name: string; addresses: string[] }[]
   /** `DOWNLOADER_SHOW`: 'settings', 'trackers' */
   shown: string[]
@@ -40,6 +41,11 @@ export function install(initial: string, opening: string) {
     torrents: () => state.torrents,
     status: () => state.status,
     settings: () => state.settings,
+    shell_settings: () => state.shell,
+    update_shell_settings: ({ settings }) => {
+      state.shell = settings
+      return null
+    },
     interfaces: () => state.interfaces,
     shown_at_start: () => state.shown,
     take_opened: () => [],

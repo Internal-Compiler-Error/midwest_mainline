@@ -57,11 +57,7 @@ pub fn deliver(app: &AppHandle, sources: Vec<String>) {
         app.state::<Opened>().0.lock().unwrap().extend(sources);
         let _ = app.emit("opened", ());
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    crate::shell::show_window(app);
 }
 
 #[cfg(test)]

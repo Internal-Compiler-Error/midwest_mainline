@@ -18,7 +18,7 @@
   import MiddleTruncate from './MiddleTruncate.svelte'
   import { MODES, THEMES, theme } from './theme.svelte'
   import ThemePicker from './ThemePicker.svelte'
-  import type { NetworkInterface, Proxy, Settings, Status } from './api'
+  import type { NetworkInterface, Proxy, Settings, ShellSettings, Status } from './api'
 
   const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
 
@@ -33,6 +33,9 @@
     onsaved: (settings: Settings) => void
   } = $props()
   let draft = $state<Settings | null>(null)
+  let shell = $state<ShellSettings | null>(null)
+  /// where the app's icon is, to say so
+  const iconIn = /Mac/.test(navigator.userAgent) ? 'menu bar' : 'tray'
   let downloadKib = $state(0)
   let uploadKib = $state(0)
   let error = $state('')
@@ -82,6 +85,7 @@
       error = ''
       notice = ''
       api.interfaces().then((found) => (interfaces = found))
+      api.shellSettings().then((s) => (shell = s))
       api.settings().then((s) => {
         draft = s
         boundTo = s.interface ?? ''
@@ -149,6 +153,7 @@
       blocked_addresses: [...blocked],
     }
     try {
+      if (shell) await api.updateShellSettings($state.snapshot(shell))
       const restart = await api.updateSettings(settings)
       savedBlocklist = settings.blocklist
       onsaved(settings)
@@ -369,6 +374,15 @@
             {/each}
           </Select.Content>
         </Select.Root>
+
+        {#if shell}
+          <Label
+            for="quit-on-close"
+            title={`When it's off, closing the window leaves downloads and seeding running, and the icon in the ${iconIn} brings the window back, pauses or resumes everything, or quits.`}
+            >Quit when the window is closed</Label
+          >
+          <Switch id="quit-on-close" bind:checked={shell.quit_on_close} />
+        {/if}
 
         <!-- how the window looks is the page's own, not the session's: it takes effect as it's
              chosen, Save or no Save, and Cancel doesn't take it back -->

@@ -6,12 +6,14 @@
         "default",
         {
           "identifier": "e2e",
-          "description": "what WebdriverIO's bridge may call, in an end-to-end test build",
+          "description": "what WebdriverIO's bridge may call, in an end-to-end test build; closing and showing the window for e2e/window.spec.ts",
           "windows": [
             "main"
           ],
           "permissions": [
-            "wdio:default"
+            "wdio:default",
+            "core:window:allow-close",
+            "core:window:allow-show"
           ]
         }
       ]

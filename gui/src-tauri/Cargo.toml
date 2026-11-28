@@ -8,7 +8,7 @@ tauri-build = { version = "2.6.3", features = [] }
 
 [dependencies]
 downloader = { path = "../../downloader" }
-tauri = { version = "2.11.5", features = [] }
+tauri = { version = "2.12.7", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.7.3"
 serde = { version = "1.0.229", features = ["derive"] }
 tauri-plugin-opener = "2.5.5"
@@ -27,11 +27,11 @@ maxminddb = "0.33.0"
 flate2 = "1.1.11"
 reqwest = "0.13.5"
 
-# for the chooser kept from one use to the next (src/chooser.rs)
+# for the chooser kept from one use to the next (src/chooser.rs), and the menu bar's figures (src/tray.rs)
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "block2"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSButton", "NSControl", "NSFont", "NSFontDescriptor", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSString", "NSURL"] }
 
 [features]

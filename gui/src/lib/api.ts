@@ -269,6 +269,15 @@ export const countriesLoad = () => invoke<{ built: number }>('countries_load')
 /** the country of each of `addrs` (a peer's `addr`), as a lower-case ISO code, null for none known */
 export const countriesOf = (addrs: string[]) => invoke<(string | null)[]>('countries_of', { addrs })
 
+/** The app's own settings, apart from the session's: the CLI has no window to close. */
+export interface ShellSettings {
+  /** closing the window quits the app, where otherwise it hides and transfers go on */
+  quit_on_close: boolean
+}
+
+export const shellSettings = () => invoke<ShellSettings>('shell_settings')
+export const updateShellSettings = (settings: ShellSettings) => invoke<void>('update_shell_settings', { settings })
+
 export const isMagnetUri = (s: string) => s.trim().toLowerCase().startsWith('magnet:?')
 
 /** What to call a torrent that isn't added yet: a magnet's `dn`, a .torrent file's name, else nothing. */

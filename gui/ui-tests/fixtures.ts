@@ -40,6 +40,7 @@ export function state(over: Partial<State> = {}): State {
     torrents: [],
     status,
     settings,
+    shell: { quit_on_close: false },
     interfaces: [
       { name: 'en0', addresses: ['192.168.1.20'] },
       { name: 'utun4', addresses: ['10.2.0.2'] },
