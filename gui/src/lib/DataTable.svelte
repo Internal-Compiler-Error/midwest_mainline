@@ -19,7 +19,7 @@
   // A table of live rows: click a header to sort by it (again to flip, once more for no sort), drag a header's right
   // edge to resize the column (the arrow keys move it too), drag the header itself to put the
   // column somewhere else (Alt with the arrow keys does too), right-click the headers to
-  // have the columns back as they came. A table with a `name` keeps its columns' order and
+  // choose which columns show, or to have them all back as they came. A table with a `name` keeps its columns' order and
   // widths from one run to the next. The figures are live; the order is only re-sorted on
   // the shared slow beat (see clock.svelte.ts), so a sort by something that changes doesn't
   // reshuffle the rows under the pointer on every poll.
@@ -52,7 +52,8 @@
   } = $props()
 
   const MIN_WIDTH = 40
-  type Layout = { columns?: { key: string; width: number }[]; sortKey?: string | null; descending?: boolean }
+  type Layout = { columns?: { key: string; width: number; hidden?: boolean }[]; sortKey?: string | null; descending?: boolean }
+  type Kept = Column<T> & { hidden?: boolean }
   function remembered(): Layout {
     try {
       return (name && JSON.parse(localStorage.getItem(`table:${name}`) ?? 'null')) || {}
@@ -61,36 +62,43 @@
     }
   }
 
-  /// The columns as the user left them, in order and width. What was saved is only a
-  /// preference: a column it doesn't know keeps its place, one that's gone is forgotten.
-  function arranged(): Column<T>[] {
-    const fresh = initial.map((c) => ({ ...c }))
+  /// The columns as the user left them: in order, width, and whether they show at all. What
+  /// was saved is only a preference: a column it doesn't know keeps its place, one that's
+  /// gone is forgotten.
+  function arranged(): Kept[] {
+    const fresh: Kept[] = initial.map((c) => ({ ...c }))
     try {
       const saved = remembered().columns ?? []
       const place = new Map(saved.map((s, i) => [s.key, i]))
       for (const col of fresh) {
-        const width = saved[place.get(col.key) ?? -1]?.width
-        if (typeof width === 'number' && width >= MIN_WIDTH) col.width = width
+        const was = saved[place.get(col.key) ?? -1]
+        if (typeof was?.width === 'number' && was.width >= MIN_WIDTH) col.width = was.width
+        col.hidden = was?.hidden === true
       }
+      // a table of no columns is no use to anyone, whatever was saved
+      if (fresh.every((c) => c.hidden)) for (const col of fresh) col.hidden = false
       // a stable sort: the unknown ones stay where the table has them, among the known
       return fresh.sort((a, b) => (place.get(a.key) ?? fresh.indexOf(a)) - (place.get(b.key) ?? fresh.indexOf(b)))
     } catch {
       return fresh
     }
   }
-  let columns = $state(untrack(arranged))
+  /// every column the table has, in the user's order
+  let every = $state(untrack(arranged))
+  /// the ones that show
+  let columns = $derived(every.filter((c) => !c.hidden))
 
-  /// whether the columns are in the order and of the widths the table came with
-  let asGiven = $derived(columns.every((c, i) => c.key === initial[i]?.key && c.width === initial[i].width))
+  /// whether the columns are all showing, in the order and of the widths the table came with
+  let asGiven = $derived(every.every((c, i) => !c.hidden && c.key === initial[i]?.key && c.width === initial[i].width))
   function restore() {
-    columns = initial.map((c) => ({ ...c }))
+    every = initial.map((c) => ({ ...c }))
   }
 
   let sortKey = $state<string | null>(untrack(() => remembered().sortKey ?? null))
   let descending = $state(untrack(() => remembered().descending ?? true))
 
   $effect(() => {
-    const layout = JSON.stringify({ columns: columns.map(({ key, width }) => ({ key, width })), sortKey, descending } satisfies Layout)
+    const layout = JSON.stringify({ columns: every.map(({ key, width, hidden }) => ({ key, width, hidden })), sortKey, descending } satisfies Layout)
     if (!name) return
     try {
       localStorage.setItem(`table:${name}`, layout)
@@ -258,8 +266,10 @@
     const from = columns.findIndex((c) => c.key === col.key)
     const to = Math.max(0, Math.min(columns.length - 1, from + by))
     if (to === from) return
-    const [taken] = columns.splice(from, 1)
-    columns.splice(to, 0, taken)
+    // among all the columns, hidden ones too, it goes to the far side of the one it lands on
+    const onto = columns[to]
+    const [taken] = every.splice(every.indexOf(columns[from]), 1)
+    every.splice(every.indexOf(onto) + (to > from ? 1 : 0), 0, taken)
   }
 
   /// A header dragged carries its column, anywhere in the window: only how far sideways
@@ -402,6 +412,19 @@
       </Table.Body>
     </Table.Root>
     <ContextMenu.Content>
+      <!-- in the order the table came with, so a column is found where it was last time
+           however the table has been arranged since; the last one showing can't be hidden -->
+      {#each initial as { key, label } (key)}
+        {@const col = every.find((c) => c.key === key)}
+        {#if col}
+          <ContextMenu.CheckboxItem
+            checked={!col.hidden}
+            disabled={!col.hidden && columns.length === 1}
+            onCheckedChange={(show) => (col.hidden = !show)}>{label}</ContextMenu.CheckboxItem
+          >
+        {/if}
+      {/each}
+      <ContextMenu.Separator />
       <ContextMenu.Item disabled={asGiven} onclick={restore}>Reset columns</ContextMenu.Item>
     </ContextMenu.Content>
   </ContextMenu.Root>

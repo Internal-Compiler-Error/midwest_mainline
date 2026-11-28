@@ -222,7 +222,28 @@ describe('the main window', () => {
     await $$(`${panel} th`)[0].waitForDisplayed()
     expect(await labels()).toEqual(arranged)
 
-    // a right click on the headers offers the columns back as they came; the sort is left alone
+    // a right click on the headers lists the columns, each to be shown or not; the menu stays
+    // open for more than one, and what's hidden stays hidden after a restart
+    const shows = (label: string) => $(`[role="menuitemcheckbox"]*=${label}`)
+    await header('Status').click({ button: 'right' })
+    await shows('Leechers').click()
+    await shows('Completed').click()
+    await expect(shows('Completed')).toHaveAttribute('aria-checked', 'false')
+    await browser.keys('Escape')
+    const fewer = arranged.filter((label) => label !== 'Leechers' && label !== 'Completed')
+    expect(await labels()).toEqual(fewer)
+    expect(await $$(`${panel} tbody tr:first-child td`).length).toBe(fewer.length)
+    await browser.refresh()
+    await $$(`${panel} th`)[0].waitForDisplayed()
+    expect(await labels()).toEqual(fewer)
+
+    // shown again, a column is where it was
+    await header('Status').click({ button: 'right' })
+    await shows('Leechers').click()
+    await browser.keys('Escape')
+    expect(await labels()).toEqual(arranged.filter((label) => label !== 'Completed'))
+
+    // the same menu offers the columns back as they came, all of them; the sort is left alone
     await header('Status').click({ button: 'right' })
     await $('[role="menuitem"]*=Reset columns').click()
     expect(await labels()).toEqual(original.map((label) => (label === 'Peers' ? 'Peers ▼' : label)))
