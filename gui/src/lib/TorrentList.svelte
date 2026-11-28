@@ -110,6 +110,7 @@
   {columns}
   selected={selected === null ? null : String(selected)}
   onrow={(t) => onselect(t.id)}
+  many
   class="[&_tbody_td]:pb-5"
   actionsWidth={36}
 >
@@ -136,7 +137,27 @@
       {#if secs !== null}{wait(secs)}{/if}
     {/if}
   {/snippet}
-  {#snippet menu(t)}
+  {#snippet menu(t, group)}
+    {#if group.length > 1}
+      <!-- several picked: what can be done to them all at once, each to the ones it applies to -->
+      {@const running = group.filter((t) => t.kind === 'downloading' || t.kind === 'queued')}
+      {@const stopped = group.filter((t) => t.kind === 'paused')}
+      {@const known = group.filter(isKnown)}
+      {#if running.length > 0}
+        <ContextMenu.Item onclick={() => running.forEach((t) => onpause(t.id))}>Pause {running.length}</ContextMenu.Item>
+      {/if}
+      {#if stopped.length > 0}
+        <ContextMenu.Item onclick={() => stopped.forEach((t) => onunpause(t.id))}>Resume {stopped.length}</ContextMenu.Item>
+      {/if}
+      {#if known.length > 0}
+        <ContextMenu.Item onclick={() => known.forEach((t) => onrecheck(t.id))}>Check files again</ContextMenu.Item>
+      {/if}
+      <ContextMenu.Separator />
+      <ContextMenu.Item onclick={() => group.forEach((t) => onremove(t.id, false))}>Remove {group.length}, keep files</ContextMenu.Item>
+      <ContextMenu.Item variant="destructive" onclick={() => group.forEach((t) => onremove(t.id, true))}
+        >Remove {group.length} and delete files</ContextMenu.Item
+      >
+    {:else}
     {#if t.kind === 'downloading' || t.kind === 'queued'}
       <ContextMenu.Item onclick={() => onpause(t.id)}>Pause</ContextMenu.Item>
     {:else if t.kind === 'paused'}
@@ -161,6 +182,7 @@
     {/if}
     <ContextMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</ContextMenu.Item>
     <ContextMenu.Item variant="destructive" onclick={() => onremove(t.id, true)}>Remove and delete files</ContextMenu.Item>
+    {/if}
   {/snippet}
   <!-- A torrent's progress, along the foot of its row from one end of the table to the other:
        how far each has got shows down the whole list at a glance, whichever columns are there

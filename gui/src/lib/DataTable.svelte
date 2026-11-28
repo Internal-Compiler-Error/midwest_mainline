@@ -41,6 +41,7 @@
     onrow,
     rowTitle,
     selected,
+    many = false,
     actions,
     actionsWidth = 0,
     foot,
@@ -61,6 +62,10 @@
     /** The key of the row that's selected, for a table that has one: its rows are then
      * walked with the arrow keys, each step calling `onrow`. */
     selected?: string | null
+    /** Whether several rows can be picked at once, for the row menu to be about all of them:
+     * Ctrl (Cmd on a Mac) with a click adds a row or takes it out, Shift with a click takes
+     * every row from the last one clicked to this, and Ctrl with A takes them all. */
+    many?: boolean
     /** buttons at the end of each row, in a column of `actionsWidth` that is no column to
      * sort by, drag or hide */
     actions?: Snippet<[T]>
@@ -69,7 +74,7 @@
     foot?: Snippet<[T]>
     actionsWidth?: number
     /** the items of the menu a right click on a row opens, for a table whose rows have one */
-    menu?: Snippet<[T]>
+    menu?: Snippet<[T, T[]]>
     class?: string
   } = $props()
 
@@ -199,6 +204,40 @@
   let menuKey = $state<string | null>(null)
   let menuRow = $derived(rows.find((row) => rowKey(row) === menuKey))
 
+  /// The rows picked together (see `many`), by key. One row alone isn't a pick: that's the
+  /// selected row, which is the owner's to say.
+  let picked = $state<string[]>([])
+  /// where a Shift click's stretch starts: the last row clicked without it
+  let anchor: string | null = null
+  // a row that's gone is no longer picked
+  $effect(() => {
+    const here = new Set(rows.map(rowKey))
+    if (untrack(() => picked).some((key) => !here.has(key))) picked = untrack(() => picked).filter((key) => here.has(key))
+  })
+  /// the rows a menu opened on `row` is about: all the picked ones if it's among them
+  const group = (row: T) => (picked.length > 1 && picked.includes(rowKey(row)) ? shown.filter((r) => picked.includes(rowKey(r))) : [row])
+
+  function rowClick(e: MouseEvent, row: T) {
+    const key = rowKey(row)
+    if (many && (e.ctrlKey || e.metaKey)) {
+      // the selected row is the first of a pick that starts from it
+      const from = picked.length > 0 ? picked : selected ? [selected] : []
+      picked = from.includes(key) ? from.filter((k) => k !== key) : [...from, key]
+      anchor = key
+      return
+    }
+    if (many && e.shiftKey) {
+      const keys = shown.map(rowKey)
+      const start = keys.indexOf(anchor ?? selected ?? key)
+      const [from, to] = [Math.min(start < 0 ? keys.indexOf(key) : start, keys.indexOf(key)), Math.max(start, keys.indexOf(key))]
+      picked = keys.slice(from, to + 1)
+      return
+    }
+    picked = []
+    anchor = key
+    onrow?.(row)
+  }
+
   /// the room there is for the table
   let room = $state(0)
   let width = $derived(columns.reduce((sum, c) => sum + c.width, 0))
@@ -229,6 +268,15 @@
   function rowKeydown(e: KeyboardEvent & { currentTarget: HTMLElement }, at: number) {
     // not for a key pressed in one of the row's own buttons
     if (selected === undefined || e.target !== e.currentTarget) return
+    if (many && e.key === 'a' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      picked = shown.map(rowKey)
+      return
+    }
+    if (many && e.key === 'Escape' && picked.length > 0) {
+      picked = []
+      return
+    }
     if (e.key === 'Enter') return onrow?.(shown[at])
     const step = STEPS[e.key]
     if (!step) return
@@ -501,9 +549,14 @@
       in:fade={{ duration: ROW_GLIDE }}
       out:fade={{ duration: ROW_GLIDE * 0.6 }}
       title={onrow && rowTitle}
-      data-state={selected !== undefined && rowKey(row) === selected ? 'selected' : undefined}
+      data-state={(picked.length > 1 ? picked.includes(rowKey(row)) : selected !== undefined && rowKey(row) === selected) ? 'selected' : undefined}
+      aria-selected={many ? picked.includes(rowKey(row)) || (picked.length === 0 && rowKey(row) === selected) : undefined}
       tabindex={selected === undefined ? undefined : rowKey(row) === tabStop ? 0 : -1}
-      onclick={() => onrow?.(row)}
+      onclick={(e: MouseEvent) => rowClick(e, row)}
+      onmousedown={(e: MouseEvent) => {
+        // a click that picks rows mustn't sweep up their text on its way
+        if (many && (e.shiftKey || e.ctrlKey || e.metaKey)) e.preventDefault()
+      }}
       oncontextmenu={() => (menuKey = rowKey(row))}
       onkeydown={(e: KeyboardEvent & { currentTarget: HTMLElement }) => rowKeydown(e, at)}
     >
@@ -596,7 +649,7 @@
             {/snippet}
           </ContextMenu.Trigger>
           <ContextMenu.Content class="w-max">
-            {#if menuRow}{@render menu(menuRow)}{/if}
+            {#if menuRow}{@render menu(menuRow, group(menuRow))}{/if}
           </ContextMenu.Content>
         </ContextMenu.Root>
       {:else}
