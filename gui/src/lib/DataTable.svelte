@@ -18,7 +18,8 @@
 <script lang="ts" generics="T">
   // A table of live rows: click a header to sort by it (again to flip, once more for no sort;
   // several can be sorted by at once, the leftmost deciding first), drag a header's right
-  // edge to resize the column (the arrow keys move it too), drag the header itself to put the
+  // edge to resize the column against the next one (the arrow keys move it too; with Shift
+  // held the drag resizes the column alone), drag the header itself to put the
   // column somewhere else (Alt with the arrow keys does too), right-click the headers to
   // choose which columns show, or to have them all back as they came. A table with a `name` keeps its columns' order and
   // widths from one run to the next. The figures are live; the order is only re-sorted on
@@ -264,9 +265,39 @@
     resizing = col.key
     const startX = e.clientX
     const startStretch = stretch
-    const start = [col.width, columns[columns.indexOf(col) + 1]?.width ?? 0] as const
+    const index = columns.indexOf(col)
+    const next = columns[index + 1]
+    const start = [col.width, next?.width ?? 0] as const
+    // With Shift held the drag changes this column's width alone, and the others keep what
+    // they ask for. In a table stretched to fill its room that isn't the same as keeping
+    // their places: widening one takes room from all the others in proportion, so every
+    // edge drifts a little and the dragged one moves by less than the width does. The width
+    // that still puts the edge under the pointer, at x, comes from
+    // fill * (before + w) / (others + w) = x.
+    const fill = room - actionsWidth
+    const before = columns.slice(0, index).reduce((sum, c) => sum + c.width, 0)
+    const others = width - start[0]
+    const edge = (before + start[0]) * startStretch
+    const alone = (dx: number) => {
+      const x = edge + dx
+      let w = x - before
+      if (!next) {
+        // the last one's edge is the table's, which stays put while there's room to spare
+        w = start[0] + dx / startStretch
+      } else if (x < fill) {
+        const stretched = (x * others - fill * before) / (fill - x)
+        if (others + stretched < fill) w = stretched
+      }
+      return Math.max(MIN_WIDTH / startStretch, w)
+    }
     // the widths are what the columns ask for; on screen each is `stretch` times that
-    const move = (m: PointerEvent) => widen(col, (m.clientX - startX) / startStretch, start)
+    const move = (m: PointerEvent) => {
+      const dx = m.clientX - startX
+      if (!m.shiftKey) return widen(col, dx / startStretch, start)
+      // from the widths the drag began with, whichever way it has been going so far
+      if (next) next.width = start[1]
+      col.width = alone(dx)
+    }
     const stop = () => {
       resizing = null
       window.removeEventListener('pointermove', move)

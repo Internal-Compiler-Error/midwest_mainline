@@ -155,6 +155,18 @@ describe('the main window', () => {
     await browser.keys(['ArrowRight', 'ArrowRight'])
     expect(await set()).toBeCloseTo(dragged + 20, 5)
 
+    // With Shift held the drag is this column's alone: the next keeps the width it asks for
+    // (and every column drifts a little, as they share the room again), and the edge is
+    // still under the pointer.
+    const after = $$(`${panel} th`)[1].$('[role="separator"]')
+    const [mine, theirs, shown] = [await set(), Number(await after.getAttribute('aria-valuenow')), await width()]
+    await browser.action('key').down('').perform(true)
+    await edge.dragAndDrop({ x: 60, y: 0 })
+    await browser.action('key').up('').perform()
+    expect(Number(await after.getAttribute('aria-valuenow'))).toBeCloseTo(theirs, 5)
+    expect(await set()).toBeGreaterThan(mine)
+    expect(Math.abs((await width()) - (shown + 60))).toBeLessThan(1.5)
+
     for (const size of SIZES) {
       await viewport(size)
       expect(await layoutProblems(panel)).toEqual([])
