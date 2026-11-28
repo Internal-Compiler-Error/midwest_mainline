@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>downloader</title>
+    <!-- the colour scheme, put on before anything is drawn (see src/lib/theme.svelte.ts) -->
+    <script>
+      try {
+        const theme = localStorage.getItem('mode-watcher-theme')
+        if (theme) document.documentElement.dataset.theme = theme
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

@@ -1,0 +1,14 @@
+# Colour schemes
+
+Other people's definitions of the colour schemes the app offers, kept as their authors
+publish them. `../themes.vite.ts` turns them into the app's stylesheet at build time; nothing
+here is edited by hand.
+
+| Folder | From | Licence |
+| --- | --- | --- |
+| `base16/` | [tinted-theming/schemes](https://github.com/tinted-theming/schemes), `base16/` on the `spec-0.11` branch | MIT (`base16/LICENSE`) |
+| `tweakcn/` | [jnsahaj/tweakcn](https://github.com/jnsahaj/tweakcn), `public/r/registry.json` | Apache-2.0 (`tweakcn/LICENSE`) |
+
+To add a base16 scheme, drop its `.yaml` (and its light or dark twin) into `base16/` and add
+a line to `SCHEMES` in `themes.vite.ts`. To update tweakcn's themes, replace `registry.json`
+with the current one.

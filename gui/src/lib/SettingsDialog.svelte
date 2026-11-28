@@ -10,6 +10,7 @@
   import { Switch } from '$lib/components/ui/switch'
   import * as api from './api'
   import Limit from './Limit.svelte'
+  import { GROUPS, MODES, THEMES, theme } from './theme.svelte'
   import type { NetworkInterface, Proxy, Settings } from './api'
 
   const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
@@ -198,6 +199,39 @@
           <Select.Content>
             {#each Object.entries(ENCRYPTION) as [value, label] (value)}
               <Select.Item {value} {label} />
+            {/each}
+          </Select.Content>
+        </Select.Root>
+
+        <!-- how the window looks is the page's own, not the session's: it takes effect as it's
+             chosen, Save or no Save, and Cancel doesn't take it back -->
+        <Label for="theme">Colour scheme</Label>
+        <Select.Root type="single" bind:value={theme.current}>
+          <Select.Trigger id="theme" size="sm" class="w-48 max-w-full min-w-0">
+            <span class="truncate">{THEMES.find((t) => t.id === theme.current)?.name}</span>
+          </Select.Trigger>
+          <!-- there are dozens: the list is as tall as the window allows and scrolls, under a
+               heading for each kind -->
+          <Select.Content class="max-h-[min(24rem,var(--bits-select-content-available-height))]">
+            {#each GROUPS as group (group)}
+              <Select.Group>
+                {#if group}<Select.GroupHeading>{group}</Select.GroupHeading>{/if}
+                {#each THEMES.filter((t) => t.group === group) as { id, name } (id)}
+                  <Select.Item value={id} label={name} />
+                {/each}
+              </Select.Group>
+            {/each}
+          </Select.Content>
+        </Select.Root>
+
+        <Label for="mode" title={theme.only ? `this scheme comes in a ${theme.only} form only` : undefined}>Appearance</Label>
+        <Select.Root type="single" bind:value={theme.mode} disabled={theme.only !== null}>
+          <Select.Trigger id="mode" size="sm" class="w-48 max-w-full min-w-0">
+            <span class="truncate">{MODES.find(([id]) => id === (theme.only ?? theme.mode))?.[1]}</span>
+          </Select.Trigger>
+          <Select.Content>
+            {#each MODES as [id, label] (id)}
+              <Select.Item value={id} {label} />
             {/each}
           </Select.Content>
         </Select.Root>

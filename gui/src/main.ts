@@ -1,6 +1,8 @@
 import { mount } from 'svelte'
 import { invoke } from '@tauri-apps/api/core'
 import './app.css'
+// after the app's own colours, which a scheme's take the place of
+import 'virtual:themes.css'
 import App from './App.svelte'
 
 // the webview's console is invisible from outside; a front-end error goes to the backend's

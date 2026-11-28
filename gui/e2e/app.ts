@@ -52,6 +52,8 @@ export async function choose(trigger: string, option: string) {
   const highlighted = () =>
     browser.execute(() => document.querySelector('[role="option"][data-highlighted]')?.textContent?.trim() ?? null)
   const options = await $$('[role="option"]').length
+  // from the top: the list opens on the option that's chosen, and the one wanted may be above it
+  await browser.keys('Home')
   for (let moved = 0; (await highlighted()) !== option; moved++) {
     if (moved > options) throw new Error(`${trigger} has no option "${option}"`)
     await browser.keys('ArrowDown')

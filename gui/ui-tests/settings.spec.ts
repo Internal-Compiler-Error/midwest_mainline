@@ -1,8 +1,9 @@
 // The settings dialog's limits: each is a switch for whether there is one and a figure while
-// there is, and nobody is asked to type a 0 to mean none.
-import { SIZES, layoutProblems } from '../e2e/app'
+// there is, and nobody is asked to type a 0 to mean none. And its colour schemes.
+import { readFileSync } from 'node:fs'
+import { SIZES, choose, layoutProblems } from '../e2e/app'
 import type { Settings } from '../src/lib/api'
-import { calls, open, trouble, viewport } from './backend'
+import { calls, open, reload, trouble, viewport } from './backend'
 import { settings, state } from './fixtures'
 
 const DIALOG = '[role="dialog"]'
@@ -45,5 +46,95 @@ describe('the limits in settings', () => {
     const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
     expect(saved).toMatchObject({ max_active_downloads: 5, download_limit: 0, upload_limit: 0, max_peers_per_torrent: 0, seed_ratio_limit: 0.1 })
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
+
+describe('the colour scheme in settings', () => {
+  /// a scheme file's colour for a base16 slot, as the file has it
+  function slot(scheme: string, name: string): string {
+    const text = readFileSync(new URL(`../schemes/base16/${scheme}.yaml`, import.meta.url), 'utf8')
+    return new RegExp(`^\\s*${name}:\\s*"(#[0-9a-fA-F]{6})"`, 'm').exec(text)![1].toLowerCase()
+  }
+  const worn = () =>
+    browser.execute(() => ({
+      theme: document.documentElement.dataset.theme ?? '',
+      dark: document.documentElement.classList.contains('dark'),
+      background: getComputedStyle(document.documentElement).getPropertyValue('--background').trim(),
+      lead: getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(),
+    }))
+
+  it('is worn as soon as it is chosen, in the light or dark form asked for, and after a restart', async () => {
+    await open(state({ shown: ['settings'] }))
+    await $('#theme').waitForDisplayed()
+    await choose('#mode', 'Dark')
+
+    // the colours are the scheme file's own: its background, and its orange to lead (not the
+    // blue that leads most schemes, which Gruvbox isn't)
+    await choose('#theme', 'Gruvbox')
+    expect(await worn()).toEqual({ theme: 'gruvbox', dark: true, background: slot('gruvbox-dark', 'base00'), lead: slot('gruvbox-dark', 'base09') })
+    await choose('#mode', 'Light')
+    expect(await worn()).toEqual({ theme: 'gruvbox', dark: false, background: slot('gruvbox-light', 'base00'), lead: slot('gruvbox-light', 'base09') })
+
+    // a scheme that comes dark only is dark whatever was asked, and can't be asked otherwise
+    await choose('#theme', 'Dracula')
+    expect(await worn()).toMatchObject({ theme: 'dracula', dark: true, background: slot('dracula', 'base00') })
+    await expect($('#mode')).toBeDisabled()
+
+    // none of this waits for Save: it's still there after a restart with the dialog cancelled
+    await $('button=Cancel').click()
+    await reload()
+    expect(await worn()).toMatchObject({ theme: 'dracula', dark: true, background: slot('dracula', 'base00') })
+    expect(await calls('update_settings')).toEqual([])
+
+    // and the app's own colours are a choice like the rest (the dialog is up again: this
+    // window was started with it showing)
+    await $('#theme').waitForDisplayed()
+    await choose('#theme', 'Default')
+    expect((await worn()).theme).toBe('')
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('has every scheme the build was given, each readable in both forms', async () => {
+    await open(state({ shown: ['settings'] }))
+    await $('#theme').click()
+    await $('[role="listbox"]').waitForDisplayed()
+    // the app's own, the programmers' schemes under their heading, then the designed themes
+    const offered = await $$('[role="option"]').map(async (option) => [await option.getAttribute('data-value'), await option.getText()])
+    expect(offered.slice(0, 9).map(([, name]) => name)).toEqual(['Default', 'Gruvbox', 'Solarized', 'Nord', 'Catppuccin', 'Dracula', 'Tokyo Night', 'One', 'Rosé Pine'])
+    expect(offered.length).toBeGreaterThan(40)
+    await expect($('[role="listbox"]')).toHaveText(expect.stringContaining('Colour schemes'))
+    await browser.keys('Escape')
+    await $('[role="listbox"]').waitForDisplayed({ reverse: true })
+
+    // Each, in each form, with its text against its background by WCAG's measure, where 4.5
+    // to 1 is the bar for body text. Put on directly and not through the list: there are
+    // dozens, and the colours are the stylesheet's whichever way the attribute got there.
+    const dim = await browser.execute((ids) => {
+      const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+      const rgb = (name: string) => {
+        probe.clearRect(0, 0, 1, 1)
+        probe.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(name)
+        probe.fillRect(0, 0, 1, 1)
+        return [...probe.getImageData(0, 0, 1, 1).data].slice(0, 3)
+      }
+      const light = (c: number[]) =>
+        c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+      const found: string[] = []
+      for (const id of ids) {
+        for (const dark of [false, true]) {
+          document.documentElement.dataset.theme = id === 'default' ? '' : id
+          document.documentElement.classList.toggle('dark', dark)
+          const [text, back] = [light(rgb('--foreground')), light(rgb('--background'))]
+          const ratio = (Math.max(text, back) + 0.05) / (Math.min(text, back) + 0.05)
+          if (ratio < 4.5) found.push(`${id} (${dark ? 'dark' : 'light'}): ${ratio.toFixed(2)} to 1`)
+        }
+      }
+      return found
+    }, offered.map(([id]) => id!))
+    expect(dim).toEqual([])
   })
 })
