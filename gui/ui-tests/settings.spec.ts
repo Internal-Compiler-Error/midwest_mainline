@@ -62,6 +62,16 @@ describe('the colour scheme in settings', () => {
       background: getComputedStyle(document.documentElement).getPropertyValue('--background').trim(),
       lead: getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(),
     }))
+  /// the schemes' previews, laid out in the picker that the settings' button opens
+  const preview = (id: string) => $(`button[data-theme="${id}"]`)
+  /// Puts a scheme on by its preview, and shuts the picker again.
+  async function wear(id: string) {
+    await $('#theme').click()
+    await preview(id).waitForDisplayed()
+    await preview(id).click()
+    await browser.keys('Escape')
+    await preview(id).waitForDisplayed({ reverse: true })
+  }
 
   it('is worn as soon as it is chosen, in the light or dark form asked for, and after a restart', async () => {
     await open(state({ shown: ['settings'] }))
@@ -70,13 +80,13 @@ describe('the colour scheme in settings', () => {
 
     // the colours are the scheme file's own: its background, and its orange to lead (not the
     // blue that leads most schemes, which Gruvbox isn't)
-    await choose('#theme', 'Gruvbox')
+    await wear('gruvbox')
     expect(await worn()).toEqual({ theme: 'gruvbox', dark: true, background: slot('gruvbox-dark', 'base00'), lead: slot('gruvbox-dark', 'base09') })
     await choose('#mode', 'Light')
     expect(await worn()).toEqual({ theme: 'gruvbox', dark: false, background: slot('gruvbox-light', 'base00'), lead: slot('gruvbox-light', 'base09') })
 
     // a scheme that comes dark only is dark whatever was asked, and can't be asked otherwise
-    await choose('#theme', 'Dracula')
+    await wear('dracula')
     expect(await worn()).toMatchObject({ theme: 'dracula', dark: true, background: slot('dracula', 'base00') })
     await expect($('#mode')).toBeDisabled()
 
@@ -89,7 +99,7 @@ describe('the colour scheme in settings', () => {
     // and the app's own colours are a choice like the rest (the dialog is up again: this
     // window was started with it showing)
     await $('#theme').waitForDisplayed()
-    await choose('#theme', 'Default')
+    await wear('default')
     expect((await worn()).theme).toBe('')
     for (const size of SIZES) {
       await viewport(size)
@@ -101,14 +111,32 @@ describe('the colour scheme in settings', () => {
   it('has every scheme the build was given, each readable in both forms', async () => {
     await open(state({ shown: ['settings'] }))
     await $('#theme').click()
-    await $('[role="listbox"]').waitForDisplayed()
+    await preview('gruvbox').waitForDisplayed()
     // the app's own, the programmers' schemes under their heading, then the designed themes
-    const offered = await $$('[role="option"]').map(async (option) => [await option.getAttribute('data-value'), await option.getText()])
+    const offered = await $$('button[data-theme]').map(async (card) => [await card.getAttribute('data-theme'), await card.getText()])
     expect(offered.slice(0, 9).map(([, name]) => name)).toEqual(['Default', 'Gruvbox', 'Solarized', 'Nord', 'Catppuccin', 'Dracula', 'Tokyo Night', 'One', 'Rosé Pine'])
     expect(offered.length).toBeGreaterThan(40)
-    await expect($('[role="listbox"]')).toHaveText(expect.stringContaining('Colour schemes'))
+    const picker = '[role="dialog"]:has(button[data-theme])'
+    await expect($(picker)).toHaveText(expect.stringContaining('Colour schemes'))
+
+    // A preview is in its scheme's colours whatever the page is wearing, the app's own
+    // included; the one in use is marked, and a click on another puts that one on.
+    const own = (id: string) => browser.execute((id) => getComputedStyle(document.querySelector(`button[data-theme="${id}"]`)!).getPropertyValue('--background').trim(), id)
+    const dark = (await worn()).dark
+    expect(await own('gruvbox')).toBe(slot(dark ? 'gruvbox-dark' : 'gruvbox-light', 'base00'))
+    await expect(preview('default')).toHaveAttribute('aria-pressed', 'true')
+    await preview('nord').click()
+    expect((await worn()).theme).toBe('nord')
+    await expect(preview('nord')).toHaveAttribute('aria-pressed', 'true')
+    expect(await own('gruvbox')).toBe(slot(dark ? 'gruvbox-dark' : 'gruvbox-light', 'base00'))
+    expect(await own('default')).not.toBe(await own('nord'))
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(picker, { overlay: true })).toEqual([])
+    }
+    await viewport(SIZES[0])
     await browser.keys('Escape')
-    await $('[role="listbox"]').waitForDisplayed({ reverse: true })
+    await preview('gruvbox').waitForDisplayed({ reverse: true })
 
     // Each, in each form, with its text against its background by WCAG's measure, where 4.5
     // to 1 is the bar for body text. Put on directly and not through the list: there are

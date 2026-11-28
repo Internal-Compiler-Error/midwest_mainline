@@ -2,6 +2,7 @@
   // Edits a copy of the settings and saves on OK; the port, the interface, the proxy, the DHT, uTP and
   // port mapping switches, and the encryption policy only take effect after a restart, which
   // the dialog says when they changed.
+  import Palette from '@lucide/svelte/icons/palette'
   import { Button } from '$lib/components/ui/button'
   import * as Dialog from '$lib/components/ui/dialog'
   import { Input } from '$lib/components/ui/input'
@@ -10,7 +11,8 @@
   import { Switch } from '$lib/components/ui/switch'
   import * as api from './api'
   import Limit from './Limit.svelte'
-  import { GROUPS, MODES, THEMES, theme } from './theme.svelte'
+  import { MODES, THEMES, theme } from './theme.svelte'
+  import ThemePicker from './ThemePicker.svelte'
   import type { NetworkInterface, Proxy, Settings } from './api'
 
   const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
@@ -20,6 +22,7 @@
   let downloadKib = $state(0)
   let uploadKib = $state(0)
   let error = $state('')
+  let pickingTheme = $state(false)
   let notice = $state('')
   /// the select's value: an interface's name, or '' for none
   let boundTo = $state('')
@@ -206,23 +209,12 @@
         <!-- how the window looks is the page's own, not the session's: it takes effect as it's
              chosen, Save or no Save, and Cancel doesn't take it back -->
         <Label for="theme">Colour scheme</Label>
-        <Select.Root type="single" bind:value={theme.current}>
-          <Select.Trigger id="theme" size="sm" class="w-48 max-w-full min-w-0">
-            <span class="truncate">{THEMES.find((t) => t.id === theme.current)?.name}</span>
-          </Select.Trigger>
-          <!-- there are dozens: the list is as tall as the window allows and scrolls, under a
-               heading for each kind -->
-          <Select.Content class="max-h-[min(24rem,var(--bits-select-content-available-height))]">
-            {#each GROUPS as group (group)}
-              <Select.Group>
-                {#if group}<Select.GroupHeading>{group}</Select.GroupHeading>{/if}
-                {#each THEMES.filter((t) => t.group === group) as { id, name } (id)}
-                  <Select.Item value={id} label={name} />
-                {/each}
-              </Select.Group>
-            {/each}
-          </Select.Content>
-        </Select.Root>
+        <!-- opens the schemes laid out as previews: a name tells nobody what a scheme looks like -->
+        <Button id="theme" variant="outline" size="sm" class="w-48 max-w-full min-w-0 justify-between font-normal" onclick={() => (pickingTheme = true)}>
+          <span class="truncate">{THEMES.find((t) => t.id === theme.current)?.name}</span>
+          <Palette class="text-muted-foreground" />
+        </Button>
+        <ThemePicker bind:open={pickingTheme} />
 
         <Label for="mode" title={theme.only ? `this scheme comes in a ${theme.only} form only` : undefined}>Appearance</Label>
         <Select.Root type="single" bind:value={theme.mode} disabled={theme.only !== null}>
