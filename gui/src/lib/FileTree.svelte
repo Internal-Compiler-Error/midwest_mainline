@@ -131,8 +131,10 @@
         ]}
       >
         <Mark class="size-3.5" strokeWidth={value === 'high' ? 2.5 : 2} aria-hidden="true" />
+        <!-- sized outright: WebKit keeps a select as wide as its longest option whatever
+             `inset` says, and that reaches past the end of the row -->
         <select
-          class="absolute inset-0 cursor-pointer appearance-none opacity-0"
+          class="absolute inset-0 size-full cursor-pointer appearance-none opacity-0"
           aria-label="priority of {name}"
           title="Priority: {LABELS[value]}"
           {value}
