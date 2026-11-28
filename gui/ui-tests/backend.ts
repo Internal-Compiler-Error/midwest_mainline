@@ -129,6 +129,7 @@ export function install(initial: string, opening: string) {
     },
     countries_of: ({ addrs }) => addrs.map((addr: string) => state.countries?.of[addr] ?? null),
     'plugin:opener|open_url': () => null,
+    'plugin:webview|set_webview_zoom': () => null,
     'plugin:notification|is_permission_granted': () => false,
     'plugin:opener|reveal_item_in_dir': () => null,
   }

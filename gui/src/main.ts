@@ -4,6 +4,7 @@ import './app.css'
 // after the app's own colours, which a scheme's take the place of
 import 'virtual:themes.css'
 import App from './App.svelte'
+import { watchZoom } from './lib/zoom'
 
 // the webview's console is invisible from outside; a front-end error goes to the backend's
 // log instead, where the console panel and the run driver show it
@@ -17,6 +18,8 @@ window.addEventListener('unhandledrejection', (e) => report(`unhandled rejection
 // an end-to-end test build (`pnpm build:e2e`) carries WebdriverIO's bridge; no other build
 // has the import at all
 if (import.meta.env.VITE_E2E) await import('@wdio/tauri-plugin')
+
+watchZoom()
 
 let app
 try {
