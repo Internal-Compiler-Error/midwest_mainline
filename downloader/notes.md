@@ -828,7 +828,7 @@ happen; the GUI's `move_torrent` command awaits it.
   torrent's own; a folder that doesn't exist (the chooser makes folders).
 - Tests force the copy path with `storage::COPIED_INTO`, there being no second volume.
 
-# The in-flight budget holds 64 pieces at least, 2026-11-28
+# The in-flight budget is a piece per peer, and goes to the best of them, 2026-11-28
 A private torrent of 8 MiB pieces with ~55 unchoked peers swung between 3 and 88 MiB/s
 (five runs averaged 37 to 87) where Transmission, by the user's account, holds 110. `MAX_INFLIGHT_BYTES` (128 MiB) was 16 such pieces,
 and a piece is one peer's until it's done, so 16 peers delivered at a time. Worse, the 16
@@ -836,17 +836,31 @@ drifted to the slowest: a peer at 0.3 MiB/s holds its piece for half a minute, o
 25 MiB/s for a third of a second, and a freed slot goes to whoever has room. A per-second
 count of the peers whose `downloaded` moved showed 16 active, 13 of them under 1 MiB/s.
 
-- `settings::in_flight_budget(piece_size)`: `MIN_INFLIGHT_PIECES` (64) pieces, no less than
-  `MAX_INFLIGHT_BYTES` and no more than `INFLIGHT_BYTES_CEILING` (1 GiB). Torrents of
-  pieces up to 2 MiB are as before.
-- Same torrent after: 52 peers active, 160-280 MiB/s (mean 231), 17.9 GiB in 82 s, 29 MiB
-  received twice (endgame).
+- First fix: a budget of 64 pieces whatever their size, between 128 MiB and 1 GiB. Same
+  torrent: 52 peers active, 160-280 MiB/s (mean 231), 17.9 GiB in 82 s.
+- Then, to have the 64 come from the swarm rather than from us (`assign_pieces`):
+  - The budget is a piece for every eligible peer, between `MAX_INFLIGHT_BYTES` and
+    `INFLIGHT_BYTES_CEILING`. Every in-flight piece pins the same memory whatever its
+    peer's rate, so the count of pieces is the count of peers worth having on.
+  - Where the ceiling leaves fewer pieces than peers, k say, only the k best-scored
+    eligible peers are given pieces, busy or not: UCB with multiple plays. A free piece
+    waits the moment it takes one of them to finish rather than going to a slow peer with
+    room. This is what stops the drift, and it's exact: every piece costs the same, so the
+    k best peers are the most k pieces can bring in. `Picker::admitted` is that set, from
+    the last full pass, for `schedule_peer` to go by between passes. A peer in it with room
+    and none of the missing pieces gives its place to the next.
+  - Measured on the same torrent, ~51 peers. Top k alone at the old 128 MiB (k = 16):
+    25-45 MiB/s for the first 15 s while every peer has its trial piece, then 130-155,
+    100 once a third of the peers had left. With the budget following the peers (408 MiB):
+    160-225 MiB/s, 47-49 active, 806 MiB peak RSS.
+  - What stays a constant, and why: the ceiling is how much memory to spend, which nothing
+    measures; the floor is for small pieces, where a peer's window spans several. On the
+    Ubuntu ISO (256 KiB pieces, ~210 peers) 128 MiB and 1 GiB both did ~120 MiB/s, at 417
+    and 959 MiB peak RSS.
 - Tried and dropped: letting a faster peer with nothing to take join a slower peer's piece
   from the other end, as endgame does. It held ~150 MiB/s inside the old budget, but 14% of
   the bytes came twice: a racer asks again for whatever the other has outstanding, and with
-  2 MiB windows on 8 MiB pieces that's a lot. A swarm of more peers than the budget has
-  pieces still drifts to its slowest; fixing that wants claims that know which blocks are
-  already asked for.
+  2 MiB windows on 8 MiB pieces that's a lot.
 - Found on Linux, but nothing here is Linux's doing: the same build does ~100 MiB/s there on
   the Ubuntu ISO (256 KiB pieces). Nothing was measured on macOS.
 - `examples/probe.rs` prints the count of peers that delivered since the last line

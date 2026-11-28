@@ -3,7 +3,9 @@
 
 use crate::events::Event;
 use crate::peer::Peer;
-use crate::settings::{BLOCK_SIZE, ENDGAME_LAST_PIECES, ENDGAME_LAST_RACERS, ENDGAME_RACERS, in_flight_budget};
+use crate::settings::{
+    BLOCK_SIZE, ENDGAME_LAST_PIECES, ENDGAME_LAST_RACERS, ENDGAME_RACERS, INFLIGHT_BYTES_CEILING, MAX_INFLIGHT_BYTES,
+};
 use crate::torrent::FilePriority;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
@@ -39,6 +41,13 @@ pub(super) struct Picker {
     /// delivers (it graduates), chokes us, or goes away.
     pub(super) exploring: BTreeSet<SocketAddr>,
     pub(super) explore_slots: usize,
+    /// bytes of pieces in flight at once, as of the last full pass; see `assign_pieces`
+    pub(super) budget: usize,
+    /// the least and the most `budget` may be
+    pub(super) budget_range: (usize, usize),
+    /// The peers the last full pass found within the budget: the best-scored ones, as many
+    /// as the budget has pieces for. `schedule_peer` goes by it between passes.
+    pub(super) admitted: BTreeSet<SocketAddr>,
     /// block requests sent to any peer this session, UCB's `t`
     pub(super) total_picks: usize,
     /// when `schedule` last ran
@@ -64,6 +73,9 @@ impl Picker {
             selected: vec![],
             file_priorities: vec![],
             exploring: BTreeSet::new(),
+            budget: MAX_INFLIGHT_BYTES,
+            budget_range: (MAX_INFLIGHT_BYTES, INFLIGHT_BYTES_CEILING),
+            admitted: BTreeSet::new(),
             total_picks: 0,
             last_pass: Instant::now(),
             pass_due: None,
@@ -86,7 +98,7 @@ pub(super) enum Source {
 }
 
 impl TorrentSwarm {
-    /// Keeps up to `in_flight_budget` of pieces on the wire. UCB orders the peers and each
+    /// Keeps up to the picker's budget of pieces on the wire. UCB orders the peers and each
     /// takes the rarest piece it has (see `assign_pieces`). A piece is assigned whole to one
     /// peer, but its blocks are only requested as that peer's window allows (see `refill`).
     ///
@@ -166,40 +178,113 @@ impl TorrentSwarm {
     /// first, each taking the rarest piece of the highest priority it has (lowest, when
     /// sequential). Peers go round by round so the in-flight budget is shared out rather than
     /// taken by the first peer. `only` limits this to one peer.
+    ///
+    /// A piece is one peer's until it's done, so a budget of k pieces is k peers delivering,
+    /// and each costs the same memory whatever its rate. The budget is therefore a piece for
+    /// every eligible peer, within `Picker::budget_range`: no less than keeps small pieces
+    /// pipelined, no more than memory allows.
+    ///
+    /// Where that ceiling leaves fewer pieces than peers, the most k pieces can bring in is
+    /// the k best peers on them: playing the k arms of highest index rather than the one, as
+    /// in a bandit with multiple plays (Anantharam, Varaiya and Walrand, 1987). So only the k
+    /// best-scored eligible peers are given pieces, busy or not. A piece of the budget that is
+    /// free while they're all busy stays free for the moment one of them takes to finish;
+    /// handed to a slower peer with room it would be gone for as long as that peer takes, and
+    /// the budget would end up with the slowest peers, who hold their pieces longest.
     pub(super) fn assign_pieces(&mut self, only: Option<usize>) {
         let mut in_flight_bytes = self.in_flight.bytes();
-        let budget = in_flight_budget(self.torrent.piece_size as usize);
         let rate_scale = self.rate_scale();
-        let mut order: Vec<(Source, f64)> = self
+        if let Some(idx) = only {
+            let peer = &self.peers[idx];
+            if self.eligible(peer) && self.has_room(peer) && self.picker.admitted.contains(&peer.remote_addr) {
+                self.assign_rounds(
+                    &[Source::Peer(idx)],
+                    &mut in_flight_bytes,
+                    rate_scale,
+                    &mut BTreeSet::new(),
+                );
+            }
+            return;
+        }
+        let mut ranked: Vec<(Source, f64)> = self
             .peers
             .iter()
             .enumerate()
-            .filter(|&(idx, p)| only.is_none_or(|o| o == idx) && self.eligible(p) && self.has_room(p))
+            .filter(|&(_, p)| self.eligible(p))
             .map(|(idx, p)| (Source::Peer(idx), p.stats.score(self.picker.total_picks, rate_scale)))
             .collect();
-        if only.is_none() {
-            let now = Instant::now();
-            order.extend(
-                self.web_seeds
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, w)| w.has_room(now))
-                    .map(|(i, w)| (Source::Web(i), w.stats.score(self.picker.total_picks, rate_scale))),
-            );
-        }
-        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let now = Instant::now();
+        ranked.extend(
+            self.web_seeds
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| w.has_room(now))
+                .map(|(i, w)| (Source::Web(i), w.stats.score(self.picker.total_picks, rate_scale))),
+        );
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
 
+        let piece_size = self.torrent.piece_size as usize;
+        let peers = ranked
+            .iter()
+            .filter(|(source, _)| matches!(source, Source::Peer(_)))
+            .count();
+        let (least, most) = self.picker.budget_range;
+        self.picker.budget = (peers * piece_size).clamp(least, most);
+        let slots = (self.picker.budget / piece_size).max(1);
+        // peers that had room and none of the missing pieces: their places go to the next best
+        let mut nothing_to_take = BTreeSet::new();
+        loop {
+            let mut left = slots;
+            let order: Vec<Source> = ranked
+                .iter()
+                .map(|&(source, _)| source)
+                .filter(|source| match source {
+                    Source::Peer(idx) if nothing_to_take.contains(idx) => false,
+                    Source::Peer(_) => {
+                        let within = left > 0;
+                        left = left.saturating_sub(1);
+                        within
+                    }
+                    Source::Web(_) => true,
+                })
+                .collect();
+            self.picker.admitted = order
+                .iter()
+                .filter_map(|source| match source {
+                    Source::Peer(idx) => Some(self.peers[*idx].remote_addr),
+                    Source::Web(_) => None,
+                })
+                .collect();
+            let before = nothing_to_take.len();
+            self.assign_rounds(&order, &mut in_flight_bytes, rate_scale, &mut nothing_to_take);
+            if nothing_to_take.len() == before || in_flight_bytes >= self.picker.budget {
+                return;
+            }
+        }
+    }
+
+    /// Goes round `order` handing each source with room one piece, until a round hands out
+    /// none or the budget is spent. Peers with room that have none of the missing pieces are
+    /// noted in `nothing_to_take`.
+    fn assign_rounds(
+        &mut self,
+        order: &[Source],
+        in_flight_bytes: &mut usize,
+        rate_scale: f64,
+        nothing_to_take: &mut BTreeSet<usize>,
+    ) {
+        let budget = self.picker.budget;
         loop {
             let mut assigned = false;
-            for &(source, _) in &order {
-                if in_flight_bytes >= budget {
+            for &source in order {
+                if *in_flight_bytes >= budget {
                     return;
                 }
                 let idx = match source {
                     Source::Peer(idx) => idx,
                     Source::Web(seed) => {
-                        if let Some(bytes) = self.assign_web_run(seed, budget - in_flight_bytes) {
-                            in_flight_bytes += bytes;
+                        if let Some(bytes) = self.assign_web_run(seed, budget - *in_flight_bytes) {
+                            *in_flight_bytes += bytes;
                             assigned = true;
                         }
                         continue;
@@ -209,13 +294,14 @@ impl TorrentSwarm {
                     continue;
                 }
                 let Some(pos) = self.pick_piece_for(idx) else {
+                    nothing_to_take.insert(idx);
                     continue;
                 };
                 let piece = self.picker.missing.swap_remove(pos);
                 let addr = self.peers[idx].remote_addr;
                 self.emit_pick(idx, piece, rate_scale);
                 let in_flight = InFlight::new(&self.torrent, piece, addr, addr);
-                in_flight_bytes += in_flight.buf.len();
+                *in_flight_bytes += in_flight.buf.len();
                 self.in_flight.start(piece, in_flight);
                 assigned = true;
                 tracing::debug!(
@@ -459,6 +545,103 @@ mod test {
         else {
             panic!("expected a request");
         };
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Three proven seeders, fastest first by address, each with a window of four blocks and
+    /// `picks` requests behind it; the first two have their windows full.
+    async fn three_seeders_two_busy(name: &str) -> (TorrentSwarm, PathBuf, Vec<Wire>) {
+        let (mut swarm, _handle, path) = swarm(name);
+        let mut wires = vec![];
+        for (idx, rate) in [20_000.0, 10_000.0, 1_000.0].into_iter().enumerate() {
+            let (connected, theirs) = fake_connection(&format!("10.0.0.{}:6881", idx + 1), true).await;
+            swarm.add_peer(connected);
+            wires.push(theirs);
+            swarm.on_peer_message(idx, BtMessage::HaveAll(crate::wire::HaveAll));
+            let peer = &mut swarm.peers[idx];
+            peer.stats.rx_rate = rate;
+            peer.stats.received = 1;
+            peer.stats.picked_count = 1000;
+            if idx < 2 {
+                for block in 0..MIN_REQUEST_WINDOW {
+                    let req = BlockRef {
+                        index: 0,
+                        begin: (block * BLOCK_SIZE) as u32,
+                        length: BLOCK_SIZE as u32,
+                    };
+                    peer.requested.insert(req, Instant::now());
+                }
+            }
+        }
+        swarm.picker.total_picks = 3000;
+        for idx in 0..3 {
+            swarm.peers[idx].choked_us = false;
+        }
+        (swarm, path, wires)
+    }
+
+    fn holders(swarm: &TorrentSwarm) -> Vec<SocketAddr> {
+        swarm.in_flight.iter().flat_map(|(_, f)| f.claimants()).collect()
+    }
+
+    /// With a budget of two pieces and three peers, the slowest gets none, though it alone
+    /// has room and the budget is all free: the two pieces are the two best peers', who take
+    /// them as soon as they can.
+    #[tokio::test]
+    async fn a_budget_of_fewer_pieces_than_peers_goes_to_the_best_of_them() {
+        let (mut swarm, path, _wires) = three_seeders_two_busy("top-k").await;
+        swarm.picker.budget_range = (0, 2 * PIECE);
+        swarm.assign_pieces(None);
+        assert_eq!(swarm.picker.budget, 2 * PIECE);
+        assert!(
+            holders(&swarm).is_empty(),
+            "the slow peer is past the cut: {:?}",
+            holders(&swarm)
+        );
+        assert_eq!(swarm.picker.admitted.len(), 2);
+
+        // between passes too, when a block from it would bring `schedule_peer` round
+        swarm.assign_pieces(Some(2));
+        assert!(holders(&swarm).is_empty());
+
+        swarm.peers[0].requested.clear();
+        swarm.assign_pieces(None);
+        let fastest = swarm.peers[0].remote_addr;
+        assert!(!holders(&swarm).is_empty());
+        assert!(
+            holders(&swarm).iter().all(|&addr| addr == fastest),
+            "{:?}",
+            holders(&swarm)
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The budget is a piece for every eligible peer where the range allows it, and then
+    /// nobody is cut: the slow peer with room is handed pieces as it always was.
+    #[tokio::test]
+    async fn a_budget_with_a_piece_for_every_peer_cuts_nobody() {
+        let (mut swarm, path, _wires) = three_seeders_two_busy("top-all").await;
+        swarm.picker.budget_range = (0, usize::MAX);
+        swarm.assign_pieces(None);
+        assert_eq!(swarm.picker.budget, 3 * PIECE);
+        let slowest = swarm.peers[2].remote_addr;
+        assert!(holders(&swarm).contains(&slowest));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A peer within the cut that has none of the missing pieces gives its place to the next.
+    #[tokio::test]
+    async fn a_peer_with_nothing_to_take_gives_up_its_place() {
+        let (mut swarm, path, _wires) = three_seeders_two_busy("top-next").await;
+        swarm.picker.budget_range = (0, 2 * PIECE);
+        // the two best have room, and nothing we're missing
+        for idx in 0..2 {
+            swarm.peers[idx].requested.clear();
+            swarm.on_peer_message(idx, BtMessage::HaveNone(crate::wire::HaveNone));
+        }
+        swarm.assign_pieces(None);
+        let slowest = swarm.peers[2].remote_addr;
+        assert!(holders(&swarm).contains(&slowest), "{:?}", holders(&swarm));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
