@@ -262,25 +262,28 @@ describe('the default view', () => {
     expect(await box('Season 01').getProperty('indeterminate')).toBe(true)
 
     // and a folder folds away, taking what's under it out of the list
-    // Its rows slide shut: watched frame by frame from the click, they're caught part way,
-    // neither their full height nor gone. (They once went at a stroke, with only the arrow
-    // turning, and nothing here noticed.)
-    const partWay = await browser.execute(
+    // What's in it closes as one block, from the bottom up: watched frame by frame from the
+    // click, the block is caught part way shut, with the rows in it still their own height
+    // (they go under its edge; they don't each shrink where they are).
+    const closing = await browser.execute(
       () =>
-        new Promise<boolean>((done) => {
-          const rows = () => [...document.querySelectorAll('main section[aria-label="Files"] li')].map((li) => li.getBoundingClientRect().height)
-          const full = Math.max(...rows())
+        new Promise<{ block: boolean; rows: boolean }>((done) => {
+          const button = document.querySelector('button[aria-label="fold Season 01"]') as HTMLElement
+          const block = button.closest('li')!.querySelector('ul')!
+          const row = block.querySelector('label')!
+          const [full, tall] = [block.getBoundingClientRect().height, row.getBoundingClientRect().height]
           const start = performance.now()
-          ;(document.querySelector('button[aria-label="fold Season 01"]') as HTMLElement).click()
+          button.click()
           const watch = () => {
-            if (rows().some((h) => h > 1 && h < full - 1)) done(true)
-            else if (performance.now() - start > 1000) done(false)
+            const now = block.getBoundingClientRect().height
+            if (now > 1 && now < full - 1) done({ block: true, rows: Math.abs(row.getBoundingClientRect().height - tall) < 0.5 })
+            else if (performance.now() - start > 1000) done({ block: false, rows: false })
             else requestAnimationFrame(watch)
           }
           requestAnimationFrame(watch)
         }),
     )
-    expect(partWay).toBe(true)
+    expect(closing).toEqual({ block: true, rows: true })
     await browser.waitUntil(async () => (await lines()).length === 6)
     expect(await lines()).toEqual(['Season 01', 'Season 02', 'e01.mkv', 'Extras/Art/Covers', 'front.jpg', 'readme.txt'])
 

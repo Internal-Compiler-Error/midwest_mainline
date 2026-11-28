@@ -2,7 +2,8 @@
   // A torrent's files as the tree they are on disk: a folder is said once, with what's in it
   // indented under it, where a flat list would say it again on every line. Each file has a
   // checkbox for whether it's wanted; a folder's ticks or clears everything under it, and
-  // shows by a dash when only some of it is wanted. Folders fold away, their rows closing up as they go.
+  // shows by a dash when only some of it is wanted. Folders fold away, their contents closing up
+  // under them.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
   import type { TransitionConfig } from 'svelte/transition'
   import type { TorrentFile } from './api'
@@ -64,14 +65,18 @@
 
   /// folders folded away, by path
   let folded = $state(new Set<string>())
-  /// How long a row takes to open or shut as its folder is unfolded or folded, and on what
-  /// curve. The two were found by trying: a symmetric ease in and out feels late, however
-  /// short; one that starts at a rush (the quint and expo outs) puts most of the move in the
-  /// first few frames and reads as a jump, however long; a plain cubic out is prompt but
-  /// starts a touch abruptly. What's left is CSS's cubic-bezier(0.3, 0, 0.2, 1): a short
-  /// lead-in, under way within a frame or two, and most of its time spent slowing down, with
-  /// the row fading as it goes. Nothing at all for a folder of hundreds, where that many
-  /// rows moving at once would stutter, nor for anyone who has asked for less motion.
+  function fold(folder: Folder) {
+    const next = new Set(folded)
+    if (!next.delete(folder.path)) next.add(folder.path)
+    folded = next
+  }
+
+  /// How long a folder's contents take to open or shut, and on what curve. The two were
+  /// found by trying: a symmetric ease in and out feels late, however short; one that starts
+  /// at a rush (the quint and expo outs) puts most of the move in the first few frames and
+  /// reads as a jump, however long; a plain cubic out is prompt but starts a touch abruptly.
+  /// What's left is CSS's cubic-bezier(0.3, 0, 0.2, 1): a short lead-in, under way within a
+  /// frame or two, and most of its time spent slowing down.
   const SLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280
   const CURVE = bezier(0.3, 0, 0.2, 1)
 
@@ -91,42 +96,20 @@
     }
   }
 
-  /// A row opening (or, run backwards, shutting): its height and its ink together, so it
-  /// neither pops into a gap already made nor leaves one behind it.
-  function tuck(node: HTMLElement, { duration }: { duration: number }): TransitionConfig {
+  /// A folder's contents opening (or, run backwards, shutting) as the one block they are:
+  /// the block's lower edge travels, and the rows stay the size they are and go under it
+  /// from the last one up, each meeting the one above. Every row shrinking in place at once,
+  /// which is what a transition per row gives, is busier and says less about where they've
+  /// gone. They fade a little as they go.
+  function tuck(node: HTMLElement, { rows }: { rows: number }): TransitionConfig {
     const height = node.getBoundingClientRect().height
     return {
-      duration,
+      // not for hundreds of rows, a block so tall that its edge would have to race
+      duration: rows > 200 ? 0 : SLIDE,
       easing: CURVE,
-      css: (t) => `overflow: hidden; height: ${t * height}px; opacity: ${t}`,
+      css: (t) => `overflow: hidden; height: ${t * height}px; opacity: ${0.35 + 0.65 * t}`,
     }
   }
-
-  /// Nothing, too, until a folder has been folded: the rows' transitions are `global` (they
-  /// have to be, to run when the list around them changes and not only their own `if`),
-  /// and would otherwise slide the whole tree in when it first shows.
-  let sliding = $state(0)
-  function fold(folder: Folder) {
-    sliding = folder.under.length > 200 ? 0 : SLIDE
-    const next = new Set(folded)
-    if (!next.delete(folder.path)) next.add(folder.path)
-    folded = next
-  }
-
-  type Row = { depth: number } & ({ folder: Folder } | { file: Leaf })
-  /// what shows, top to bottom: a folder, then (unless it's folded) its folders, then its files
-  let rows = $derived.by(() => {
-    const out: Row[] = []
-    const walk = (folder: Folder, depth: number) => {
-      for (const sub of folder.folders) {
-        out.push({ depth, folder: sub })
-        if (!folded.has(sub.path)) walk(sub, depth + 1)
-      }
-      for (const file of folder.files) out.push({ depth, file })
-    }
-    walk(tree, 0)
-    return out
-  })
 
   const wanted = (folder: Folder) => folder.under.filter((i) => selected[i]).length
 
@@ -141,20 +124,21 @@
   const INDENT = 1.25
 </script>
 
-<!-- plain checkboxes: a torrent can have thousands of files, and a component each would make
-     the tree slow to show -->
-<ul class={['py-1', className]}>
-  {#each rows as row ('folder' in row ? `d ${row.folder.path}` : `f ${row.file.index}`)}
-    {#if 'folder' in row}
-      {@const some = wanted(row.folder)}
-      {@const open = !folded.has(row.folder.path)}
-      <li class="flex items-center hover:bg-muted/50" style="padding-left: {0.25 + row.depth * INDENT}rem" transition:tuck|global={{ duration: sliding }}>
+<!-- what's in a folder: its folders, each with its own contents under it unless folded, then
+     its files. Plain checkboxes: a torrent can have thousands of files, and a component each
+     would make the tree slow to show -->
+{#snippet contents(folder: Folder, depth: number)}
+  {#each folder.folders as sub (sub.path)}
+    {@const some = wanted(sub)}
+    {@const open = !folded.has(sub.path)}
+    <li>
+      <div class="flex items-center hover:bg-muted/50" style="padding-left: {0.25 + depth * INDENT}rem">
         <button
           type="button"
           class="flex size-5 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
           aria-expanded={open}
-          aria-label="{open ? 'fold' : 'unfold'} {row.folder.name}"
-          onclick={() => fold(row.folder)}
+          aria-label="{open ? 'fold' : 'unfold'} {sub.name}"
+          onclick={() => fold(sub)}
         >
           <ChevronRight class={['size-3.5 transition-transform duration-200 ease-out', open && 'rotate-90']} />
         </button>
@@ -162,30 +146,43 @@
           <input
             type="checkbox"
             class="size-4 shrink-0 accent-primary"
-            checked={some === row.folder.under.length}
-            indeterminate={some > 0 && some < row.folder.under.length}
-            onchange={(e) => set(row.folder.under, e.currentTarget.checked)}
+            checked={some === sub.under.length}
+            indeterminate={some > 0 && some < sub.under.length}
+            onchange={(e) => set(sub.under, e.currentTarget.checked)}
           />
-          <span class="min-w-0 flex-1 truncate" title={row.folder.name}>{row.folder.name}</span>
+          <span class="min-w-0 flex-1 truncate" title={sub.name}>{sub.name}</span>
           <span class="shrink-0 font-normal text-muted-foreground tabular-nums">
-            {some} of {row.folder.under.length} · {humanBytes(row.folder.size)}
+            {some} of {sub.under.length} · {humanBytes(sub.size)}
           </span>
         </label>
-      </li>
-    {:else}
-      <li transition:tuck|global={{ duration: sliding }}>
-        <label class="flex items-center gap-2 py-0.5 pr-2 hover:bg-muted/50" style="padding-left: {(tree.folders.length ? 0.25 : 0.5) + (row.depth + (tree.folders.length ? 1 : 0)) * INDENT}rem">
-          <input
-            type="checkbox"
-            class="size-4 shrink-0 accent-primary"
-            checked={selected[row.file.index]}
-            title={selected[row.file.index] ? 'skip this file' : 'download this file'}
-            onchange={(e) => set([row.file.index], e.currentTarget.checked)}
-          />
-          <MiddleTruncate text={row.file.name} keep={row.file.keep} class="flex-1 select-text" />
-          <span class="shrink-0 text-muted-foreground tabular-nums">{humanBytes(row.file.size)}</span>
-        </label>
-      </li>
-    {/if}
+      </div>
+      {#if open}
+        <ul transition:tuck={{ rows: sub.under.length }}>
+          {@render contents(sub, depth + 1)}
+        </ul>
+      {/if}
+    </li>
   {/each}
+  {#each folder.files as file (file.index)}
+    <li>
+      <label
+        class="flex items-center gap-2 py-0.5 pr-2 hover:bg-muted/50"
+        style="padding-left: {(tree.folders.length ? 0.25 : 0.5) + (depth + (tree.folders.length ? 1 : 0)) * INDENT}rem"
+      >
+        <input
+          type="checkbox"
+          class="size-4 shrink-0 accent-primary"
+          checked={selected[file.index]}
+          title={selected[file.index] ? 'skip this file' : 'download this file'}
+          onchange={(e) => set([file.index], e.currentTarget.checked)}
+        />
+        <MiddleTruncate text={file.name} keep={file.keep} class="flex-1 select-text" />
+        <span class="shrink-0 text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
+      </label>
+    </li>
+  {/each}
+{/snippet}
+
+<ul class={['py-1', className]}>
+  {@render contents(tree, 0)}
 </ul>
