@@ -1,6 +1,6 @@
 // The peer table: addresses of every shape, and as many rows as a busy swarm has.
 import { SIZES, layoutProblems } from '../e2e/app'
-import { open, trouble, viewport } from './backend'
+import { open, trouble, viewport, type Peer } from './backend'
 import { downloading, peer, state } from './fixtures'
 
 const PANEL = '[role="tabpanel"][data-state="active"]'
@@ -55,6 +55,47 @@ describe('the peer table', () => {
       await viewport(size)
       expect(await layoutProblems(PANEL)).toEqual([])
     }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('fades a peer in when it connects, and takes one away without the rest jumping', async () => {
+    const first = ['1.1.1.1:1001', '2.2.2.2:2002', '3.3.3.3:3003']
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers: first.map((addr) => peer(addr)) })] }))
+    await $$(ADDRESSES)[0].waitForDisplayed()
+    type Swarm = { state: { torrents: { peers: Peer[] }[] } }
+    const shown = () => $$(ADDRESSES).map((cell) => cell.getText())
+    /// how solid the row of the peer at `addr` is drawn, null when there's no such row
+    const opacity = (addr: string) =>
+      browser.execute(
+        (cells, addr) => {
+          const cell = [...document.querySelectorAll(cells)].find((c) => c.textContent?.trim() === addr)
+          return cell ? Number(getComputedStyle(cell.parentElement!).opacity) : null
+        },
+        ADDRESSES,
+        addr,
+      )
+
+    // one more connects: its row is there at the next poll, and not yet all the way in
+    const newcomer = peer('4.4.4.4:4004')
+    await browser.execute((newcomer) => void (window.__backend as unknown as Swarm).state.torrents[0].peers.push(newcomer), newcomer)
+    let faintest = 1
+    await browser.waitUntil(
+      async () => {
+        const now = await opacity(newcomer.addr)
+        if (now !== null) faintest = Math.min(faintest, now)
+        return now === 1
+      },
+      { interval: 20, timeoutMsg: 'the new peer never finished appearing' },
+    )
+    expect(faintest).toBeLessThan(1)
+    expect(await shown()).toEqual([...first, newcomer.addr])
+
+    // one leaves: its row goes, and the others end up exactly where a table of them belongs
+    await browser.execute(() => void (window.__backend as unknown as Swarm).state.torrents[0].peers.shift())
+    await browser.waitUntil(async () => (await shown()).length === 3)
+    expect(await shown()).toEqual([...first.slice(1), newcomer.addr])
+    await browser.waitUntil(() => browser.execute(() => document.getAnimations().every((a) => a.playState !== 'running')))
+    expect(await layoutProblems(PANEL)).toEqual([])
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 })

@@ -86,7 +86,7 @@
   <header class="flex min-w-0 items-baseline gap-3">
     <h2 class="min-w-0 truncate text-base font-semibold select-text" title={name}>{name}</h2>
     <span class={['shrink-0', torrent.kind === 'failed' ? 'text-destructive' : 'text-muted-foreground']}><Flip text={stateOf(torrent)} /></span>
-    <Button variant="ghost" size="icon-xs" class="ml-auto shrink-0 self-center" title="close the details (Esc)" onclick={onclose}><X /></Button>
+    <Button variant="ghost" size="icon-xs" class="ml-auto shrink-0 self-center" title="close the details" onclick={onclose}><X /></Button>
   </header>
 
   {#if torrent.kind === 'resolving'}

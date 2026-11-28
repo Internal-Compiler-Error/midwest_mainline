@@ -97,12 +97,13 @@ describe('the default view', () => {
     await row('ubuntu.iso').click()
     await expect(details).not.toExist()
 
-    // and so does Escape; at the end of the list an arrow key has nowhere to go and closes nothing
+    // at the end of the list an arrow key has nowhere to go and closes nothing; nor does
+    // Escape, which is for whatever menu or dialog is up and mustn't cost the details too
     await row('paused.iso').click()
     await browser.keys('ArrowDown')
     expect(await heading()).toBe('paused.iso')
     await browser.keys('Escape')
-    await expect(details).not.toExist()
+    expect(await heading()).toBe('paused.iso')
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 

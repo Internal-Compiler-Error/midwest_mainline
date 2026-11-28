@@ -274,10 +274,7 @@
       </div>
     </section>
   {:else}
-    <!-- Escape closes the details; a dialog's own Escape never gets here, dialogs being
-         drawn outside of this -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <main bind:this={main} class="flex min-h-0 flex-1 flex-col" onkeydown={(e) => e.key === 'Escape' && selected !== null && closeDetails()}>
+    <main bind:this={main} class="flex min-h-0 flex-1 flex-col">
       <!-- the list and the details each scroll by themselves, either side of a divider -->
       <div class="min-h-16 flex-1 overflow-auto p-3">
         {#if torrents.length === 0}
@@ -308,7 +305,7 @@
         <!-- taller than the line it draws, so it's easy to take hold of; the arrow keys move
              it too. A focusable separator is a widget (ARIA's window splitter), which
              Svelte's checks don't know -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
         <div
           role="separator"
           aria-orientation="horizontal"

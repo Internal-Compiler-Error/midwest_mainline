@@ -24,6 +24,9 @@
   // the shared slow beat (see clock.svelte.ts), so a sort by something that changes doesn't
   // reshuffle the rows under the pointer on every poll.
   import { untrack, type Snippet } from 'svelte'
+  import { flip } from 'svelte/animate'
+  import { cubicOut } from 'svelte/easing'
+  import { fade } from 'svelte/transition'
   import * as ContextMenu from '$lib/components/ui/context-menu'
   import * as Table from '$lib/components/ui/table'
   import { clock } from './clock.svelte'
@@ -233,6 +236,8 @@
   const GLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 380
   /// quick off the mark and long in the settling, which reads as weight rather than a snap
   const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
+  /// how long a row takes to appear, and the rows around it to make room
+  const ROW_GLIDE = GLIDE && 320
 
   /// How far the carried column lies from where it would land.
   function landing(from: number, to: number, widths: number[]): number {
@@ -432,8 +437,16 @@
       </ContextMenu.Trigger>
       <Table.Body>
         {#each shown as row, at (rowKey(row))}
-          <Table.Row
-            class={onrow && 'cursor-pointer'}
+          <!-- A row that turns up fades in and one that goes fades out, and the rows around
+               them glide to where that leaves them, as they do when the order changes: a
+               swarm's peers come and go all the time, and a table that jumps at each is hard
+               to read. A plain `tr`, which is what a transition can be put on. -->
+          <tr
+            data-slot="table-row"
+            class={['border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', onrow && 'cursor-pointer']}
+            animate:flip={{ duration: ROW_GLIDE, easing: cubicOut }}
+            in:fade={{ duration: ROW_GLIDE }}
+            out:fade={{ duration: ROW_GLIDE * 0.6 }}
             title={onrow && rowTitle}
             data-state={selected !== undefined && rowKey(row) === selected ? 'selected' : undefined}
             tabindex={selected === undefined ? undefined : rowKey(row) === tabStop ? 0 : -1}
@@ -448,7 +461,7 @@
               >
             {/each}
             {#if actions}<Table.Cell class="pr-1 text-right whitespace-nowrap">{@render actions(row)}</Table.Cell>{/if}
-          </Table.Row>
+          </tr>
         {/each}
       </Table.Body>
     </Table.Root>
