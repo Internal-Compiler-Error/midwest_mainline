@@ -154,9 +154,29 @@ describe('the main window', () => {
     expect(await labels()).toEqual(['Source', 'Status', 'Peers', 'Seeds', 'Leechers', 'Completed', 'Next announce'])
 
     // dropped past the middle of Status, three columns to its left
+    const original = await labels()
     const held = (await header('Seeds').getLocation()).x + (await header('Seeds').getSize()).width / 2
-    await header('Seeds').dragAndDrop({ x: Math.round((await centre('Status')) - held) - 10, y: 0 })
-    expect(await labels()).toEqual(['Source', 'Seeds', 'Status', 'Peers', 'Leechers', 'Completed', 'Next announce'])
+    const by = Math.round((await centre('Status')) - held) - 10
+    /// how far each column is drawn from where it lies
+    const drawn = () =>
+      browser.execute(
+        (panel) => [...document.querySelectorAll(`${panel} th`)].map((th) => Math.round(parseFloat(getComputedStyle(th).translate) || 0)),
+        panel,
+      )
+    const seedsWidth = Math.round((await header('Seeds').parentElement().getSize()).width)
+
+    // while it's held, the table shows what letting go would leave: Seeds under the pointer,
+    // Status and Peers a column's width to the right, and nothing has changed places yet
+    await browser.action('pointer').move({ origin: header('Seeds') }).down().move({ origin: 'pointer', x: -20, y: 0 }).move({ origin: 'pointer', x: by + 20, y: 0 }).perform(true)
+    await browser.waitUntil(async () => (await drawn())[1] === seedsWidth)
+    expect(await drawn()).toEqual([0, seedsWidth, seedsWidth, by, 0, 0, 0])
+    expect(await labels()).toEqual(original)
+    await browser.action('pointer').up().perform()
+
+    // let go, it settles where it was shown
+    const moved = ['Source', 'Seeds', 'Status', 'Peers', 'Leechers', 'Completed', 'Next announce']
+    await browser.waitUntil(async () => (await labels()).join() === moved.join())
+    expect(await drawn()).toEqual([0, 0, 0, 0, 0, 0, 0])
     // a drag is not a click: nothing got sorted, and the cells went with their header
     expect(await header('Seeds').parentElement().getAttribute('aria-sort')).toBe(null)
     const first = await $$(`${panel} tbody tr:first-child td`).map((cell) => cell.getText())

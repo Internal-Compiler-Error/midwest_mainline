@@ -180,9 +180,33 @@
     window.addEventListener('pointerup', stop)
   }
 
-  let moving = $state<string | null>(null)
+  /// A column on its way somewhere else: where it was, where it would land if let go now,
+  /// how far it has been carried, and whether it has been let go and is settling there.
+  let drag = $state<{ key: string; from: number; to: number; dx: number; settling: boolean } | null>(null)
+  let moving = $derived(drag?.key ?? null)
   /// set while the click that ends a drag goes by, so that it doesn't sort
   let dropped = false
+  /// how long a column takes to slide aside, or into place
+  const GLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160
+
+  /// While a column is carried nothing in the table changes places: the carried column is
+  /// drawn where the pointer has it and the ones it has passed are drawn a column's width
+  /// aside, sliding there, so the table shows what letting go would leave. These are those
+  /// offsets, as custom properties the cells' styles read (one write moves a whole column).
+  let carried = $derived.by(() => {
+    if (!drag) return ''
+    const { key, from, to, dx, settling } = drag
+    const gap = (columns[from]?.width ?? 0) * stretch
+    const shifts = columns.map((c, i) => {
+      const by = c.key === key ? dx : from < i && i <= to ? -gap : to <= i && i < from ? gap : 0
+      return `--shift-${c.key}: ${by}px`
+    })
+    // the carried one keeps up with the pointer rather than gliding after it
+    return [`--glide: ${GLIDE}ms`, ...shifts, ...(settling ? [] : [`--glide-${key}: 0s`])].join('; ')
+  })
+  /// how the carried column looks: a lighter, opaque strip with an edge down each side
+  const LIFTED = 'bg-muted shadow-[inset_1px_0_0_var(--ring),inset_-1px_0_0_var(--ring)]'
+  const placed = (col: Column<T>) => `translate: var(--shift-${col.key}, 0px); transition: translate var(--glide-${col.key}, var(--glide, 0s)) ease-out`
 
   /// Moves the column `by` places, as far as there are places.
   function shift(col: Column<T>, by: number) {
@@ -193,34 +217,41 @@
     columns.splice(to, 0, taken)
   }
 
-  /// A header dragged sideways takes its column along: it changes places with a neighbour
-  /// once the pointer is past that neighbour's middle, which is stable whatever the two
-  /// widths are (the neighbour's middle moves away from the pointer as they swap).
+  /// A header dragged sideways carries its column: it would land past every column whose
+  /// middle the pointer has crossed. Letting go slides it into that place, and only then do
+  /// the columns really change order.
   function grab(e: PointerEvent, col: Column<T>) {
-    if (e.button !== 0) return
+    if (e.button !== 0 || drag) return
     const row = (e.currentTarget as HTMLElement).parentElement!
     const startX = e.clientX
+    const from = columns.findIndex((c) => c.key === col.key)
+    const widths = columns.map((c) => c.width * stretch)
+    const starts = widths.map((_, i) => widths.slice(0, i).reduce((sum, w) => sum + w, 0))
+    const end = starts[starts.length - 1] + widths[widths.length - 1]
     const move = (m: PointerEvent) => {
-      if (moving === null && Math.abs(m.clientX - startX) < 5) return
-      moving = col.key
+      if (!drag && Math.abs(m.clientX - startX) < 5) return
       const x = m.clientX - row.getBoundingClientRect().left
-      for (;;) {
-        const at = columns.findIndex((c) => c.key === col.key)
-        const start = columns.slice(0, at).reduce((sum, c) => sum + c.width, 0) * stretch
-        const left = columns[at - 1]
-        const right = columns[at + 1]
-        if (left && x < start - (left.width * stretch) / 2) shift(col, -1)
-        else if (right && x > start + (col.width + right.width / 2) * stretch) shift(col, 1)
-        else break
-      }
+      const crossed = (i: number) => (i > from ? x > starts[i] + widths[i] / 2 : x < starts[i] + widths[i] / 2)
+      const to = from + widths.filter((_, i) => i > from && crossed(i)).length - widths.filter((_, i) => i < from && crossed(i)).length
+      // carried no further than the table's own edges
+      const dx = Math.max(-starts[from], Math.min(end - starts[from] - widths[from], m.clientX - startX))
+      drag = { key: col.key, from, to, dx, settling: false }
     }
     const stop = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', stop)
-      if (moving === null) return
-      moving = null
+      if (!drag) return
       dropped = true
       setTimeout(() => (dropped = false))
+      const { to } = drag
+      const passed = widths.slice(Math.min(from, to) + (to > from ? 1 : 0), Math.max(from, to) + (to > from ? 1 : 0))
+      drag = { ...drag, dx: Math.sign(to - from) * passed.reduce((sum, w) => sum + w, 0), settling: true }
+      // The order changes as the offsets go, in one step: each column is then already
+      // where it is drawn, and nothing is seen to move.
+      setTimeout(() => {
+        shift(col, to - from)
+        drag = null
+      }, GLIDE)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', stop)
@@ -244,14 +275,14 @@
 </script>
 
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
-<div bind:clientWidth={room}>
+<div bind:clientWidth={room} style={carried}>
   <Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
     <Table.Header>
       <Table.Row>
         {#each columns as col (col.key)}
           <Table.Head
-            class={['relative select-none', col.right && 'text-right', moving === col.key && 'cursor-grabbing bg-muted']}
-            style="width: {col.width * stretch}px"
+            class={['relative select-none', col.right && 'text-right', moving === col.key && ['z-10 cursor-grabbing', LIFTED]]}
+            style="width: {col.width * stretch}px; {placed(col)}"
             title={col.title}
             aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
             onpointerdown={(e: PointerEvent) => grab(e, col)}
@@ -292,7 +323,10 @@
     {#each shown as row (rowKey(row))}
       <Table.Row class={onrow && 'cursor-pointer'} title={onrow && rowTitle} onclick={() => onrow?.(row)}>
         {#each columns as col (col.key)}
-          <Table.Cell class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/50']}>{@render cell(row, col)}</Table.Cell>
+          <!-- the carried column is opaque and on top: it passes over the ones it crosses -->
+          <Table.Cell class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && ['relative z-10', LIFTED]]} style={placed(col)}
+            >{@render cell(row, col)}</Table.Cell
+          >
         {/each}
       </Table.Row>
     {/each}
