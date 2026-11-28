@@ -4,7 +4,6 @@
   // checkbox for whether it's wanted; a folder's ticks or clears everything under it, and
   // shows by a dash when only some of it is wanted. Folders fold away, their rows closing up as they go.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
-  import { cubicOut } from 'svelte/easing'
   import type { TransitionConfig } from 'svelte/transition'
   import type { TorrentFile } from './api'
   import { humanBytes } from './format'
@@ -66,14 +65,31 @@
   /// folders folded away, by path
   let folded = $state(new Set<string>())
   /// How long a row takes to open or shut as its folder is unfolded or folded, and on what
-  /// curve. The two were found by trying: a curve that eases in feels late, however short;
-  /// one that starts at a rush (the quint and expo outs) puts most of the move in the first
-  /// few frames and reads as a jump, however long. A cubic out, moving from the first frame
-  /// and slowing evenly, with the row fading as it goes, is the one that feels prompt and
-  /// still soft. Nothing at all for a folder of hundreds, where that many rows moving at
-  /// once would stutter, nor for anyone who has asked for less motion.
-  const SLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 260
-  const CURVE = cubicOut
+  /// curve. The two were found by trying: a symmetric ease in and out feels late, however
+  /// short; one that starts at a rush (the quint and expo outs) puts most of the move in the
+  /// first few frames and reads as a jump, however long; a plain cubic out is prompt but
+  /// starts a touch abruptly. What's left is CSS's cubic-bezier(0.3, 0, 0.2, 1): a short
+  /// lead-in, under way within a frame or two, and most of its time spent slowing down, with
+  /// the row fading as it goes. Nothing at all for a folder of hundreds, where that many
+  /// rows moving at once would stutter, nor for anyone who has asked for less motion.
+  const SLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280
+  const CURVE = bezier(0.3, 0, 0.2, 1)
+
+  /// CSS's `cubic-bezier(x1, y1, x2, y2)` as a function of time, which is what a Svelte
+  /// transition takes: the curve's x is time, so y at a given time is found by bisecting for
+  /// the parameter whose x it is.
+  function bezier(x1: number, y1: number, x2: number, y2: number): (time: number) => number {
+    const at = (a: number, b: number, s: number) => 3 * a * s * (1 - s) ** 2 + 3 * b * s ** 2 * (1 - s) + s ** 3
+    return (time) => {
+      let [low, high] = [0, 1]
+      for (let i = 0; i < 20; i++) {
+        const mid = (low + high) / 2
+        if (at(x1, x2, mid) < time) low = mid
+        else high = mid
+      }
+      return at(y1, y2, (low + high) / 2)
+    }
+  }
 
   /// A row opening (or, run backwards, shutting): its height and its ink together, so it
   /// neither pops into a gap already made nor leaves one behind it.
