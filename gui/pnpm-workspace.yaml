@@ -1,0 +1,6 @@
+# Install scripts, allowed or not: the Edge and Firefox drivers WebdriverIO would download
+# aren't wanted (the tests drive the app itself), and esbuild's binary comes as a package anyway.
+allowBuilds:
+  edgedriver: false
+  geckodriver: false
+  esbuild: false

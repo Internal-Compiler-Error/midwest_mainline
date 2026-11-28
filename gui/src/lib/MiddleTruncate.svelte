@@ -56,8 +56,10 @@
   }
 </script>
 
-<!-- whitespace-pre: a space on either side of a cut is part of the name -->
-<span class={['flex min-w-0 whitespace-pre', className]} title={text}>
+<!-- whitespace-pre on the pieces, where a space on either side of a cut is part of the name;
+     on the row it would make boxes of the line breaks between the pieces in this markup, and
+     show them as gaps in the name -->
+<span class={['flex min-w-0 *:whitespace-pre', className]} title={text}>
   {#if kept}
     <!-- what's shared gives way on both sides; the kept stretch never does -->
     <span class="min-w-[3ch] truncate">{text.slice(0, kept[0])}</span>

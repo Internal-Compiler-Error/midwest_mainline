@@ -177,7 +177,7 @@
         </ul>
       </div>
 
-      <Dialog.Footer>
+      <Dialog.Footer class="flex-row justify-end">
         <Button variant="outline" onclick={() => oncancel(torrent)}>Cancel</Button>
         <Button
           disabled={chosen.length === 0 || !root.trim()}

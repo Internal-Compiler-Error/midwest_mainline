@@ -290,6 +290,11 @@ fn main() {
         }));
     }
 
+    #[cfg(feature = "e2e")]
+    let builder = builder
+        .plugin(tauri_plugin_wdio::init())
+        .plugin(tauri_plugin_wdio_webdriver::init());
+
     builder
         // registers `magnet:` with the system (see `plugins.deep-link` in tauri.conf.json)
         .plugin(tauri_plugin_deep_link::init())

@@ -1,0 +1,20 @@
+{
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": [
+        "default",
+        {
+          "identifier": "e2e",
+          "description": "what WebdriverIO's bridge may call, in an end-to-end test build",
+          "windows": [
+            "main"
+          ],
+          "permissions": [
+            "wdio:default"
+          ]
+        }
+      ]
+    }
+  }
+}

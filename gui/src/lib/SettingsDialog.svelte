@@ -113,8 +113,12 @@
           >Network interface</Label
         >
         <Select.Root type="single" bind:value={boundTo}>
-          <Select.Trigger id="interface" size="sm" class="w-full">
-            {boundTo ? describe(offered.find((i) => i.name === boundTo) ?? { name: boundTo, addresses: [] }) : 'Any (the system chooses)'}
+          <!-- min-w-0 and the truncating span: in a narrow window the text gives way, where
+               otherwise it holds the column, and the form with it, wider than the dialog -->
+          <Select.Trigger id="interface" size="sm" class="w-full min-w-0">
+            <span class="truncate">
+              {boundTo ? describe(offered.find((i) => i.name === boundTo) ?? { name: boundTo, addresses: [] }) : 'Any (the system chooses)'}
+            </span>
           </Select.Trigger>
           <Select.Content>
             <Select.Item value="" label="Any (the system chooses)" />
@@ -126,7 +130,7 @@
 
         <Label for="proxy-kind" title="Send traffic through a proxy; it's never gone around when it can't be reached.">Proxy</Label>
         <Select.Root type="single" bind:value={proxyKind}>
-          <Select.Trigger id="proxy-kind" size="sm" class="w-40">{PROXY_KIND[proxyKind]}</Select.Trigger>
+          <Select.Trigger id="proxy-kind" size="sm" class="w-40 max-w-full">{PROXY_KIND[proxyKind]}</Select.Trigger>
           <Select.Content>
             {#each Object.entries(PROXY_KIND) as [value, label] (value)}
               <Select.Item {value} {label} />
@@ -190,7 +194,7 @@
 
         <Label for="encryption">Encryption</Label>
         <Select.Root type="single" bind:value={draft.encryption}>
-          <Select.Trigger id="encryption" size="sm" class="w-40">{ENCRYPTION[draft.encryption]}</Select.Trigger>
+          <Select.Trigger id="encryption" size="sm" class="w-40 max-w-full">{ENCRYPTION[draft.encryption]}</Select.Trigger>
           <Select.Content>
             {#each Object.entries(ENCRYPTION) as [value, label] (value)}
               <Select.Item {value} {label} />
@@ -202,7 +206,7 @@
       {#if notice}<p class="text-muted-foreground">{notice}</p>{/if}
     {/if}
     </div>
-    <Dialog.Footer>
+    <Dialog.Footer class="flex-row justify-end">
       <Button variant="outline" onclick={() => (isOpen = false)}>Cancel</Button>
       <Button onclick={save} disabled={!draft}>Save</Button>
     </Dialog.Footer>

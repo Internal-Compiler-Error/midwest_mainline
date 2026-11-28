@@ -42,3 +42,30 @@ jobs:
       run: cargo build --workspace --all-targets
     - name: Run tests
       run: cargo test --workspace
+
+  # The app itself, driven through its window (gui/e2e). On macOS: it's where the app is
+  # developed, and its webview is the one the tests have been run against.
+  e2e:
+    runs-on: macos-latest
+
+    defaults:
+      run:
+        working-directory: gui
+
+    steps:
+    - uses: actions/checkout@v4
+    - run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 11
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: gui/pnpm-lock.yaml
+    - run: pnpm install --frozen-lockfile
+    - name: Build the app for the tests
+      run: pnpm build:e2e
+    - name: End-to-end tests
+      run: pnpm test:e2e

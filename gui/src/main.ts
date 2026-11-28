@@ -12,6 +12,10 @@ function report(what: string) {
 window.addEventListener('error', (e) => report(`${e.message} at ${e.filename}:${e.lineno}\n${e.error?.stack ?? ''}`))
 window.addEventListener('unhandledrejection', (e) => report(`unhandled rejection: ${e.reason?.stack ?? e.reason}`))
 
+// an end-to-end test build (`pnpm build:e2e`) carries WebdriverIO's bridge; no other build
+// has the import at all
+if (import.meta.env.VITE_E2E) await import('@wdio/tauri-plugin')
+
 let app
 try {
   app = mount(App, {
