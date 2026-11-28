@@ -9,12 +9,33 @@ export function invoke<T>(command: string, args: Record<string, unknown> = {}): 
 type Row = { id: number; kind: string; name?: string; [field: string]: unknown }
 export const torrents = () => invoke<Row[]>('torrents')
 
-/** Takes every torrent out of the session, files and all, and waits for the list to empty. */
+/** Puts the app back as a test expects to find it: no torrents (files and all), no dialog,
+ * the window at its default size, and the page caught up with all of that. A test that
+ * starts while the last one's dialog is still on its way out ends up clicking in it. */
 export async function reset() {
+  await browser.setWindowSize(...SIZES[0])
   for (const t of await torrents()) await invoke('remove_torrent', { id: t.id, deleteFiles: true })
   await browser.waitUntil(async () => (await torrents()).length === 0, { timeoutMsg: 'torrents were left behind' })
-  // a dialog left open by a failed test would cover the next one's clicks
+  // a dialog left open (the add dialog closes by itself with its torrent, settings doesn't)
   await browser.keys('Escape')
+  await browser.waitUntil(
+    () => browser.execute(() => !document.querySelector('[role="dialog"]') && !document.querySelector('main tbody tr')),
+    { timeoutMsg: 'the page still shows a dialog or a torrent' },
+  )
+}
+
+/** Waits for the dialog to be up and done arriving: it zooms in, and a click aimed at a
+ * checkbox while it's still growing lands beside it. */
+export async function dialogOpen(selector = '[role="dialog"]') {
+  await $(selector).waitForDisplayed()
+  await browser.waitUntil(
+    () =>
+      browser.execute(
+        (selector) => (document.querySelector(selector)?.getAnimations({ subtree: true }) ?? []).every((a) => a.playState !== 'running'),
+        selector,
+      ),
+    { timeoutMsg: `${selector} never stopped animating` },
+  )
 }
 
 /** Picks `option` in the select whose trigger is `trigger`, with the keyboard: the driver's

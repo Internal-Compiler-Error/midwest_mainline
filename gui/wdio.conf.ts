@@ -35,8 +35,6 @@ if (!process.env.E2E_HOME) {
 export const config: WebdriverIO.Config = {
   runner: 'local',
   specs: ['./e2e/**/*.spec.ts'],
-  // scratch specs, run by name with --spec
-  exclude: ['./e2e/**/zz-*.spec.ts'],
   // one app at a time: they'd share the data directory, which only one session may hold
   maxInstances: 1,
   capabilities: [{ browserName: 'tauri' }],

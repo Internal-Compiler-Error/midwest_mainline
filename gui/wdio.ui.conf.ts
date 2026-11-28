@@ -11,7 +11,6 @@ let server: ViteDevServer | undefined
 export const config: WebdriverIO.Config = {
   runner: 'local',
   specs: ['./ui-tests/**/*.spec.ts'],
-  exclude: ['./ui-tests/**/zz-*.spec.ts'],
   maxInstances: 4,
   baseUrl: `http://localhost:${PORT}`,
   capabilities: [

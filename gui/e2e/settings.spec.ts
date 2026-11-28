@@ -1,7 +1,7 @@
 // The settings dialog: every control inside it at every window size, with its widest and
 // tallest set of rows showing (an interface chosen, a proxy's fields open), and what Save
 // sends.
-import { SIZES, choose, invoke, layoutProblems, reset, resize } from './app'
+import { SIZES, choose, dialogOpen, invoke, layoutProblems, reset, resize } from './app'
 
 const DIALOG = '[role="dialog"]'
 type Settings = { proxy: null | { kind: string; host: string; port: number; trackers: boolean; peers: boolean } }
@@ -16,7 +16,7 @@ describe('the settings dialog', () => {
     // what one test saved isn't what the next one starts from
     await invoke('update_settings', { settings: original })
     await $('button[title="settings"]').click()
-    await $(DIALOG).waitForDisplayed()
+    await dialogOpen()
     await $('#listen-port').waitForDisplayed()
   })
   after(async () => {
