@@ -203,6 +203,9 @@ export interface NetworkInterface {
   addresses: string[]
 }
 
+/** views the run driver wants open from the start, for its screenshot: 'settings', 'trackers' */
+export const shownAtStart = () => invoke<string[]>('shown_at_start')
+
 export const interfaces = () => invoke<NetworkInterface[]>('interfaces')
 
 export const settings = () => invoke<Settings>('settings')

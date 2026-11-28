@@ -84,13 +84,20 @@
 </script>
 
 <Dialog.Root bind:open={isOpen}>
-  <Dialog.Content class="sm:max-w-md">
+  <!-- wide enough for the longest label beside a control. In a window shorter than its
+       rows the form scrolls between the title and the buttons, which stay in view -->
+  <Dialog.Content class="max-h-[calc(100vh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
     <Dialog.Header>
       <Dialog.Title>Settings</Dialog.Title>
       <Dialog.Description>Limits and the ratio at 0 mean no limit.</Dialog.Description>
     </Dialog.Header>
+    <!-- the padding and the negative margin leave room for the controls' focus rings, which
+         a scrolling box would otherwise clip at its edges -->
+    <div class="-m-1 flex min-h-0 flex-col gap-3 overflow-y-auto p-1">
     {#if draft}
-      <div class="grid grid-cols-[max-content_1fr] items-center gap-x-4 gap-y-3">
+      <!-- minmax(0, …): the controls' column shrinks to what's left of the dialog; with a
+           plain 1fr a wide control widens the grid past the dialog's edge -->
+      <div class="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 gap-y-2">
         <Label for="download-dir">Download to</Label>
         <div class="flex gap-2">
           <Input id="download-dir" bind:value={draft.download_dir} class="h-8" />
@@ -106,7 +113,7 @@
           >Network interface</Label
         >
         <Select.Root type="single" bind:value={boundTo}>
-          <Select.Trigger id="interface" size="sm" class="w-64">
+          <Select.Trigger id="interface" size="sm" class="w-full">
             {boundTo ? describe(offered.find((i) => i.name === boundTo) ?? { name: boundTo, addresses: [] }) : 'Any (the system chooses)'}
           </Select.Trigger>
           <Select.Content>
@@ -194,6 +201,7 @@
       {#if error}<p class="text-destructive">{error}</p>{/if}
       {#if notice}<p class="text-muted-foreground">{notice}</p>{/if}
     {/if}
+    </div>
     <Dialog.Footer>
       <Button variant="outline" onclick={() => (isOpen = false)}>Cancel</Button>
       <Button onclick={save} disabled={!draft}>Save</Button>

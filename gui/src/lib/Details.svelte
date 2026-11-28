@@ -19,8 +19,11 @@
     onsequential,
     onsuperseed,
     onpeer,
+    tab = $bindable('peers'),
   }: {
     torrent: TorrentRow
+    /** which of the peers and trackers tables shows */
+    tab?: 'peers' | 'trackers'
     onselectfiles: (selected: boolean[]) => Promise<void>
     onsequential: (on: boolean) => Promise<void>
     onsuperseed: (on: boolean) => Promise<void>
@@ -160,7 +163,7 @@
     </div>
 
     {#if torrent.kind === 'downloading'}
-      <Tabs.Root value="peers">
+      <Tabs.Root bind:value={tab}>
         <Tabs.List>
           <Tabs.Trigger value="peers">Peers ({torrent.peers.length})</Tabs.Trigger>
           <Tabs.Trigger value="trackers">Trackers ({torrent.trackers.length})</Tabs.Trigger>

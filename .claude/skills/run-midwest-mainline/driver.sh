@@ -108,7 +108,7 @@ case ${1:-} in
     # DOWNLOADER_WINDOW_ON_TOP: the window opens behind whatever is in front (a full-screen
     # terminal, say) and WebKit stops painting a covered window, which screenshots as blank
     DOWNLOADER_DATA_DIR=$DATA_DIR DOWNLOADER_LOG_ADDR=127.0.0.1:$LOG_PORT DOWNLOADER_WINDOW_ON_TOP=1 \
-      DOWNLOADER_PANE=${PANE:-insights} \
+      DOWNLOADER_PANE=${PANE:-insights} DOWNLOADER_SHOW=${SHOW:-} \
       RUST_LOG=${RUST_LOG:-info} RUST_BACKTRACE=0 \
       env ${source:+DOWNLOADER_ADD="$source"} "$ROOT/target/debug/downloader-gui" > "$RUN_DIR/gui.stderr" 2>&1 &
     gui_pid=$!

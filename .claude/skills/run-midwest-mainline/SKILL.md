@@ -77,6 +77,8 @@ keeps running) polls 30 s after its DHT is up and logs "its BEP 46 key ... is at
 # screenshot: /tmp/midwest-mainline-run/gui.png (window 552)
 # metadata: 0  dht up: 1  dht lookups: 2  peer connections: 225  pieces: 224  ...
 PANE=traces .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 20   # open the Traces pane instead
+SHOW=settings .claude/skills/run-midwest-mainline/driver.sh gui "" 12        # with the settings dialog open
+SHOW=trackers .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # the details panel on its Trackers tab
 ```
 
 Look at `gui.png`: it should show the torrent row with a progress bar and rates, the details

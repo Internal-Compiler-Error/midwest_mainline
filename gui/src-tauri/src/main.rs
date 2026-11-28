@@ -150,6 +150,16 @@ fn take_opened(opened: State<Opened>) -> Vec<String> {
     opened.take()
 }
 
+/// What the run driver wants on screen from the start, so its screenshot shows something a
+/// click would otherwise have to open: `settings` (the dialog), `trackers` (that tab of the
+/// details panel). From `DOWNLOADER_SHOW`, comma separated.
+#[tauri::command]
+fn shown_at_start() -> Vec<String> {
+    std::env::var("DOWNLOADER_SHOW")
+        .map(|show| show.split(',').map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// The network interfaces the settings dialog offers to bind to.
 #[tauri::command(async)]
 fn interfaces() -> Vec<downloader::net::InterfaceInfo> {
@@ -295,6 +305,7 @@ fn main() {
             take_opened,
             settings,
             interfaces,
+            shown_at_start,
             update_settings,
         ])
         // the run driver opens a given bottom pane (console, insights, traces) for its

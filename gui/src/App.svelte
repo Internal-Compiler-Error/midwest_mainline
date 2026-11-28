@@ -70,6 +70,8 @@
     traces.follow(pane === 'traces' && selectedTorrent ? api.infoHashOf(selectedTorrent) : null)
   })
   let showSettings = $state(false)
+  /// the details panel's tab; only the run driver starts it anywhere but on the peers
+  let detailsTab = $state<'peers' | 'trackers'>('peers')
   let status = $state<Status | null>(null)
 
   /// ids seen complete already, so finishing is announced once
@@ -129,6 +131,10 @@
 
   $effect(() => {
     api.settings().then((s) => (downloadDir = s.download_dir))
+    api.shownAtStart().then((shown) => {
+      showSettings = shown.includes('settings')
+      if (shown.includes('trackers')) detailsTab = 'trackers'
+    })
     rescan()
     // torrents complete at startup were complete before; only later ones get a notification
     api.torrents().then((initial) => {
@@ -221,6 +227,7 @@
           {#key selectedTorrent.id}
             <Details
               torrent={selectedTorrent}
+              bind:tab={detailsTab}
               onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
               onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
               onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
