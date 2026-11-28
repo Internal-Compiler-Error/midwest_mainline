@@ -1,8 +1,10 @@
 mod announcer;
+pub mod api;
 mod bencode;
 mod bt_client;
 pub mod check;
 pub mod config;
+pub mod control;
 mod defs;
 pub mod dht;
 pub mod events;

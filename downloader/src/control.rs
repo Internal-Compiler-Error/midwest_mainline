@@ -1,0 +1,148 @@
+//! What a front end can do to a running [`Session`], defined once for every front end: the
+//! desktop app's commands and the daemon's HTTP API (`api`) are both thin wrappers over
+//! [`Control`], and the shapes they hand out ([`TorrentRow`], [`LogChunk`]) are the same.
+
+use crate::{LogBuffer, ResumeSummary, Session, SessionStatus, Settings, TorrentId, TorrentState};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+
+/// One torrent as a front end lists it: its id and its state, side by side in one object.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TorrentRow {
+    pub id: TorrentId,
+    #[serde(flatten)]
+    pub state: TorrentState,
+}
+
+/// The log lines after the `seen` a reader passed, and the count to pass next time.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LogChunk {
+    pub seen: u64,
+    pub lines: Vec<String>,
+}
+
+/// A session shared between threads, with the log lines gathered while it runs.
+pub struct Control {
+    session: Mutex<Session>,
+    logs: LogBuffer,
+}
+
+impl Control {
+    pub fn new(session: Session, logs: LogBuffer) -> Self {
+        Self {
+            session: Mutex::new(session),
+            logs,
+        }
+    }
+
+    fn session(&self) -> MutexGuard<'_, Session> {
+        self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Totals and the network's state, as of the last `torrents`.
+    pub fn status(&self) -> SessionStatus {
+        self.session().status()
+    }
+
+    /// `status` with the rates brought up to date first, for a caller that may not be
+    /// listing the torrents as well.
+    pub fn fresh_status(&self) -> SessionStatus {
+        let mut session = self.session();
+        session.torrents();
+        session.status()
+    }
+
+    pub fn torrents(&self) -> Vec<TorrentRow> {
+        self.session()
+            .torrents()
+            .into_iter()
+            .map(|(id, state)| TorrentRow { id, state })
+            .collect()
+    }
+
+    pub fn torrent(&self, id: TorrentId) -> Option<TorrentRow> {
+        self.torrents().into_iter().find(|row| row.id == id)
+    }
+
+    /// A magnet link or a path to a `.torrent` on this machine; see `Session::add`.
+    pub fn add(&self, source: String, root: PathBuf) -> TorrentId {
+        self.session().add(source, root)
+    }
+
+    /// See `Session::add_asking`.
+    pub fn add_asking(&self, source: String, root: PathBuf) -> TorrentId {
+        self.session().add_asking(source, root)
+    }
+
+    /// See `Session::add_metainfo`.
+    pub fn add_metainfo(&self, bytes: &[u8], root: PathBuf, ask: bool) -> anyhow::Result<TorrentId> {
+        self.session().add_metainfo(bytes, root, ask)
+    }
+
+    /// The answer to an `add_asking`: where the torrent goes and which files are wanted.
+    pub fn start(&self, id: TorrentId, root: PathBuf, selected: Vec<bool>) {
+        self.session().start(id, root, selected);
+    }
+
+    /// Picks a torrent back up from its resume file.
+    pub fn resume(&self, path: PathBuf) -> TorrentId {
+        self.session().resume(path)
+    }
+
+    pub fn resumable(&self) -> Vec<ResumeSummary> {
+        self.session().resumable()
+    }
+
+    pub fn remove(&self, id: TorrentId, delete_files: bool) {
+        self.session().remove(id, delete_files);
+    }
+
+    pub fn pause(&self, id: TorrentId) {
+        self.session().pause(id);
+    }
+
+    pub fn unpause(&self, id: TorrentId) {
+        self.session().unpause(id);
+    }
+
+    pub fn recheck(&self, id: TorrentId) {
+        self.session().recheck(id);
+    }
+
+    pub fn select_files(&self, id: TorrentId, selected: Vec<bool>) {
+        self.session().select_files(id, selected);
+    }
+
+    pub fn set_sequential(&self, id: TorrentId, on: bool) {
+        self.session().set_sequential(id, on);
+    }
+
+    pub fn set_super_seed(&self, id: TorrentId, on: bool) {
+        self.session().set_super_seed(id, on);
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.session().settings()
+    }
+
+    /// Saves and applies `settings`; returns whether a restart is needed for all of them to
+    /// take effect.
+    pub fn update_settings(&self, settings: Settings) -> anyhow::Result<bool> {
+        self.session().update_settings(settings)
+    }
+
+    pub fn logs_since(&self, seen: u64) -> LogChunk {
+        let (seen, lines) = self.logs.lines_since(seen);
+        LogChunk { seen, lines }
+    }
+
+    pub fn clear_logs(&self) {
+        self.logs.clear();
+    }
+
+    /// See `Session::shutdown`; from a thread that isn't running an async runtime.
+    pub fn shutdown(&self) {
+        self.session().shutdown();
+    }
+}

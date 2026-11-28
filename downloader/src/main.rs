@@ -2,15 +2,21 @@
 //! settings from the data directory. Progress goes to the log every few seconds; the process
 //! exits once the download is complete (or keeps seeding with `--seed`) and on Ctrl-C, saving
 //! resume data either way, so running the same command again carries on where it stopped.
+//!
+//! `downloader daemon` runs the session the way the app does, every torrent it had included,
+//! with no window: the control API (`downloader::api`) is how it's driven.
 
 use anyhow::Context;
+use downloader::api::Token;
+use downloader::control::Control;
 use downloader::feed::{FeedKey, Version};
 use downloader::{
-    PauseReason, ResumeData, Session, SessionConfig, Settings, Telemetry, TorrentId, TorrentState, data_dir,
+    LogBuffer, PauseReason, ResumeData, Session, SessionConfig, Settings, Telemetry, TorrentId, TorrentState, data_dir,
     is_magnet_uri, parse_magnet, parse_torrent, random_peer_id,
 };
 use midwest_mainline::dht::item::SigningKey;
 use midwest_mainline::types::InfoHash;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,12 +26,21 @@ use tracing_subscriber::Layer;
 const USAGE: &str = "usage: downloader [--seed] [--super-seed] <path-to-.torrent | magnet-uri> [download-dir]
        downloader [--seed] [--super-seed] <path-to-.resume>
        downloader publish <key-file> <path-to-.torrent | info-hash> [--salt <text>]
+       downloader daemon [--listen <address:port>]
 
   --seed         keep uploading after the download completes, until Ctrl-C or the seed ratio limit
   --super-seed   as the first seeder, show each peer a piece at a time (BEP 16); implies --seed
   publish        point a BEP 46 key at a torrent, so the clients following it update to that one;
                  the key file holds the secret key in hex and is made if it doesn't exist. Prints
-                 the magnet link that follows the key";
+                 the magnet link that follows the key
+  daemon         run every torrent in the data directory with no window, driven over the HTTP
+                 control API (docs/api.md); the token is $DOWNLOADER_API_TOKEN, else the one
+                 in api-token in the data directory, made there the first time
+  --listen       where the API listens; 127.0.0.1:9180 if not given. Anywhere but loopback
+                 lets other machines reach it";
+
+/// Loopback only: reaching the API from elsewhere is something to ask for.
+const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9180);
 
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
@@ -46,12 +61,31 @@ enum Cli {
         target: String,
         salt: Vec<u8>,
     },
+    Daemon {
+        listen: SocketAddr,
+    },
 }
 
 impl Cli {
     /// From the arguments after the program name; an error is a usage mistake.
     fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter().peekable();
+        if args.next_if(|arg| arg == "daemon").is_some() {
+            let mut listen = DEFAULT_LISTEN;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "-h" | "--help" => return Ok(Cli::Help),
+                    "--listen" => {
+                        let value = args.next().context("--listen needs an address:port")?;
+                        listen = value
+                            .parse()
+                            .with_context(|| format!("--listen takes an address:port, not {value}"))?;
+                    }
+                    _ => anyhow::bail!("daemon takes no {arg}"),
+                }
+            }
+            return Ok(Cli::Daemon { listen });
+        }
         let publish = args.next_if(|arg| arg == "publish").is_some();
         let (mut seed, mut super_seed, mut salt) = (false, false, vec![]);
         let mut positional = vec![];
@@ -84,11 +118,18 @@ impl Cli {
 }
 
 fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse(std::env::args().skip(1));
+    // the daemon keeps the recent lines as well, for the API to hand out
+    let logs = matches!(cli, Ok(Cli::Daemon { .. })).then(|| LogBuffer::new(5_000));
     // RUST_LOG picks the console's verbosity, e.g. `RUST_LOG=info,downloader::metadata=debug`;
     // OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 also sends the traces to a collector
-    let telemetry = Telemetry::install(tracing_subscriber::fmt::layer().pretty().boxed())?;
+    let console = tracing_subscriber::fmt::layer().pretty();
+    let telemetry = Telemetry::install(match &logs {
+        Some(logs) => console.and_then(logs.layer()).boxed(),
+        None => console.boxed(),
+    })?;
 
-    let status = match Cli::parse(std::env::args().skip(1)) {
+    let status = match cli {
         Ok(Cli::Help) => {
             println!("{USAGE}");
             0
@@ -106,6 +147,7 @@ fn main() -> anyhow::Result<()> {
                 1
             }
         },
+        Ok(Cli::Daemon { listen }) => daemon(listen, logs.unwrap_or_else(|| LogBuffer::new(0)))?,
         Err(e) => {
             eprintln!("downloader: {e}\n{USAGE}");
             2
@@ -146,6 +188,72 @@ fn download(source: String, dir: Option<PathBuf>, seed: bool, super_seed: bool) 
     // stops the swarms (resume data is written on the way out) and the runtime
     session.shutdown();
     Ok(status)
+}
+
+/// Serves the control API on `listen` over a session with everything the data directory
+/// holds, until Ctrl-C or SIGTERM. Returns the exit status.
+fn daemon(listen: SocketAddr, logs: LogBuffer) -> anyhow::Result<i32> {
+    let data_dir = data_dir();
+    let token = Token::load_or_create(&data_dir)?;
+    // bound before the session starts, so a port in use costs nothing
+    let listener = std::net::TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let settings = load_settings(&data_dir);
+    let mut session = match Session::new(SessionConfig {
+        peer_id: random_peer_id(),
+        data_dir,
+        settings,
+    }) {
+        Ok(session) => session,
+        Err(e) if e.is::<downloader::session::AlreadyRunning>() => {
+            eprintln!("downloader: {e}");
+            return Ok(1);
+        }
+        Err(e) => return Err(e),
+    };
+    session.resume_all();
+    let control = Arc::new(Control::new(session, logs));
+
+    if !address.ip().is_loopback() {
+        tracing::warn!("the control API at {address} can be reached from other machines");
+    }
+    let rt = tokio::runtime::Runtime::new()?;
+    let served = rt.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        // a script starting the daemon on port 0 reads the port from here
+        println!("control API on http://{address}/api/v1, token in {}", token.origin);
+        axum::serve(listener, downloader::api::router(control.clone(), &token))
+            .with_graceful_shutdown(stop_signal())
+            .await?;
+        anyhow::Ok(())
+    });
+    rt.shutdown_timeout(Duration::from_secs(1));
+    tracing::info!("stopping, saving progress");
+    control.shutdown();
+    served.map(|()| 0)
+}
+
+/// Ctrl-C, or the SIGTERM a service manager stops a daemon with.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(e) => {
+                tracing::warn!("can't watch for SIGTERM: {e}");
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// The user's settings, or the defaults if they can't be read; the command line never saves
@@ -351,6 +459,14 @@ mod test {
             }
         );
         assert_eq!(parse(&["x", "--help"]).unwrap(), Cli::Help);
+        assert_eq!(parse(&["daemon"]).unwrap(), Cli::Daemon { listen: DEFAULT_LISTEN });
+        assert!(DEFAULT_LISTEN.ip().is_loopback());
+        assert_eq!(
+            parse(&["daemon", "--listen", "[::]:8000"]).unwrap(),
+            Cli::Daemon {
+                listen: "[::]:8000".parse().unwrap()
+            }
+        );
         for wrong in [
             &[][..],
             &["a", "b", "c"],
@@ -358,6 +474,9 @@ mod test {
             &["publish", "key"],
             &["publish", "key", "x", "--salt"],
             &["publish", "--seed", "key", "x"],
+            &["daemon", "--listen"],
+            &["daemon", "--listen", "localhost"],
+            &["daemon", "x.torrent"],
         ] {
             assert!(parse(wrong).is_err(), "{wrong:?}");
         }

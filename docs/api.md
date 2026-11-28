@@ -1,0 +1,237 @@
+# The control API
+
+`downloader daemon` runs the client with no window and is driven over HTTP. It runs every
+torrent in the data directory, as the app would, with the settings the app saved; the app and
+the daemon can't run on the same data directory at once. Why it's built this way is in
+[ADR 1](adr/0001-control-api.md).
+
+## Starting it
+
+```sh
+downloader daemon                          # http://127.0.0.1:9180, this machine only
+downloader daemon --listen 127.0.0.1:0     # any free port; the line below says which
+downloader daemon --listen 0.0.0.0:9180    # every interface: other machines can reach it
+DOWNLOADER_DATA_DIR=/srv/torrents downloader daemon
+```
+
+Once it listens it prints one line to stdout:
+
+```
+control API on http://127.0.0.1:9180/api/v1, token in /home/me/.local/share/downloader/api-token
+```
+
+Ctrl-C or SIGTERM stops it, saving every torrent's progress first. `RUST_LOG` sets how much it
+logs (default `info`).
+
+There's no TLS. To reach it from another machine, prefer an SSH tunnel (`ssh -L
+9180:127.0.0.1:9180 server`) or a reverse proxy that terminates TLS over `--listen 0.0.0.0`.
+
+## Authentication
+
+Every request needs the token:
+
+```
+Authorization: Bearer <token>
+```
+
+The token is `$DOWNLOADER_API_TOKEN` if that's set (16 printable characters at least, no
+spaces), else the contents of `api-token` in the data directory, which the first run creates
+with a random token, readable by its owner only. Delete the file and restart to get a new one.
+
+Without the token, or with a wrong one, every request (whatever its path) is answered `401`
+and nothing is done. The API sends no CORS headers, so web pages from other sites can't use it.
+
+The examples below assume
+
+```sh
+API=http://127.0.0.1:9180/api/v1
+AUTH="Authorization: Bearer $(cat ~/.local/share/downloader/api-token)"
+```
+
+(the data directory is `~/Library/Application Support/downloader` on macOS).
+
+## Conventions
+
+- Bodies are JSON (`Content-Type: application/json`), except a `.torrent` upload.
+- Success is `200` with a JSON body, `201` with `{"id": N}` for something added, or `204` with
+  none. Failure is a 4xx or 5xx status with `{"error": "what went wrong"}`: `400` for a request
+  that doesn't make sense, `401` without the token, `404` for an unknown torrent or path, `409`
+  for an operation the torrent's state doesn't allow.
+- JSON objects sent are checked: an unknown field is a `400`, not ignored.
+- Objects received may gain fields within `/api/v1`; ignore the ones you don't know.
+- A torrent's `id` is a number, valid from when it's added until it's removed or the daemon
+  restarts (ids are given afresh at each start; the `info_hash` is the lasting name).
+- Most operations are taken in and carried out a moment later: after a `pause`, the torrent
+  shows as paused at the next look or the one after.
+
+## Torrents
+
+### `GET /torrents`
+
+Every torrent, as an array of objects. Each has an `id` and a `kind`, which says what else is
+there:
+
+| `kind` | what it means | other fields |
+|---|---|---|
+| `resolving` | a magnet's metadata is being fetched, or a file read | `source`, `elapsed_ms` |
+| `choosing` | added with `choose`, waiting for `start` | `info_hash`, `name`, `root` (the suggested one), `files`, `total_size` |
+| `queued` | waiting for one of `max_active_downloads` slots | progress (below) |
+| `downloading` | running: downloading, or seeding once `completed` is true | progress |
+| `paused` | stopped; `reason` is `user` or `ratio_reached` | progress, `reason` |
+| `checking` | its files are being hashed again | `name`, `checked_pieces`, `total_pieces` |
+| `failed` | it went wrong; `error` says how | `source`, `error` |
+
+Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `pad`),
+`total_size`, `downloaded`, `wasted`, `uploaded`, `left`, `verified_pieces`, `total_pieces`,
+`completed`, `download_bps`, `upload_bps`, `peers`, `sequential`, `super_seed`, `trackers` and
+`feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
+they are never on disk; leave them out of what you show, but keep them in `selected` lists.
+
+```sh
+curl -s -H "$AUTH" $API/torrents | jq '.[] | {id, kind, name, completed}'
+```
+
+### `GET /torrents/{id}`
+
+One torrent, the same object as in the list; `404` if there's no such torrent.
+
+### `POST /torrents`
+
+Adds a torrent and answers `201` with `{"id": N}`. Either a magnet link:
+
+```sh
+curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"magnet": "magnet:?xt=urn:btih:...", "root": "/srv/torrents/linux"}' $API/torrents
+```
+
+or a `.torrent` file's contents, as the body:
+
+```sh
+curl -s -H "$AUTH" -H 'Content-Type: application/x-bittorrent' \
+  --data-binary @debian.torrent "$API/torrents?root=/srv/torrents/linux&paused=true"
+```
+
+or base64 in JSON, `{"torrent": "<base64>"}`. A path to a `.torrent` is never taken: the
+daemon may be on another machine, and it won't read its own files for a caller. In JSON:
+
+| field | |
+|---|---|
+| `magnet` | a `magnet:` link (BEP 9, BEP 46 `xs=urn:btpk:` and BEP 53 `so=` included) |
+| `torrent` | a `.torrent`'s contents, base64; give this or `magnet`, not both |
+| `root` | the directory its files go under, absolute; the `download_dir` setting if not given |
+| `choose` | `true` to stop once the torrent is known, as `choosing`, for `start` to say where and which files |
+| `paused` | `true` to add it paused |
+
+With a `.torrent` body, `root`, `choose` and `paused` go in the query string.
+
+A torrent that's in the daemon already shows up as a new entry that's `failed` (it says why),
+not as a second copy. A magnet or `.torrent` for a torrent whose entry has failed retries it.
+Bytes that aren't a torrent, or a magnet that names none, are a `400` and nothing is added.
+
+### `POST /torrents/{id}/start`
+
+For a torrent in `choosing`: starts it. The body is optional:
+
+```json
+{"root": "/srv/torrents/elsewhere", "selected": [true, false, true]}
+```
+
+`root` defaults to the suggested one, `selected` (one flag per file, as `files` lists them) to
+what the magnet's `so=` chose, else every file. `409` for a torrent that isn't choosing.
+
+### `PATCH /torrents/{id}`
+
+Changes how a torrent downloads; any of
+
+```json
+{"selected": [true, false], "sequential": true, "super_seed": false}
+```
+
+`selected` has one flag per file and only the selected files are downloaded from then on
+(pieces they share with others are still fetched). `sequential` fetches pieces in order, for
+playing a file while it downloads. `super_seed` is BEP 16, for the first seeder of a torrent.
+`204`.
+
+### `POST /torrents/{id}/pause`, `/unpause`, `/recheck`
+
+Pause stops its connections, keeping its files and progress; unpause starts it again. Recheck
+hashes its files again and carries on from what's really on disk. `204`.
+
+### `DELETE /torrents/{id}`
+
+Removes it. Its files stay unless `?delete_files=true`. `204`; the torrent is gone from the
+list at once, and deleting files finishes in the background.
+
+```sh
+curl -s -X DELETE -H "$AUTH" "$API/torrents/3?delete_files=true"
+```
+
+## Resume files
+
+### `GET /resumable`
+
+Torrents with a resume file in the data directory that aren't running: each `path`, `name`,
+`root`, `info_hash`, `verified_pieces`, `total_pieces`, `total_size`, `paused`. The daemon
+starts with every one of them running, so this is empty unless one was removed from the
+session without its file (by an app on the same directory earlier, say).
+
+### `POST /resumable/{info_hash}`
+
+Picks one of those back up, by its info hash (40 hex digits). `201` with `{"id": N}`; `404` if
+there's no such file among them.
+
+## The session
+
+### `GET /status`
+
+Totals and the network: `download_bps`, `upload_bps`, `dht_nodes` (null without a DHT node),
+`listen_port`, `port_mapping` (`off`, `searching`, `mapped` or `unavailable`), `external_ip`,
+`interface` and `proxy`.
+
+### `GET /settings`
+
+The settings, as the app's Settings dialog has them: `listen_port`, `download_dir`, `dht`,
+`dht_read_only`, `max_peers_per_torrent`, `download_limit`, `upload_limit` (bytes per second),
+`seed_ratio_limit`, `encryption` (`disabled`, `prefer`, `require`), `utp`, `port_mapping`,
+`max_active_downloads`, `interface`, `proxy` (null, or its `kind`, `host`, `port`, `username`,
+`password`, `trackers`, `peers`). For the limits and caps, 0 means none.
+
+### `PATCH /settings`
+
+Changes the settings given, keeps the rest, and saves them:
+
+```sh
+curl -s -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"upload_limit": 1048576, "seed_ratio_limit": 2}' $API/settings
+```
+
+Answers `{"restart_needed": true}` if something changed that only takes effect at the next
+start (the listen port, DHT, encryption, uTP, port mapping, interface, proxy); the limits and
+caps apply at once. An unknown setting or a value of the wrong type is a `400`, and nothing
+changes.
+
+### `PUT /settings`
+
+Replaces them all; a setting left out takes its default. Same answer as `PATCH`.
+
+### `GET /interfaces`
+
+The network interfaces the `interface` setting can name.
+
+### `GET /logs?since=N`
+
+The daemon's recent log lines (the last 5,000) after the first `N` it has produced: `{"seen":
+M, "lines": [...]}`. Pass `M` back as `since` next time to get only what's new. `DELETE /logs`
+empties the buffer.
+
+## A whole download with curl
+
+```sh
+id=$(curl -s -H "$AUTH" -H 'Content-Type: application/x-bittorrent' \
+  --data-binary @debian.torrent $API/torrents | jq .id)
+until curl -s -H "$AUTH" $API/torrents/$id | jq -e '.completed == true' >/dev/null; do
+  curl -s -H "$AUTH" $API/torrents/$id | jq -r '"\(.kind) \(.verified_pieces)/\(.total_pieces)"'
+  sleep 5
+done
+curl -s -X DELETE -H "$AUTH" $API/torrents/$id
+```

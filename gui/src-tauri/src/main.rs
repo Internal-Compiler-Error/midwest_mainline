@@ -1,6 +1,8 @@
 //! Desktop front end for the `downloader` library: a Tauri shell around `Session`. The
 //! Svelte side (`gui/src`) renders what `torrents` reports and forwards what the user does
-//! to `add_torrent`/`resume_torrent`/`remove_torrent`; no download logic lives here. The one
+//! to `add_torrent`/`resume_torrent`/`remove_torrent`; no download logic lives here. Each
+//! command is the library's `Control` operation of the same name, the one the daemon's HTTP
+//! API runs too, so the app and the API can't drift apart. The one
 //! thing the library leaves to the UI is *finding* resume files: `Session::resume_dir` says
 //! where they are, shared with the CLI.
 
@@ -10,21 +12,20 @@ mod chooser;
 mod countries;
 mod opened;
 
+use downloader::control::{Control, LogChunk, TorrentRow};
 use downloader::{
-    Events, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry, TorrentId,
-    TorrentState, data_dir, random_peer_id,
+    Events, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry, TorrentId, data_dir,
+    random_peer_id,
 };
 use opened::Opened;
-use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{Emitter, Manager, RunEvent, State};
 use tokio::sync::Notify;
 
 struct App {
-    session: Mutex<Session>,
-    logs: LogBuffer,
+    control: Control,
     /// the tracing setup, kept so that OTLP export flushes on exit
     _telemetry: Telemetry,
     /// the bus subscription, taken before the first torrent starts so nothing is missed;
@@ -34,115 +35,91 @@ struct App {
     page_ready: Arc<Notify>,
 }
 
-impl App {
-    fn session(&self) -> MutexGuard<'_, Session> {
-        self.session.lock().unwrap()
-    }
-}
-
-#[derive(Serialize)]
-struct TorrentRow {
-    id: TorrentId,
-    #[serde(flatten)]
-    state: TorrentState,
-}
-
 // Every command here is `(async)`, which runs it on Tauri's thread pool. Without it a command
 // runs on the main thread, the one that draws the window and puts up native dialogs: the
 // page polls `status` and `torrents` four times a second, each waiting on the session's
 // lock, and a file chooser asked for meanwhile waits its turn behind them.
 #[tauri::command(async)]
 fn status(app: State<App>) -> SessionStatus {
-    app.session().status()
-}
-
-#[derive(Serialize)]
-struct LogChunk {
-    seen: u64,
-    lines: Vec<String>,
+    app.control.status()
 }
 
 #[tauri::command(async)]
 fn torrents(app: State<App>) -> Vec<TorrentRow> {
-    app.session()
-        .torrents()
-        .into_iter()
-        .map(|(id, state)| TorrentRow { id, state })
-        .collect()
+    app.control.torrents()
 }
 
 #[tauri::command(async)]
 fn add_torrent(app: State<App>, source: String, root: String) -> TorrentId {
-    app.session().add(source, root)
+    app.control.add(source, root.into())
 }
 
 /// Adds a torrent that waits, once it's known, for `start_torrent`: the add dialog shows its
 /// files in between. `root` is the folder the dialog suggests.
 #[tauri::command(async)]
 fn add_torrent_asking(app: State<App>, source: String, root: String) -> TorrentId {
-    app.session().add_asking(source, root)
+    app.control.add_asking(source, root.into())
 }
 
 /// The add dialog's answer: where the torrent goes and which files are wanted.
 #[tauri::command(async)]
 fn start_torrent(app: State<App>, id: TorrentId, root: String, selected: Vec<bool>) {
-    app.session().start(id, root, selected);
+    app.control.start(id, root.into(), selected);
 }
 
 #[tauri::command(async)]
 fn resume_torrent(app: State<App>, path: String) -> TorrentId {
-    app.session().resume(path)
+    app.control.resume(path.into())
 }
 
 #[tauri::command(async)]
 fn remove_torrent(app: State<App>, id: TorrentId, delete_files: bool) {
-    app.session().remove(id, delete_files);
+    app.control.remove(id, delete_files);
 }
 
 #[tauri::command(async)]
 fn select_files(app: State<App>, id: TorrentId, selected: Vec<bool>) {
-    app.session().select_files(id, selected);
+    app.control.select_files(id, selected);
 }
 
 #[tauri::command(async)]
 fn pause_torrent(app: State<App>, id: TorrentId) {
-    app.session().pause(id);
+    app.control.pause(id);
 }
 
 #[tauri::command(async)]
 fn unpause_torrent(app: State<App>, id: TorrentId) {
-    app.session().unpause(id);
+    app.control.unpause(id);
 }
 
 #[tauri::command(async)]
 fn recheck_torrent(app: State<App>, id: TorrentId) {
-    app.session().recheck(id);
+    app.control.recheck(id);
 }
 
 #[tauri::command(async)]
 fn set_sequential(app: State<App>, id: TorrentId, on: bool) {
-    app.session().set_sequential(id, on);
+    app.control.set_sequential(id, on);
 }
 
 #[tauri::command(async)]
 fn set_super_seed(app: State<App>, id: TorrentId, on: bool) {
-    app.session().set_super_seed(id, on);
+    app.control.set_super_seed(id, on);
 }
 
 #[tauri::command(async)]
 fn resumable(app: State<App>) -> Vec<ResumeSummary> {
-    app.session().resumable()
+    app.control.resumable()
 }
 
 #[tauri::command(async)]
 fn logs_since(app: State<App>, seen: u64) -> LogChunk {
-    let (seen, lines) = app.logs.lines_since(seen);
-    LogChunk { seen, lines }
+    app.control.logs_since(seen)
 }
 
 #[tauri::command(async)]
 fn clear_logs(app: State<App>) {
-    app.logs.clear();
+    app.control.clear_logs();
 }
 
 /// A front-end exception, logged where they can be seen (see `gui/src/main.ts`).
@@ -181,14 +158,14 @@ fn interfaces() -> Vec<downloader::net::InterfaceInfo> {
 
 #[tauri::command(async)]
 fn settings(app: State<App>) -> Settings {
-    app.session().settings()
+    app.control.settings()
 }
 
 /// Returns whether a restart is needed for everything to take effect. Off the main thread,
 /// like the other commands that touch files: a plain command runs on the UI's event loop.
 #[tauri::command(async)]
 fn update_settings(app: State<App>, settings: Settings) -> Result<bool, String> {
-    app.session().update_settings(settings).map_err(|e| format!("{e:#}"))
+    app.control.update_settings(settings).map_err(|e| format!("{e:#}"))
 }
 
 /// How long to gather library events before handing them to the webview as one batch: a
@@ -259,8 +236,7 @@ fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
         session.add(source, root);
     }
     App {
-        session: Mutex::new(session),
-        logs,
+        control: Control::new(session, logs),
         _telemetry: telemetry,
         events: Mutex::new(Some(events)),
         page_ready: Arc::new(Notify::new()),
@@ -382,7 +358,7 @@ fn main() {
             // the session owns a tokio runtime, which must be stopped from a plain thread:
             // here, on the main thread, once the last window has closed
             match event {
-                RunEvent::ExitRequested { .. } => app.state::<App>().session().shutdown(),
+                RunEvent::ExitRequested { .. } => app.state::<App>().control.shutdown(),
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 RunEvent::Opened { urls } => {
                     opened::deliver(app, urls.iter().filter_map(opened::source_from_url).collect());

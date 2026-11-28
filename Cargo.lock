@@ -1353,6 +1353,7 @@ name = "downloader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.23.1",
  "bendy",
  "bitvec",
@@ -1383,6 +1384,7 @@ dependencies = [
  "sha1",
  "sha2 0.11.2",
  "socket2",
+ "subtle",
  "tokio",
  "tokio-socks",
  "tokio-util",

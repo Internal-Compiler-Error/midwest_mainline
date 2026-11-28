@@ -1729,6 +1729,23 @@ impl Session {
         );
     }
 
+    /// `add` (or with `ask`, `add_asking`) for the contents of a `.torrent` rather than a path
+    /// to one: for a caller on another machine, who has the file but can't name it here. An
+    /// error is bytes that aren't a torrent; nothing is added then.
+    pub fn add_metainfo(&mut self, bytes: &[u8], root: impl Into<PathBuf>, ask: bool) -> anyhow::Result<TorrentId> {
+        let torrent = crate::parse_torrent(bytes)?;
+        let info_hash = torrent.info_hash;
+        if let Some(retried) = self.retry_failed(info_hash) {
+            return Ok(retried);
+        }
+        let root = root.into();
+        Ok(
+            self.launch(torrent.name.clone(), Some(info_hash), None, ask, |_cancel| async move {
+                Ok(Resolved::new(Loaded { torrent, peers: vec![] }, root))
+            }),
+        )
+    }
+
     fn add_with(&mut self, source: String, root: PathBuf, ask: bool) -> TorrentId {
         if let Ok(Some(key)) = crate::magnet::parse_feed(&source) {
             return self.add_feed(source, key, root, ask);
