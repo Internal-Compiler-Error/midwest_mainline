@@ -27,7 +27,6 @@ url = "2.5.8"
 bendy = "0.6.1"
 anyhow = "1.0.104"
 bitvec = "1.1.1"
-derive_more = { version = "2.1.1", features = ["full"] }
 crc32c = "0.6.8"
 zerocopy = { version = "0.8.48", features = ["derive"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

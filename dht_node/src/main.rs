@@ -396,13 +396,13 @@ async fn main() -> anyhow::Result<()> {
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
 
-    let json_rpc_server = Router::new().route("/json_rpc", post(handle_rpc)).with_state(state);
+    let rpc = Router::new().route("/json_rpc", post(handle_rpc)).with_state(state);
 
     // server event loop
     let listener = TcpListener::bind(&rpc_addr).await?;
     info!("JSON-RPC on http://{}/json_rpc", listener.local_addr()?);
     event_loops.spawn(async {
-        let _ = axum::serve(listener, json_rpc_server).await;
+        let _ = axum::serve(listener, rpc).await;
     });
 
     for crawler in crawlers {

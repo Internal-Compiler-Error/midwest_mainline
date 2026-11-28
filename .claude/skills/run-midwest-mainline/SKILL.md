@@ -1,11 +1,11 @@
 ---
 name: run-midwest-mainline
-description: Build, run, test, and drive this workspace's subsystems - the `downloader` CLI, the Tauri GUI (incl. its live Traces pane), the DHT node (`json_rpc_server`, standalone or as a long-term index), and OpenTelemetry traces in Jaeger. Use when asked to start or run the downloader, the GUI, or the DHT node, run their tests, build them, take a screenshot of the GUI, watch logs or traces, profile or measure throughput, query or announce to the DHT, or check a download against a real swarm.
+description: Build, run, test, and drive this workspace's subsystems - the `downloader` CLI, the Tauri GUI (incl. its live Traces pane), the DHT node (`dht_node`, standalone or as a long-term index), and OpenTelemetry traces in Jaeger. Use when asked to start or run the downloader, the GUI, or the DHT node, run their tests, build them, take a screenshot of the GUI, watch logs or traces, profile or measure throughput, query or announce to the DHT, or check a download against a real swarm.
 ---
 
 A Rust workspace: `downloader/` (the BitTorrent library plus a CLI), `gui/` (a Tauri 2 +
 Svelte 5 desktop app over the same library), `dht/` (the `midwest_mainline` DHT crate they
-use), and `json_rpc_server/` (a standalone DHT node with a JSON-RPC front, optionally a
+use), and `dht_node/` (a standalone DHT node with a JSON-RPC front, optionally a
 long-term index of announced peers). Drive all of it with
 `.claude/skills/run-midwest-mainline/driver.sh`, which runs each binary against a scratch
 directory; for the GUI it streams the console to a file and screenshots the window, for the
@@ -32,7 +32,7 @@ network, not the code.
 ```
 
 `cargo build -p downloader -p downloader-gui`, then `pnpm install` and `pnpm build` in
-`gui/`. About four minutes cold, under a minute warm. `dht-up` builds `json_rpc_server`
+`gui/`. About four minutes cold, under a minute warm. `dht-up` builds `dht_node`
 itself.
 
 ## Run (agent path)
@@ -89,7 +89,7 @@ pieces in flight · 100 dialling · 1028 verified`). The GUI downloads into `$RU
 `/tmp/midwest-mainline-run/gui.log`, which is how the summary is computed ("metadata" stays
 0 there because only the CLI logs that line).
 
-**DHT node** - `json_rpc_server` in the background on UDP 44444 and
+**DHT node** - `dht_node` in the background on UDP 44444 and
 `http://127.0.0.1:3000/json_rpc` (override with `DHT_PORT`, `RPC_PORT`), database
 `$RUN_DIR/dht.db`. `dht-up` defaults to `forever` retention (the long-term index); pass
 `expire` for a normal BEP 5 node. It returns once the node has bootstrapped and answers RPC:
@@ -114,7 +114,7 @@ up in ~0.3 s once 32 answer (routers dead or not; a cold start takes ~8 s); `dht
 
 `$D dht-up expire` runs the same node as a normal one; it stores and serves the test announce
 the same way, and deletes stale peers on a timer. The node's log (DEBUG, fixed in
-`json_rpc_server`) is `$RUN_DIR/dht.log`.
+`dht_node`) is `$RUN_DIR/dht.log`.
 
 `DHT_CRAWL=20 $D dht-up` also runs a BEP 51 crawler (20 `sample_infohashes` queries a second,
 index mode only); `$D rpc sampled` counts what it found (`info_hashes`, about 10k after the
@@ -262,7 +262,7 @@ binary) and no DHT, so they run offline.
 - **A fresh index node collects no real announces for a long while.** Peers announce to the
   nodes closest to a torrent's hash, and a new node with a random id is close to almost
   nothing; `stored_swarms` stays `[]` for minutes. Use `krpc announce` to exercise the index.
-- **`json_rpc_server` answers 25 queries a second per address** (LAN and loopback exempt),
+- **`dht_node` answers 25 queries a second per address** (LAN and loopback exempt),
   so a test from a public address that floods it sees the rest go unanswered.
 - **One host adds 100 rows an hour to the store, 10,000 in all** (a peer in a swarm, a BEP 44
   item; a host is an IPv4 address or an IPv6 /64, the LAN and loopback exempt): past that an
@@ -273,7 +273,7 @@ binary) and no DHT, so they run offline.
 ## Troubleshooting
 
 - **`DHT bootstrapped, routing table has 0 nodes`** in `dht.log`: none of the routers
-  answered. `json_rpc_server` once had `dht.tansmissionbt.com` (sic) and lacked
+  answered. `dht_node` once had `dht.tansmissionbt.com` (sic) and lacked
   `dht.libtorrent.org:25401`, the routers that actually answer; its list now matches
   `downloader/src/dht.rs`. Otherwise it's the network (VPN).
 - **`no downloader window found` or `could not create image from window`** while the app

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Builds, launches, and drives this workspace's binaries: the `downloader` CLI, the Tauri GUI
-# (`downloader-gui`), and the standalone DHT node (`json_rpc_server`). Everything runs against
+# (`downloader-gui`), and the standalone DHT node (`dht_node`). Everything runs against
 # a scratch directory so the user's own downloads, resume files, and DHT table are never touched.
 #
 #   driver.sh build                     cargo + pnpm builds
@@ -135,10 +135,10 @@ case ${1:-} in
     if [[ -f $RUN_DIR/dht.pid ]] && kill -0 "$(<$RUN_DIR/dht.pid)" 2>/dev/null; then
       echo "already running (pid $(<$RUN_DIR/dht.pid))"; exit 0
     fi
-    (cd "$ROOT" && cargo build -p json_rpc_server > "$RUN_DIR/dht-build.log" 2>&1) ||
+    (cd "$ROOT" && cargo build -p dht_node > "$RUN_DIR/dht-build.log" 2>&1) ||
       { tail -20 "$RUN_DIR/dht-build.log" >&2; exit 1; }
     DATABASE_URL=$RUN_DIR/dht.db DHT_RETENTION=$retention DHT_PORT=$DHT_PORT RPC_ADDR=127.0.0.1:$RPC_PORT \
-      "$ROOT/target/debug/json_rpc_server" > "$RUN_DIR/dht.log" 2>&1 &
+      "$ROOT/target/debug/dht_node" > "$RUN_DIR/dht.log" 2>&1 &
     echo $! > "$RUN_DIR/dht.pid"
     # the RPC listener only opens once bootstrapping is over, ~10 s
     if ! timeout 60 zsh -c "until curl -sf -o /dev/null -X POST -H 'content-type: application/json' -d '{\"jsonrpc\":\"2.0\",\"method\":\"node_count\",\"id\":1}' http://127.0.0.1:$RPC_PORT/json_rpc; do sleep 0.5; done"; then

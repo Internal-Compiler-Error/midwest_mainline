@@ -71,7 +71,7 @@ use txn_id_generator::TxnIdGenerator;
 pub use quota::StoreLimits;
 pub use state::{PEER_LIFETIME, Retention, StoredPeer};
 
-pub(crate) const MIGRATIONS: EmbeddedMigrations = embed_migrations!("../migrations");
+pub(crate) const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
 /// How much longer bootstrap waits for the other routers once one answered: they answer within
 /// a round trip or not at all

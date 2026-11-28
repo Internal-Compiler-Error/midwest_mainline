@@ -1,5 +1,5 @@
 [package]
-name = "json_rpc_server"
+name = "dht_node"
 version = "0.1.0-beta"
 edition = "2024"
 license = "MIT"

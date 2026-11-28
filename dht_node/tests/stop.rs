@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn sigterm_saves_the_routing_tables_and_exits_cleanly() {
-    let dir = std::env::temp_dir().join(format!("json-rpc-server-stop-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("dht-node-stop-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut node = Command::new(env!("CARGO_BIN_EXE_json_rpc_server"))
+    let mut node = Command::new(env!("CARGO_BIN_EXE_dht_node"))
         .env("DATABASE_URL", dir.join("dht.db"))
         .env("DHT_PORT", "0")
         .env("DHT_ROUTERS", "")
