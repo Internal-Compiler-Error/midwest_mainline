@@ -119,6 +119,10 @@ export async function open(state: State, [width, height]: [number, number] = [12
 export async function viewport([width, height]: [number, number]) {
   await browser.setViewport({ width, height })
   await browser.pause(100)
+  // a dialog glides to its new size; measured on the way, it's neither one nor the other
+  await browser.waitUntil(() =>
+    browser.execute(() => document.getAnimations().every((a) => !(a instanceof CSSTransition) || a.playState !== 'running')),
+  )
 }
 
 /** The arguments of every call the page has made to `command`. */

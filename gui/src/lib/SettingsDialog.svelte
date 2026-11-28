@@ -10,6 +10,7 @@
   import * as Select from '$lib/components/ui/select'
   import { Switch } from '$lib/components/ui/switch'
   import * as api from './api'
+  import Limit from './Limit.svelte'
   import type { NetworkInterface, Proxy, Settings } from './api'
 
   const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
@@ -89,7 +90,7 @@
   <Dialog.Content class="max-h-[calc(100vh-2rem)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
     <Dialog.Header>
       <Dialog.Title>Settings</Dialog.Title>
-      <Dialog.Description>Limits and the ratio at 0 mean no limit.</Dialog.Description>
+      <Dialog.Description class="sr-only">How downloads are saved, connected and limited.</Dialog.Description>
     </Dialog.Header>
     <!-- the padding and the negative margin leave room for the controls' focus rings, which
          a scrolling box would otherwise clip at its edges -->
@@ -177,20 +178,20 @@
         <Label for="port-mapping">Port mapping (NAT-PMP / UPnP)</Label>
         <Switch id="port-mapping" bind:checked={draft.port_mapping} />
 
-        <Label for="max-active">Active downloads (0 = no limit)</Label>
-        <Input id="max-active" type="number" min="0" bind:value={draft.max_active_downloads} class="h-8 w-28" />
+        <Label for="max-active" title="Torrents downloading at once; the rest wait their turn. Seeding doesn't count.">Limit active downloads</Label>
+        <Limit id="max-active" bind:value={draft.max_active_downloads} start={3} label="active downloads" />
 
-        <Label for="max-peers">Peers per torrent (0 = no limit)</Label>
-        <Input id="max-peers" type="number" min="0" bind:value={draft.max_peers_per_torrent} class="h-8 w-28" />
+        <Label for="max-peers">Limit peers per torrent</Label>
+        <Limit id="max-peers" bind:value={draft.max_peers_per_torrent} start={100} label="peers per torrent" />
 
-        <Label for="down-limit">Download limit (KiB/s)</Label>
-        <Input id="down-limit" type="number" min="0" bind:value={downloadKib} class="h-8 w-28" />
+        <Label for="down-limit">Limit download speed</Label>
+        <Limit id="down-limit" bind:value={downloadKib} start={1024} unit="KiB/s" label="download speed in KiB/s" />
 
-        <Label for="up-limit">Upload limit (KiB/s)</Label>
-        <Input id="up-limit" type="number" min="0" bind:value={uploadKib} class="h-8 w-28" />
+        <Label for="up-limit">Limit upload speed</Label>
+        <Limit id="up-limit" bind:value={uploadKib} start={256} unit="KiB/s" label="upload speed in KiB/s" />
 
-        <Label for="ratio">Stop seeding at ratio</Label>
-        <Input id="ratio" type="number" min="0" step="0.1" bind:value={draft.seed_ratio_limit} class="h-8 w-28" />
+        <Label for="ratio" title="Uploaded over downloaded: at 2, seeding stops once twice the torrent's size has been uploaded.">Stop seeding at a ratio</Label>
+        <Limit id="ratio" bind:value={draft.seed_ratio_limit} start={2} step={0.1} label="seeding ratio" />
 
         <Label for="encryption">Encryption</Label>
         <Select.Root type="single" bind:value={draft.encryption}>
