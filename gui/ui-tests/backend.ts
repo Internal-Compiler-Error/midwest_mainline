@@ -14,6 +14,9 @@ export interface State {
   shown: string[]
   /** what the folder picker returns */
   picked: string | null
+  /** the country database: each address's country, and how getting the database goes
+   * ('fails', or how long it takes in milliseconds) */
+  countries?: { of: Record<string, string>; load?: 'fails' | number }
 }
 
 /** Runs in the page, before any of its scripts: `window.__TAURI_INTERNALS__` as the page's
@@ -65,6 +68,15 @@ export function install(initial: string, opening: string) {
     'plugin:event|listen': ({ handler }) => handler,
     'plugin:event|unlisten': () => null,
     choose: () => state.picked,
+    countries_load: () => {
+      const load = state.countries?.load
+      if (load === 'fails') throw 'https://download.db-ip.com/free/dbip-country-lite-2026-11.mmdb.gz: no route to host'
+      // built on the first of November 2026
+      const loaded = { built: 1_793_491_200 }
+      return typeof load === 'number' ? new Promise((done) => setTimeout(() => done(loaded), load)) : loaded
+    },
+    countries_of: ({ addrs }) => addrs.map((addr: string) => state.countries?.of[addr] ?? null),
+    'plugin:opener|open_url': () => null,
     'plugin:notification|is_permission_granted': () => false,
     'plugin:opener|reveal_item_in_dir': () => null,
   }
@@ -86,7 +98,7 @@ export function install(initial: string, opening: string) {
         return null
       }
       // a copy, as a real answer is: the page changing what it got mustn't change the state
-      const answer = handler(args ?? {})
+      const answer = await handler(args ?? {})
       return answer === undefined || answer === null ? null : JSON.parse(JSON.stringify(answer))
     },
   }
@@ -136,8 +148,10 @@ export async function viewport([width, height]: [number, number]) {
  * rise into place, and measured on the way they're neither where they were nor where they're
  * going. (What turns for ever, a spinner, isn't waited for.) */
 export async function settled() {
-  await browser.waitUntil(() =>
-    browser.execute(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)),
+  await browser.waitUntil(
+    () => browser.execute(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)),
+    // hundreds of rows coming in at once, on a machine busy with something else, take a while
+    { timeout: 20_000 },
   )
 }
 

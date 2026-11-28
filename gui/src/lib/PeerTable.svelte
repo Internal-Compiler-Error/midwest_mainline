@@ -2,14 +2,20 @@
   // The connected peers, in a sortable, resizable table (see DataTable).
   import type { Peer } from './api'
   import { peerFlags } from './api'
+  import { countries } from './countries.svelte'
   import DataTable, { type Column } from './DataTable.svelte'
   import { humanBytes, percent, rate } from './format'
   import Num from './Num.svelte'
 
   let { peers }: { peers: Peer[] } = $props()
 
-  const columns: Column<Peer>[] = [
+  $effect(() => countries.want(peers.map((p) => p.addr)))
+
+  /** where a peer is, beside its address: there when the settings ask for it */
+  const country: Column<Peer> = { key: 'country', label: 'Country', width: 72, class: 'truncate', value: (p) => countries.of(p.addr) ?? null }
+  let columns = $derived<Column<Peer>[]>([
     { key: 'addr', label: 'Address', width: 200, class: 'truncate font-mono select-text', value: (p) => p.addr },
+    ...(countries.on ? [country] : []),
     { key: 'client', label: 'Client', width: 150, class: 'truncate', value: (p) => p.client },
     { key: 'has', label: 'Has', width: 56, right: true, value: (p) => p.progress },
     { key: 'down', label: 'Down', width: 110, right: true, value: (p) => p.download_bps },
@@ -22,9 +28,11 @@
       class: 'font-mono',
       value: (p) => peerFlags(p),
     },
-  ]
+  ])
 </script>
 
+<!-- a table's columns are the ones it started with, so one more or fewer is a table anew -->
+{#key countries.on}
 <DataTable
   name="peers"
   rows={peers}
@@ -41,6 +49,17 @@
       <span title={peer.addr}>
         {#if v4}<span class="inline-block w-[15ch] text-right">{v4[1]}</span>{v4[2]}{:else}{peer.addr}{/if}
       </span>
+    {:else if col.key === 'country'}
+      {@const code = countries.of(peer.addr)}
+      {#if code}
+        <span class="inline-flex items-center gap-1.5" title={countries.name(code)}>
+          {#if countries.flag(code)}
+            <!-- the hairline keeps a flag with a white edge from running into a light page -->
+            <img src={countries.flag(code)} alt="" class="h-3 w-4 shrink-0 rounded-[2px] object-cover ring-1 ring-foreground/15" />
+          {/if}
+          <span class="uppercase">{code}</span>
+        </span>
+      {/if}
     {:else if col.key === 'client'}
       <span title={peer.client}>{peer.client}</span>
     {:else if col.key === 'has'}
@@ -54,3 +73,4 @@
     {/if}
   {/snippet}
 </DataTable>
+{/key}

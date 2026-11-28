@@ -9,7 +9,9 @@
   import { Label } from '$lib/components/ui/label'
   import * as Select from '$lib/components/ui/select'
   import { Switch } from '$lib/components/ui/switch'
+  import { openUrl } from '@tauri-apps/plugin-opener'
   import * as api from './api'
+  import { countries } from './countries.svelte'
   import Licences from './Licences.svelte'
   import Limit from './Limit.svelte'
   import { MODES, THEMES, theme } from './theme.svelte'
@@ -229,6 +231,28 @@
             {/each}
           </Select.Content>
         </Select.Root>
+
+        <Label
+          for="peer-countries"
+          title="Each peer's address is looked up in DB-IP's country database, on this computer. The database (about 4 MB) is downloaded when this is turned on, and again when a newer one is out."
+          >Show peers' countries</Label
+        >
+        <div class="flex min-w-0 items-center gap-2">
+          <Switch id="peer-countries" bind:checked={countries.on} />
+          <!-- what the database's licence asks: that its makers be named, with a way to them -->
+          <span class="min-w-0 truncate text-xs text-muted-foreground" aria-live="polite">
+            {#if countries.phase === 'loading'}
+              Getting the country database…
+            {:else if countries.phase === 'ready' && countries.built}
+              IP geolocation by
+              <button type="button" class="cursor-pointer underline underline-offset-2 hover:text-foreground" onclick={() => openUrl('https://db-ip.com')}>DB-IP</button
+              >, {countries.built.toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' })}
+            {:else if countries.phase === 'failed'}
+              <span class="text-destructive" title={countries.error}>The country database couldn't be downloaded.</span>
+              <button type="button" class="cursor-pointer underline underline-offset-2 hover:text-foreground" onclick={countries.retry}>Try again</button>
+            {/if}
+          </span>
+        </div>
       </div>
       {#if error}<p class="text-destructive">{error}</p>{/if}
       {#if notice}<p class="text-muted-foreground">{notice}</p>{/if}

@@ -219,6 +219,13 @@ export const settings = () => invoke<Settings>('settings')
 /** resolves to whether a restart is needed for everything to take effect */
 export const updateSettings = (settings: Settings) => invoke<boolean>('update_settings', { settings })
 
+/** Makes the country database ready, fetching it when there's none or a newer one is out
+ * (see countries.rs); `built` is when the one in use was made, in seconds since the epoch.
+ * Rejects when there's none and none can be had. */
+export const countriesLoad = () => invoke<{ built: number }>('countries_load')
+/** the country of each of `addrs` (a peer's `addr`), as a lower-case ISO code, null for none known */
+export const countriesOf = (addrs: string[]) => invoke<(string | null)[]>('countries_of', { addrs })
+
 export const isMagnetUri = (s: string) => s.trim().toLowerCase().startsWith('magnet:?')
 
 /** What to call a torrent that isn't added yet: a magnet's `dn`, a .torrent file's name, else nothing. */

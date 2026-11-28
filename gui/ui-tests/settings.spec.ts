@@ -60,7 +60,7 @@ describe('the licences, from settings', () => {
     const notices = readFileSync(new URL('../src-tauri/FONT-AND-THEME-LICENCES.txt', import.meta.url), 'utf8')
     const rule = '='.repeat(78)
     const titles = [...notices.matchAll(new RegExp(`^${rule}\\n(.+): .+\\n${rule}$`, 'gm'))].map(([, name]) => name)
-    expect(titles.length).toBe(26)
+    expect(titles.length).toBe(27)
     expect(listed.map((line) => line.split('\n')[0])).toEqual(titles)
     expect(listed).toContain('Inter\nSIL Open Font Licence 1.1')
     expect(listed).toContain('Ubuntu Mono\nUbuntu Font Licence 1.0')

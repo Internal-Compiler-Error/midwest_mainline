@@ -4,8 +4,10 @@
 // (wdio.conf.ts, e2e/) are the ones that run the real app.
 import { createServer, type ViteDevServer } from 'vite'
 
-// its own port: 5173 is the dev server's, which `pnpm tauri dev` or the run driver may hold
-const PORT = 5183
+// Its own port: 5173 is the dev server's, which `pnpm tauri dev` or the run driver may hold.
+// Two runs at once (from two checkouts, say) need a port each, or one is served the other's
+// page: `UI_TEST_PORT` gives a run its own.
+const PORT = Number(process.env.UI_TEST_PORT ?? 5183)
 let server: ViteDevServer | undefined
 
 export const config: WebdriverIO.Config = {

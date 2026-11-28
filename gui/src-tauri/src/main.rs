@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chooser;
+mod countries;
 mod opened;
 
 use downloader::{
@@ -301,9 +302,12 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Opened::default())
+        .manage(countries::Countries::new(data_dir()))
         .invoke_handler(tauri::generate_handler![
             chooser::choose,
             chooser::cancel_chooser,
+            countries::countries_load,
+            countries::countries_of,
             torrents,
             status,
             add_torrent,

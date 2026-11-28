@@ -27,7 +27,7 @@
   <Dialog.Content class="max-h-[calc(100vh-2rem)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl">
     <Dialog.Header>
       <Dialog.Title>Licences</Dialog.Title>
-      <Dialog.Description>The fonts and colour scheme definitions this app includes, each under its own licence.</Dialog.Description>
+      <Dialog.Description>The fonts, colour scheme definitions and pictures this app includes, each under its own licence.</Dialog.Description>
     </Dialog.Header>
     <div class="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
       {#each groups as group (group)}

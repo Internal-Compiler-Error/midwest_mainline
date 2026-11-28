@@ -198,6 +198,8 @@ function licences(used: Map<string, Font>): Licence[] {
     ...[...fonts].sort(([a], [b]) => a.localeCompare(b)).map(([name, font]) => ({ name, group: 'Fonts', terms: font.terms, text: font.licence })),
     { name: 'base16 schemes, from tinted-theming', group: 'Colour schemes and themes', terms: 'MIT Licence', text: scheme('base16') },
     { name: 'Themes, from tweakcn', group: 'Colour schemes and themes', terms: 'Apache Licence 2.0', text: scheme('tweakcn') },
+    // the flags a peer's country is shown by (src/lib/countries.svelte.ts)
+    { name: 'Flags, from flag-icons', group: 'Pictures', terms: 'MIT Licence', text: readFileSync(new URL('./node_modules/flag-icons/LICENSE', import.meta.url), 'utf8').trim() },
   ]
 }
 
@@ -206,7 +208,7 @@ function licences(used: Map<string, Font>): Licence[] {
 function notices(all: Licence[]): string {
   const rule = '='.repeat(78)
   return [
-    "This application includes the fonts and colour scheme definitions below, each under its\nown licence. Made by gui/themes.vite.ts from the licence files of what is bundled; not\nedited by hand.\n",
+    "This application includes the fonts, colour scheme definitions and pictures below, each\nunder its own licence. Made by gui/themes.vite.ts from the licence files of what is bundled; not\nedited by hand.\n",
     ...all.map(({ name, terms, text }) => `${rule}\n${name}: ${terms}\n${rule}\n\n${text}\n`),
   ].join('\n')
 }
