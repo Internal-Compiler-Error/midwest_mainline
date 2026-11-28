@@ -72,7 +72,8 @@ describe('the licences, from settings', () => {
     await expect($(`${view} pre`)).toHaveText(expect.stringContaining('The Inter Project Authors'))
     await line('Themes, from tweakcn').click()
     await settled()
-    expect(await $$(`${view} pre`).length).toBe(1)
+    // the one that was open is a moment going
+    await browser.waitUntil(async () => (await $$(`${view} pre`).length) === 1)
     await expect($(`${view} pre`)).toHaveText(expect.stringContaining('Apache License'))
     for (const size of SIZES) {
       await viewport(size)
