@@ -902,14 +902,25 @@ was good.
   of a piece's blocks wait there they're queued for the disk as runs of neighbours
   (`take_unwritten`), each run one `pwritev` (`TorrentStorage::write_at`). When the last
   block is in, what's left is queued and a check behind it.
-- `torrent_swarm/disk.rs` is the queue: one per swarm, one job at a time, writes and checks
-  in the order the swarm queued them. That order is the point. A check is reached only
-  after every write of its piece; and blocks still queued from a download of a piece that
-  was given up land before the next download's. Either the other way round is a hash
-  failure no peer caused, and `piece_failed` bans a lone sender for two hours. The check
-  itself (`TorrentStorage::check_piece`) runs beside the queue, reading the piece 1 MiB at
-  a time into `Torrent::check`, so several pieces are hashed at once and none is in memory
-  whole. Read whole, 28 pieces of 8 MiB checked together were 224 MiB.
+- `torrent_swarm/disk.rs` first had one queue per swarm for writes and checks, a job at a
+  time. That was safe and it was the bottleneck: whenever one write was slow everything
+  behind it waited, and 140-195 MiB of blocks piled up every six to ten seconds (taken at
+  the time for the pool stalling; it was the queue). Writes now run on the blocking pool as
+  many at once as there are, each knowing its place, and two rules stand in for the order,
+  because a piece that fails its hash convicts its sender and it mustn't be our doing:
+  - A piece is read back only after every write of its blocks. `PieceWrites` is a count,
+    an atomic, of a piece's writes under way plus one for the piece while blocks are still
+    to come; whoever takes it to nothing, the last write or the swarm handing the piece
+    over, starts the check. Nothing is locked.
+  - No place is written twice with a check still to come between. A block is taken once
+    per download of its piece; a piece is downloaded afresh only after a check, so after
+    all its writes; and a piece whose last claimant leaves is no longer thrown away but
+    parked (`InFlightPieces::park`) and taken up by the next (`resume`), which asks for the
+    rest. So what a peer delivered before it left isn't fetched again. If that was bad the
+    piece fails with two senders, which convicts nobody, and is fetched whole.
+  The check (`TorrentStorage::check_piece`) reads the piece 1 MiB at a time into
+  `Torrent::check`, so none is in memory whole. Read whole, 28 pieces of 8 MiB checked
+  together were 224 MiB.
 - A write that fails stops the torrent (`WriteFailed`), and its piece's check reports the
   failure rather than a hash that couldn't have matched.
 - Uploads were already limited to verified pieces (`serve_request`), so nothing unverified
@@ -917,18 +928,22 @@ was good.
 - The bytes queued and not yet written (`TorrentSwarm::unwritten`) count against the
   in-flight budget in `assign_pieces`. `RUST_LOG=downloader::disk=debug` logs them once a
   second with the pieces in flight and being checked.
-- Measured, release CLI, 30 s each. Private torrent of 8 MiB pieces: 225-244 MiB/s as
-  before, 171% CPU; peak RSS 313 MiB (465 with blocks held until the piece was whole, 854
-  before that). The queue is empty in most seconds and jumps to 140-195 MiB every six to
-  ten seconds, when a write stalls on the pool, until the budget stops new pieces: the peak
-  is those jumps, and the heap peak under heaptrack (347 MiB) is no lower than before for
-  that reason. Ubuntu ISO, 256 KiB pieces and up to 500 peers: 96-185 MiB/s as before,
-  1.2 MiB queued on average and 16 MiB at most, 258 MiB peak RSS (356).
+- Measured, release CLI, 30 s each, peak RSS:
+
+  | | 8 MiB pieces, ~53 peers | 256 KiB pieces, ~500 peers |
+  |---|---|---|
+  | whole-piece buffers | 854 MiB | 356 MiB |
+  | blocks held until the piece is whole | 465 MiB | |
+  | written as they arrive, one queue | 313 MiB, up to 195 MiB queued | 258 MiB, up to 16 MiB |
+  | written in parallel | 118 MiB, up to 2 MiB queued | 261 MiB, up to 0.5 MiB |
+
+  The rate didn't move: 214-251 MiB/s and 100-236 MiB/s in the last row, at 185% and 227%
+  of a core.
 - Not done, and what it needs:
-  - A piece whose last claimant leaves is still put back whole, though its blocks are on
-    disk; and nothing of a part-downloaded piece survives a restart. Blocks taken over from
-    disk have no sender, so a failed hash can't convict anyone for them, and the resume
-    file has to say which blocks are there.
+  - Nothing of a part-downloaded piece survives a restart: the resume file would have to
+    say which blocks are on disk, and blocks taken over from it have no sender.
+  - A swarm stopped with writes under way and started again at once could, in principle,
+    have one of those land on a block the new swarm has just written. Before this the only
+    writes were of verified pieces, where that was harmless.
   - The budget still counts a piece in flight at its full size, which it no longer costs.
-    Counting only what waits for the disk would cap the jumps above, at the price of the
-    network pausing whenever the disk does.
+    Parked pieces aren't counted at all.

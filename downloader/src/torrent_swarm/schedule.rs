@@ -187,7 +187,7 @@ impl TorrentSwarm {
     pub(super) fn assign_pieces(&mut self, only: Option<usize>) {
         // what's queued for the disk is in memory too: a disk that falls behind holds back
         // new pieces rather than piling up what it hasn't written
-        let mut in_flight_bytes = self.in_flight.bytes() + self.unwritten.load(Ordering::Relaxed);
+        let mut in_flight_bytes = self.in_flight.bytes() + self.disk.unwritten.load(Ordering::Relaxed);
         let rate_scale = self.rate_scale();
         if let Some(idx) = only {
             let peer = &self.peers[idx];
@@ -288,9 +288,7 @@ impl TorrentSwarm {
                 let piece = self.picker.missing.swap_remove(pos);
                 let addr = self.peers[idx].remote_addr;
                 self.emit_pick(idx, piece, rate_scale);
-                let in_flight = InFlight::new(&self.torrent, piece, addr, addr);
-                *in_flight_bytes += in_flight.size();
-                self.in_flight.start(piece, in_flight);
+                *in_flight_bytes += self.begin_piece(piece, addr, addr);
                 assigned = true;
                 tracing::debug!(
                     "requesting piece {piece} from {addr} (window {})",
@@ -301,6 +299,18 @@ impl TorrentSwarm {
                 return;
             }
         }
+    }
+
+    /// Puts `piece` in flight for `claimant` (`shown_as` in the traces): from where it was left
+    /// if it was given up part-way, from nothing otherwise. Its length.
+    pub(super) fn begin_piece(&mut self, piece: u32, claimant: SocketAddr, shown_as: impl std::fmt::Display) -> usize {
+        if let Some(size) = self.in_flight.resume(piece, claimant) {
+            return size;
+        }
+        let in_flight = InFlight::new(&self.torrent, piece, claimant, shown_as);
+        let size = in_flight.size();
+        self.in_flight.start(piece, in_flight);
+        size
     }
 
     /// Where a piece stands in the pick, lowest first: its priority, then its rarity (its

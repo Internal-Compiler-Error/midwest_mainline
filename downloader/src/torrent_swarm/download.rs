@@ -6,13 +6,11 @@ use crate::layers::Received;
 use crate::wire::{BtMessage, Hashes, Piece};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tracing::{info, warn};
 
 use super::{
     TorrentSwarm,
-    disk::{DiskJob, Run},
     in_flight::{InFlight, Stored},
 };
 
@@ -107,8 +105,9 @@ impl TorrentSwarm {
                 self.piece_assembled(piece, in_flight);
             }
             Stored::Added { .. } => {
-                let runs = self.in_flight.take_unwritten(piece, self.write_behind);
-                self.write(piece, runs);
+                if let Some((writes, runs)) = self.in_flight.take_unwritten(piece, self.write_behind) {
+                    self.disk.write(piece, &writes, runs);
+                }
                 if raced {
                     self.cancel_duplicates(&block, from);
                 }
@@ -119,27 +118,13 @@ impl TorrentSwarm {
         }
     }
 
-    /// Queues `runs` of `piece`'s blocks to be written where they belong.
-    fn write(&mut self, piece: u32, runs: Vec<Run>) {
-        if runs.is_empty() {
-            return;
-        }
-        let bytes: usize = runs.iter().map(Run::len).sum();
-        self.unwritten.fetch_add(bytes, Ordering::Relaxed);
-        let _ = self.disk.send(DiskJob::Write { piece, runs });
-    }
-
-    /// The piece's last block is in: what's left of it in memory is queued to be written, and
-    /// behind that its check, which reads it back and hashes it (see `disk`). `piece_done`
-    /// takes it from there.
+    /// The piece's last block is in: what's left of it in memory is written, and once all of
+    /// it is, it's read back and hashed (see `disk`). `piece_done` takes it from there.
     fn piece_assembled(&mut self, piece: u32, mut in_flight: InFlight) {
         self.hashing.insert(piece);
-        self.write(piece, in_flight.take_unwritten());
-        let _ = self.disk.send(DiskJob::Check {
-            piece,
-            senders: in_flight.senders(),
-            span: in_flight.span,
-        });
+        let (runs, senders) = (in_flight.take_unwritten(), in_flight.senders());
+        self.disk.write(piece, &in_flight.writes, runs);
+        self.disk.finish(piece, in_flight.writes, senders, in_flight.span);
     }
 
     pub(super) fn piece_done(&mut self, piece: u32, senders: BTreeSet<SocketAddr>, outcome: Result<bool, String>) {
@@ -482,8 +467,59 @@ mod test {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    /// A peer writes one wrong block of a piece and vanishes. The piece starts again with the
-    /// next peer, whose blocks land over the wrong one: it isn't the one convicted for it.
+    /// A peer delivers one block of a piece and vanishes. The piece is kept as it is, and the
+    /// next peer is asked for the rest of it and not for the block that's on disk.
+    #[tokio::test]
+    async fn a_piece_given_up_part_way_is_taken_up_where_it_was_left() {
+        let (swarm, handle, path) = swarm("taken-up");
+        let mut stats = handle.stats();
+        tokio::spawn(swarm.work_loop());
+
+        let mut flaky = fake_peer(&handle, "10.0.0.1:6881").await;
+        open_as_seeder(&mut flaky).await;
+        let Some(Ok(BtMessage::Request(had))) = flaky.next().await else {
+            panic!("expected a request");
+        };
+        flaky.send(block(had)).await.unwrap();
+        // the swarm has it once it asks for more
+        let Some(Ok(BtMessage::Request(_))) = flaky.next().await else {
+            panic!("expected another request");
+        };
+        drop(flaky);
+        let at = had.index as usize * PIECE + had.begin as usize;
+        wait_for_bytes_on_disk(&path, at, &content()[at..at + had.length as usize]).await;
+
+        let mut steady = fake_peer(&handle, "10.0.0.2:6881").await;
+        open_as_seeder(&mut steady).await;
+        let mut asked = vec![];
+        let serving = async {
+            loop {
+                match steady.next().await {
+                    Some(Ok(BtMessage::Request(req))) => {
+                        asked.push(req);
+                        steady.send(block(req)).await.unwrap();
+                    }
+                    Some(Ok(BtMessage::Have(_))) if stats.borrow().completed => break,
+                    Some(Ok(BtMessage::Have(_))) => {}
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap();
+        assert!(
+            !asked.contains(&had),
+            "the block on disk was asked for again: {asked:?}"
+        );
+        // three blocks, three and two, less the one on disk
+        assert_eq!(asked.len(), 7, "every other block once: {asked:?}");
+        wait_until_complete(&mut stats).await;
+        assert_eq!(std::fs::read(&path).unwrap(), content());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A peer delivers one wrong block of a piece and vanishes, and the next peer finishes the
+    /// piece. It fails its hash, with two senders and so nobody to convict; fetched again whole
+    /// from the peer that's left, over what was written, it passes.
     #[tokio::test]
     async fn what_a_given_up_piece_left_on_disk_doesnt_convict_the_next_peer() {
         let (mut swarm, handle, path) = swarm("stale-block");

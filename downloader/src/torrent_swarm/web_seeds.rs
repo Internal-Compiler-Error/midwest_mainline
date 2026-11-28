@@ -10,7 +10,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use super::{SwarmEvent, TorrentSwarm, in_flight::InFlight};
+use super::{SwarmEvent, TorrentSwarm};
 
 impl TorrentSwarm {
     /// The web seeds still in use, as the peer list shows them.
@@ -109,8 +109,8 @@ impl TorrentSwarm {
 
         let addr = self.web_seeds[seed].addr;
         for piece in first..=last {
-            let in_flight = InFlight::new(&self.torrent, piece, addr, &self.web_seeds[seed].host);
-            self.in_flight.start(piece, in_flight);
+            let host = self.web_seeds[seed].host.clone();
+            self.begin_piece(piece, addr, host);
             self.in_flight.claim_rest(piece, addr);
         }
         let start = first as u64 * piece_size as u64;

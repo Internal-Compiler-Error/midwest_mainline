@@ -1,7 +1,7 @@
 //! The pieces being downloaded: each one's buffer, which blocks are in and from whom, and how
 //! far each claimant (a peer or a web seed) has got in requesting the rest.
 
-use super::disk::Run;
+use super::disk::{PieceWrites, Run};
 use crate::settings::BLOCK_SIZE;
 use crate::torrent::Torrent;
 use crate::wire::{BlockRef, Piece};
@@ -9,6 +9,7 @@ use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 /// One claimant's share of an in-flight piece: where it is in requesting the blocks.
 struct Claim {
@@ -74,6 +75,8 @@ pub(super) struct InFlight {
     blocks: Vec<Option<Bytes>>,
     /// how many of `blocks` there are
     unwritten: usize,
+    /// the writes of its blocks under way, which its check waits for
+    pub(super) writes: Arc<PieceWrites>,
     /// the piece's length
     size: usize,
     /// where the piece ends as peers see it (`Torrent::wire_piece_len`); a request never runs
@@ -124,6 +127,7 @@ impl InFlight {
         Self {
             blocks: vec![None; received.len()],
             unwritten: 0,
+            writes: PieceWrites::new(),
             size,
             wire_len: torrent.wire_piece_len(piece).expect("piece index in range"),
             received,
@@ -334,6 +338,10 @@ impl InFlight {
 pub(super) struct InFlightPieces {
     pieces: BTreeMap<u32, InFlight>,
     holdings: BTreeMap<SocketAddr, Holding>,
+    /// Pieces given up part-way, kept for whoever takes them next (`resume`): their blocks
+    /// are on disk, so only the rest has to be fetched, and no block is written a second time
+    /// while a write of the first may still be under way.
+    parked: BTreeMap<u32, InFlight>,
 }
 
 #[derive(Default)]
@@ -356,12 +364,11 @@ impl InFlightPieces {
         self.pieces.get(&piece)
     }
 
-    /// `InFlight::take_unwritten` of `piece`, if it has as many blocks waiting as `at_least`.
-    pub(super) fn take_unwritten(&mut self, piece: u32, at_least: usize) -> Vec<Run> {
-        match self.pieces.get_mut(&piece) {
-            Some(f) if f.unwritten() >= at_least => f.take_unwritten(),
-            _ => vec![],
-        }
+    /// `InFlight::take_unwritten` of `piece`, if it has as many blocks waiting as `at_least`,
+    /// with what counts its writes.
+    pub(super) fn take_unwritten(&mut self, piece: u32, at_least: usize) -> Option<(Arc<PieceWrites>, Vec<Run>)> {
+        let f = self.pieces.get_mut(&piece)?;
+        (f.unwritten() >= at_least.max(1)).then(|| (f.writes.clone(), f.take_unwritten()))
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (u32, &InFlight)> {
@@ -395,6 +402,22 @@ impl InFlightPieces {
             self.hold(claimant, piece, unrequested);
         }
         self.pieces.insert(piece, in_flight);
+    }
+
+    /// Keeps `f`, a piece its last claimant has left (see `release`), for `resume`.
+    pub(super) fn park(&mut self, piece: u32, f: InFlight) {
+        self.parked.insert(piece, f);
+    }
+
+    /// Takes up `piece` where it was left, if it was parked, with `claimant` to request what's
+    /// still missing; its length if so.
+    pub(super) fn resume(&mut self, piece: u32, claimant: SocketAddr) -> Option<usize> {
+        let mut f = self.parked.remove(&piece)?;
+        tracing::debug!(parent: &f.span, peer = %claimant, left = f.left, "taken up again");
+        f.claims.insert(claimant, Claim::from(0, false, f.left));
+        let size = f.size;
+        self.start(piece, f);
+        Some(size)
     }
 
     /// An endgame racer joins `piece`, walking it the other way from the last one to join.
@@ -505,6 +528,7 @@ impl InFlightPieces {
     /// Everything in flight, which is in flight no more.
     pub(super) fn take_all(&mut self) -> BTreeMap<u32, InFlight> {
         self.holdings.clear();
+        self.parked.clear();
         std::mem::take(&mut self.pieces)
     }
 

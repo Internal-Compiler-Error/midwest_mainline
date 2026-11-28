@@ -307,10 +307,8 @@ pub struct TorrentSwarm {
     in_flight: InFlightPieces,
     /// complete pieces off being hashed and written (see `piece_assembled`)
     hashing: BTreeSet<u32>,
-    /// where blocks go to be written and finished pieces to be checked, in order (see `disk`)
-    disk: mpsc::UnboundedSender<disk::DiskJob>,
-    /// bytes of the blocks queued on `disk` and not yet written
-    unwritten: Arc<AtomicUsize>,
+    /// where blocks are written and finished pieces checked
+    disk: disk::Disk,
     /// how many of a piece's blocks wait in memory before they're queued to be written
     write_behind: usize,
     /// BEP 52: the piece layers a v2 torrent from a magnet still needs from peers; its pieces
@@ -409,9 +407,11 @@ impl TorrentSwarm {
             .map(|(i, url)| WebSeed::new(i, url.clone()))
             .collect();
         let blocklist = shared.id.blocklist.subscribe();
-        let (disk, jobs) = mpsc::unbounded_channel();
-        let unwritten = Arc::new(AtomicUsize::new(0));
-        tokio::spawn(disk::work(jobs, storage.clone(), events_tx.clone(), unwritten.clone()));
+        let disk = disk::Disk {
+            storage: storage.clone(),
+            events: events_tx.clone(),
+            unwritten: Arc::new(AtomicUsize::new(0)),
+        };
         let swarm = TorrentSwarm {
             peers: vec![],
             directory: Directory::default(),
@@ -428,7 +428,6 @@ impl TorrentSwarm {
             in_flight: InFlightPieces::default(),
             hashing: BTreeSet::new(),
             disk,
-            unwritten,
             write_behind: crate::settings::WRITE_BEHIND_BLOCKS,
             web_seeds,
             next_web_job: 0,
@@ -607,7 +606,7 @@ impl TorrentSwarm {
             "{} pieces in flight, {} being checked, {} KiB waiting to be written",
             self.in_flight.len(),
             self.hashing.len(),
-            self.unwritten.load(std::sync::atomic::Ordering::Relaxed) / 1024
+            self.disk.unwritten.load(std::sync::atomic::Ordering::Relaxed) / 1024
         );
         self.drop_blocked_peers();
         self.time_out_peers();
@@ -700,7 +699,11 @@ impl TorrentSwarm {
         if let Some(idx) = self.peer_index(peer) {
             self.peers[idx].forget_piece(piece);
         }
-        if self.in_flight.release(piece, peer).is_some() {
+        // its last claimant: what it has stays, on disk, for whoever takes it next
+        if let Some(mut left) = self.in_flight.release(piece, peer) {
+            let runs = left.take_unwritten();
+            self.disk.write(piece, &left.writes, runs);
+            self.in_flight.park(piece, left);
             self.put_back(piece);
         }
     }
