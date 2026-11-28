@@ -35,9 +35,10 @@ impl DhtServer {
         Self { state }
     }
 
-    #[tracing::instrument(skip(self))]
-    pub(crate) async fn run(&self) {
-        let mut inbox = self.state.rpc_manager.subscribe_inbound();
+    /// Answers every query in `inbox`, the caller's subscription to the broker's inbound queue
+    /// (taken before the broker runs, see `DhtSession::run`)
+    #[tracing::instrument(skip(self, inbox))]
+    pub(crate) async fn run(&self, mut inbox: tokio::sync::mpsc::Receiver<(Krpc, SocketAddr)>) {
         let store_answers = Arc::new(Semaphore::new(MAX_STORE_ANSWERS));
         while let Some((msg, from)) = inbox.recv().await {
             // BEP 43: a read-only node answers nothing

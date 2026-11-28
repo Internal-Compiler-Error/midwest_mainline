@@ -514,6 +514,13 @@ impl DhtSession {
     pub async fn run(&self) {
         let mut join_set = JoinSet::new();
 
+        // Everyone who listens to what arrives subscribes before the broker reads the socket:
+        // a message may be waiting there already, and one handed out before a subscriber was
+        // there is one it never hears of (a query unanswered, a node never learnt of).
+        let router_inbox = self.rpc_manager.subscribe_inbound();
+        let mut inbox = self.rpc_manager.subscribe_inbound();
+        let server_inbox = self.rpc_manager.subscribe_inbound();
+
         let rpc_manager = self.rpc_manager.clone();
         join_set
             .build_task()
@@ -522,7 +529,6 @@ impl DhtSession {
             .unwrap();
 
         let routing_table = self.routing_table.clone();
-        let router_inbox = self.rpc_manager.subscribe_inbound();
         join_set
             .build_task()
             .name("RoutingTable")
@@ -532,7 +538,6 @@ impl DhtSession {
         // nodes of the other family that answers carry (asked for with `want`) go to the
         // paired node's table
         let state = self.state.clone();
-        let mut inbox = self.rpc_manager.subscribe_inbound();
         join_set
             .build_task()
             .name("cross-family seeding")
@@ -558,7 +563,7 @@ impl DhtSession {
         join_set
             .build_task()
             .name("DHT server")
-            .spawn(async move { server.run().await })
+            .spawn(async move { server.run(server_inbox).await })
             .unwrap();
 
         if *self.state.retention.read().unwrap() == Retention::Expire {
@@ -850,6 +855,36 @@ mod lifecycle_tests {
     use crate::message::ping_query::PingQuery;
     use crate::test_support::{node, node_of, scratch_dir};
     use crate::types::TransactionId;
+
+    /// A query that is on the socket before the node runs is one it must not lose: its tasks
+    /// all listen before the first message is handed out.
+    #[tokio::test]
+    async fn a_query_that_arrived_before_the_node_ran_is_answered_and_its_sender_learnt() {
+        use crate::test_support::eventually;
+        let dir = scratch_dir("early-query");
+        let asker = node(&dir, "asker", SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await;
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let late = dir.join("late.db");
+        let late = Arc::new(DhtSession::with_stable_id(socket, None, late.to_str().unwrap()).unwrap());
+        let to = late.local_addr();
+        let asking = tokio::spawn({
+            let asker = asker.session.clone();
+            async move { asker.bootstrap(vec![to]).await }
+        });
+        // the query is sent, and waits where nobody reads yet
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = tokio::time::Instant::now();
+        let late = node_of(late);
+        asking.await.unwrap().unwrap();
+        assert_eq!(asker.session.node_count(), 1, "the late node answered");
+        // the query that waited, that is, and not one sent again when it timed out
+        assert!(started.elapsed() < state::REQ_TIMEOUT, "{:?}", started.elapsed());
+        assert!(
+            eventually(|| late.session.node_count() == 1).await,
+            "and learnt who asked"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_ping_is_answered_while_store_queries_wait_on_the_database() {
