@@ -496,20 +496,20 @@ pub(crate) async fn keep_saving(
     save_every(torrent, root, stats, inputs, dir, shutdown, (SETTLE, COUNTERS)).await
 }
 
-/// Writes `dir/<info hash>.resume` once, marked paused (by the ratio limit with
-/// `ratio_reached`), for a torrent stopped at `verified`. Returns the bitfield the file holds
-/// afterwards, or `None` if the write failed.
-pub(crate) async fn save_paused(
+/// Writes `dir/<info hash>.resume` once, for a torrent stopped at `verified`: marked paused
+/// if `paused` is given, and by the ratio limit if that's `Some(true)`. Returns the bitfield
+/// the file holds afterwards, or `None` if the write failed.
+pub(crate) async fn save_stopped(
     torrent: &Arc<Torrent>,
     root: &Path,
     dir: &Path,
     inputs: ResumeInputs,
     verified: &BitSlice<u8, Msb0>,
-    ratio_reached: bool,
+    paused: Option<bool>,
 ) -> Option<BitBox<u8, Msb0>> {
     let mut data = inputs.snapshot(verified, 0).to_data(torrent, root);
-    data.paused = true;
-    data.ratio_reached = ratio_reached;
+    data.paused = paused.is_some();
+    data.ratio_reached = paused == Some(true);
     let path = dir.join(ResumeData::file_name(&torrent.info_hash));
     save_in_background(torrent, &path, data, &inputs.persisted).await
 }

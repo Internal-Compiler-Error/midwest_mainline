@@ -23,6 +23,16 @@ const EVERY_STATE: TorrentRow[] = [
     source: `/Users/someone/Downloads/${LONG}.torrent`,
     error: `${LONG} is already added, and here the error goes on at some length to see what a long one does to the row`,
   },
+  {
+    id: 9,
+    kind: 'moving',
+    info_hash: '9'.repeat(40),
+    name: 'moving.iso',
+    root: '/Users/someone/Downloads',
+    to: '/Volumes/Archive/Films',
+    moved_bytes: 600_000_000,
+    total_bytes: 1_500_000_000,
+  },
 ]
 
 describe('the main window', () => {

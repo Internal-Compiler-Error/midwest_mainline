@@ -227,6 +227,166 @@ impl TorrentStorage {
     }
 }
 
+/// How `relocate` got a torrent's data to its new folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relocated {
+    /// there was nothing on disk to move, or it was there already
+    Nothing,
+    /// renamed, on the same volume: nothing is left behind
+    Renamed,
+    /// copied across volumes; the original is still there, for `remove_data` once the torrent
+    /// points at the copy
+    Copied,
+}
+
+/// The folders `relocate` copies into as though they were on another volume, which a test
+/// can't otherwise arrange.
+#[cfg(test)]
+pub(crate) static COPIED_INTO: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Puts `torrent`'s data (`from/<top level>`, a file or a folder and everything in it) at
+/// `to/<top level>`. Renamed where it can be; across volumes it's copied, every file flushed
+/// to disk, and the original kept. A copy that fails or is `cancelled` part-way is deleted
+/// again, so either the copy is whole or there's none and the original is as it was.
+/// `progress` hears the bytes copied so far and the total. Blocking.
+pub fn relocate(
+    torrent: &Torrent,
+    from: &Path,
+    to: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+    progress: impl Fn(u64, u64),
+) -> anyhow::Result<Relocated> {
+    let item = torrent.top_level();
+    let (source, target) = (from.join(&item), to.join(&item));
+    if source.symlink_metadata().is_err() {
+        return Ok(Relocated::Nothing);
+    }
+    let to_real = to
+        .canonicalize()
+        .with_context(|| format!("couldn't find the folder {}", to.display()))?;
+    let from_real = from.canonicalize()?;
+    if from_real == to_real {
+        return Ok(Relocated::Nothing);
+    }
+    if to_real.starts_with(source.canonicalize()?) {
+        anyhow::bail!("{} is inside the torrent's own folder", to.display());
+    }
+    if target.symlink_metadata().is_ok() {
+        anyhow::bail!("{} already has something named {}", to.display(), item.display());
+    }
+    #[cfg(test)]
+    let across = COPIED_INTO.lock().unwrap().iter().any(|dir| dir == to);
+    #[cfg(not(test))]
+    let across = false;
+    if !across {
+        match std::fs::rename(&source, &target) {
+            Ok(()) => {
+                sync_dir(to);
+                sync_dir(from);
+                return Ok(Relocated::Renamed);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {}
+            Err(e) => return Err(e).with_context(|| format!("couldn't move it into {}", to.display())),
+        }
+    }
+    let total = tree_size(&source)?;
+    let mut copied = 0;
+    let copy = copy_tree(&source, &target, &mut |n| {
+        if cancelled.load(Ordering::Relaxed) {
+            anyhow::bail!("the move was called off");
+        }
+        copied += n;
+        progress(copied, total);
+        Ok(())
+    });
+    if let Err(e) = copy {
+        if let Err(cleanup) = remove_data(&target) {
+            tracing::warn!("couldn't delete the partial copy at {}: {cleanup}", target.display());
+        }
+        return Err(e.context(format!("couldn't copy it to {}", to.display())));
+    }
+    sync_dir(to);
+    Ok(Relocated::Copied)
+}
+
+/// Deletes a file, or a folder and everything in it. Blocking.
+pub fn remove_data(path: &Path) -> std::io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Best effort: a rename or a new entry survives a power loss once its directory is synced.
+fn sync_dir(dir: &Path) {
+    if let Ok(dir) = File::open(dir) {
+        let _ = dir.sync_all();
+    }
+}
+
+fn tree_size(path: &Path) -> anyhow::Result<u64> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() {
+        return Ok(if meta.is_file() { meta.len() } else { 0 });
+    }
+    let mut total = 0;
+    for entry in std::fs::read_dir(path)? {
+        total += tree_size(&entry?.path())?;
+    }
+    Ok(total)
+}
+
+/// Copies a file, a symlink, or a folder and everything in it, to `target`, which mustn't
+/// exist. `copied` hears each stretch of bytes written and can stop the copy by failing.
+fn copy_tree(source: &Path, target: &Path, copied: &mut dyn FnMut(u64) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let meta = source.symlink_metadata()?;
+    if meta.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(source)?, target)?;
+    } else if meta.is_dir() {
+        std::fs::create_dir(target).with_context(|| format!("making {}", target.display()))?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &target.join(entry.file_name()), copied)?;
+        }
+        std::fs::set_permissions(target, meta.permissions())?;
+        sync_dir(target);
+    } else {
+        copy_file(source, target, meta.len(), copied).with_context(|| format!("copying {}", source.display()))?;
+        std::fs::set_permissions(target, meta.permissions())?;
+    }
+    Ok(())
+}
+
+/// Copies a file in chunks, so a big one reports as it goes. A chunk of zeros is skipped
+/// rather than written: a download that's partway is mostly a sparse file, and the copy
+/// stays as sparse.
+fn copy_file(
+    source: &Path,
+    target: &Path,
+    len: u64,
+    copied: &mut dyn FnMut(u64) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    const CHUNK: usize = 1 << 20;
+    let from = File::open(source)?;
+    let to = File::options().write(true).create_new(true).open(target)?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut at = 0u64;
+    while at < len {
+        let n = ((len - at) as usize).min(CHUNK);
+        from.read_exact_at(&mut buf[..n], at)?;
+        if buf[..n].iter().any(|&b| b != 0) {
+            to.write_all_at(&buf[..n], at)?;
+        }
+        at += n as u64;
+        copied(n as u64)?;
+    }
+    to.set_len(len)?;
+    to.sync_all()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -398,6 +558,174 @@ mod test {
         assert_eq!(std::fs::read(dir.join("f2")).unwrap(), [9; 10]);
         assert_eq!(&*storage.read_block(0, 8, 8).unwrap(), &[7, 7, 0, 0, 0, 0, 0, 0]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A torrent `data/` of files `f0.bin`, `f1.bin`, ... of `sizes`, written under
+    /// `dir/from` with bytes that aren't all zero (so a copy can't pass by skipping them), and
+    /// an empty `dir/to` to move them to.
+    fn laid_down(dir: &Path, sizes: &[u64]) -> Torrent {
+        let mut info = b"d5:filesl".to_vec();
+        for (i, size) in sizes.iter().enumerate() {
+            info.extend_from_slice(format!("d6:lengthi{size}e4:pathl6:f{i}.binee").as_bytes());
+        }
+        let total: u64 = sizes.iter().sum();
+        let pieces = total.div_ceil(1 << 20) as usize;
+        info.extend_from_slice(format!("e4:name4:data12:piece lengthi{}e6:pieces{}:", 1 << 20, pieces * 20).as_bytes());
+        info.extend(std::iter::repeat_n(0, pieces * 20));
+        info.push(b'e');
+        let torrent = parse_torrent(&build_torrent_file(&info, &[])).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir.join("from/data")).unwrap();
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        for (i, size) in sizes.iter().enumerate() {
+            let bytes: Vec<u8> = (0..*size).map(|b| (b % 251) as u8 + i as u8).collect();
+            std::fs::write(dir.join(format!("from/data/f{i}.bin")), bytes).unwrap();
+        }
+        torrent
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("downloader-storage-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn relocating_on_one_volume_renames() {
+        let dir = scratch("rename");
+        let torrent = laid_down(&dir, &[10, 20]);
+        let before = std::fs::read(dir.join("from/data/f1.bin")).unwrap();
+        let moved = relocate(
+            &torrent,
+            &dir.join("from"),
+            &dir.join("to"),
+            &Default::default(),
+            |_, _| {},
+        );
+        assert_eq!(moved.unwrap(), Relocated::Renamed);
+        assert!(!dir.join("from/data").exists());
+        assert_eq!(std::fs::read(dir.join("to/data/f1.bin")).unwrap(), before);
+
+        assert_eq!(
+            relocate(
+                &torrent,
+                &dir.join("to"),
+                &dir.join("to"),
+                &Default::default(),
+                |_, _| {}
+            )
+            .unwrap(),
+            Relocated::Nothing,
+            "it's there already"
+        );
+        assert_eq!(
+            relocate(
+                &torrent,
+                &dir.join("from"),
+                &dir.join("to"),
+                &Default::default(),
+                |_, _| {}
+            )
+            .unwrap(),
+            Relocated::Nothing,
+            "there's nothing left where it was"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn relocating_refuses_to_overwrite_or_to_go_inside_itself() {
+        let dir = scratch("refuse");
+        let torrent = laid_down(&dir, &[10]);
+        std::fs::create_dir_all(dir.join("to/data")).unwrap();
+        let from = dir.join("from");
+        let error = relocate(&torrent, &from, &dir.join("to"), &Default::default(), |_, _| {}).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("already has something named data"),
+            "{error:#}"
+        );
+        std::fs::create_dir_all(from.join("data/deeper")).unwrap();
+        let error = relocate(
+            &torrent,
+            &from,
+            &from.join("data/deeper"),
+            &Default::default(),
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("inside the torrent's own folder"),
+            "{error:#}"
+        );
+        let error = relocate(&torrent, &from, &dir.join("nowhere"), &Default::default(), |_, _| {}).unwrap_err();
+        assert!(format!("{error:#}").contains("couldn't find the folder"), "{error:#}");
+        assert_eq!(
+            std::fs::read(from.join("data/f0.bin")).unwrap().len(),
+            10,
+            "the original is untouched"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Across volumes the data is copied whole, holes and all, and the original is kept for
+    /// the caller to delete once the torrent points at the copy.
+    #[test]
+    fn relocating_across_volumes_copies() {
+        let dir = scratch("copy");
+        let torrent = laid_down(&dir, &[3 << 20, 5]);
+        let sparse = dir.join("from/data/f0.bin");
+        let mut bytes = std::fs::read(&sparse).unwrap();
+        bytes[1 << 20..2 << 20].fill(0);
+        std::fs::write(&sparse, &bytes).unwrap();
+        let to = dir.join("to");
+        COPIED_INTO.lock().unwrap().push(to.clone());
+        let heard = std::sync::Mutex::new(vec![]);
+        let moved = relocate(&torrent, &dir.join("from"), &to, &Default::default(), |n, of| {
+            heard.lock().unwrap().push((n, of))
+        });
+        assert_eq!(moved.unwrap(), Relocated::Copied);
+        assert_eq!(std::fs::read(to.join("data/f0.bin")).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(to.join("data/f1.bin")).unwrap(),
+            std::fs::read(dir.join("from/data/f1.bin")).unwrap()
+        );
+        let heard = heard.into_inner().unwrap();
+        assert_eq!(heard.last(), Some(&((3 << 20) + 5, (3 << 20) + 5)));
+        assert!(heard.len() >= 4, "a chunk at a time: {heard:?}");
+        remove_data(&dir.join("from/data")).unwrap();
+        assert!(!dir.join("from/data").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A copy that stops part-way, called off or failing on a file it can't read, leaves no
+    /// partial copy behind and the original as it was.
+    #[test]
+    fn a_copy_that_fails_part_way_is_undone() {
+        let dir = scratch("copy-fails");
+        let torrent = laid_down(&dir, &[3 << 20, 5]);
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        COPIED_INTO.lock().unwrap().push(to.clone());
+        let original = std::fs::read(from.join("data/f0.bin")).unwrap();
+
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let error = relocate(&torrent, &from, &to, &cancelled, |n, _| {
+            if n >= 1 << 20 {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("called off"), "{error:#}");
+        assert!(!to.join("data").exists(), "the partial copy is gone");
+        assert_eq!(std::fs::read(from.join("data/f0.bin")).unwrap(), original);
+
+        use std::os::unix::fs::PermissionsExt;
+        let unreadable = from.join("data/f1.bin");
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let failed = relocate(&torrent, &from, &to, &Default::default(), |_, _| {});
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = failed.unwrap_err();
+        assert!(format!("{error:#}").contains("f1.bin"), "{error:#}");
+        assert!(!to.join("data").exists(), "the partial copy is gone");
+        assert_eq!(std::fs::read(from.join("data/f0.bin")).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Throughput of a torrent of many small files and of one of a few big ones: every piece

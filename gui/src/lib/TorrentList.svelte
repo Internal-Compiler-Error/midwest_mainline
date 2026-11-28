@@ -13,6 +13,8 @@
         return 'Failed'
       case 'checking':
         return 'Checking files'
+      case 'moving':
+        return 'Moving'
       case 'queued':
         return 'Waiting its turn'
       case 'paused':
@@ -26,7 +28,9 @@
   /** How far along it is, of what's known to be wanted; null where that isn't known yet. */
   export function progressOf(t: TorrentRow): number | null {
     if (isKnown(t)) return fraction(t.verified_pieces, t.total_pieces)
-    return t.kind === 'checking' ? fraction(t.checked_pieces, t.total_pieces) : null
+    if (t.kind === 'checking') return fraction(t.checked_pieces, t.total_pieces)
+    // a rename is over before there's anything to count
+    return t.kind === 'moving' && t.total_bytes > 0 ? fraction(t.moved_bytes, t.total_bytes) : null
   }
 
   /** Seconds until it's all here at the rate it's coming, null when nothing says. */
@@ -57,6 +61,7 @@
     onpause,
     onunpause,
     onrecheck,
+    onmove,
     onreveal,
     onremove,
   }: {
@@ -66,6 +71,8 @@
     onpause: (id: TorrentId) => void
     onunpause: (id: TorrentId) => void
     onrecheck: (id: TorrentId) => void
+    /** asks where to, then moves its files there */
+    onmove: (id: TorrentId) => void
     onreveal: (id: TorrentId) => void
     onremove: (id: TorrentId, deleteFiles: boolean) => void
   } = $props()
@@ -151,6 +158,7 @@
       <DropdownMenu.Content align="end" class="w-max">
         {#if isKnown(t)}
           <DropdownMenu.Item onclick={() => onreveal(t.id)}>Show in Finder</DropdownMenu.Item>
+          <DropdownMenu.Item onclick={() => onmove(t.id)}>Move to…</DropdownMenu.Item>
           <DropdownMenu.Item onclick={() => onrecheck(t.id)}>Check files again</DropdownMenu.Item>
           <DropdownMenu.Separator />
         {/if}

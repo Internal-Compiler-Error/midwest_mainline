@@ -27,6 +27,7 @@ export type Event =
   | { kind: 'torrent_queued'; info_hash: string }
   | { kind: 'torrent_paused'; info_hash: string }
   | { kind: 'torrent_checked'; info_hash: string; good: number; pieces: number }
+  | { kind: 'torrent_moved'; info_hash: string; from: string; to: string }
   | { kind: 'torrent_completed'; info_hash: string }
   | { kind: 'torrent_failed'; source: string; error: string }
   | { kind: 'torrent_removed'; info_hash: string; deleted_files: boolean }

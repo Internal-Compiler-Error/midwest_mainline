@@ -103,6 +103,13 @@ pub enum Event {
         good: usize,
         pieces: usize,
     },
+    /// its files are in another folder now, and it carries on from there
+    TorrentMoved {
+        #[serde(serialize_with = "hex")]
+        info_hash: InfoHash,
+        from: String,
+        to: String,
+    },
     TorrentCompleted {
         #[serde(serialize_with = "hex")]
         info_hash: InfoHash,

@@ -337,6 +337,35 @@ async fn a_torrent_is_added_watched_to_completion_and_removed() {
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
     daemon.wait_for(id, "the tracker gone", |row| !listed(row)).await;
 
+    // its files go to another folder and it carries on from there; a move that can't be
+    // made says why and changes nothing
+    let elsewhere = std::env::temp_dir().join(format!("downloader-api-move-{}-{id}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let moving = format!("/torrents/{id}/move");
+    let relative = daemon
+        .call(Method::POST, &moving, Some(json!({"to": "elsewhere"})))
+        .await;
+    assert_eq!(relative.status(), StatusCode::BAD_REQUEST);
+    let nowhere = daemon
+        .call(Method::POST, &moving, Some(json!({"to": elsewhere.join("missing")})))
+        .await;
+    assert_eq!(nowhere.status(), StatusCode::CONFLICT);
+    let moved = daemon.call(Method::POST, &moving, Some(json!({"to": elsewhere}))).await;
+    assert_eq!(moved.status(), StatusCode::NO_CONTENT);
+    let there = elsewhere.display().to_string();
+    daemon
+        .wait_for(id, "the torrent in its new folder", |row| row["root"] == there.as_str())
+        .await;
+    assert!(elsewhere.join("api.bin").exists());
+    assert!(!daemon.downloads().join("api.bin").exists());
+    // and back, for what follows
+    let back = daemon
+        .call(Method::POST, &moving, Some(json!({"to": daemon.downloads()})))
+        .await;
+    assert_eq!(back.status(), StatusCode::NO_CONTENT);
+    assert!(daemon.downloads().join("api.bin").exists());
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+
     let typo = daemon
         .call(
             Method::PATCH,

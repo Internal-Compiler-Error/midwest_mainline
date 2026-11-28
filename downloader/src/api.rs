@@ -90,6 +90,7 @@ pub fn router(control: Arc<Control>, token: &Token) -> Router {
         .route("/torrents/{id}/unpause", post(unpause))
         .route("/torrents/{id}/recheck", post(recheck))
         .route("/torrents/{id}/start", post(start))
+        .route("/torrents/{id}/move", post(move_to))
         .route("/torrents/{id}/trackers", post(add_tracker).delete(remove_tracker))
         .route("/torrents/{id}/reannounce", post(reannounce))
         .route("/resumable", get(resumable))
@@ -404,6 +405,29 @@ async fn unpause(control: Ctl, Path(id): Path<TorrentId>) -> Reply<Response> {
 
 async fn recheck(control: Ctl, Path(id): Path<TorrentId>) -> Reply<Response> {
     act(control, id, Control::recheck).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Move {
+    to: PathBuf,
+}
+
+/// Answers once the files are where they were asked to be, which across volumes is as long
+/// as the copy takes; the torrent's state shows how far it is meanwhile.
+async fn move_to(State(control): Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<Response> {
+    let Move { to } = json(&body)?;
+    if !to.is_absolute() {
+        return Err(ApiError::bad_request("to has to be an absolute path"));
+    }
+    let moved = tokio::task::spawn_blocking(move || {
+        control.torrent(id).ok_or_else(|| ApiError::no_torrent(id))?;
+        Ok(control.move_to(id, to))
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))??;
+    moved.await.map_err(|why| ApiError::new(StatusCode::CONFLICT, why))?;
+    Ok(done())
 }
 
 /// A refusal is the caller's doing when the URL is no tracker's, and otherwise the state the

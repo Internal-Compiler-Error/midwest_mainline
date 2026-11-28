@@ -102,6 +102,15 @@ fn recheck_torrent(app: State<App>, id: TorrentId) {
     app.control.recheck(id);
 }
 
+/// Moves a torrent's files to `to` and keeps it going from there; resolves once they're
+/// there, or fails with a sentence for the user. The session's lock is let go before the wait,
+/// which for a copy across volumes is as long as the copy.
+#[tauri::command(async)]
+async fn move_torrent(app: State<'_, App>, id: TorrentId, to: String) -> Result<(), String> {
+    let moved = app.control.move_to(id, to.into());
+    moved.await
+}
+
 #[tauri::command(async)]
 fn set_sequential(app: State<App>, id: TorrentId, on: bool) {
     app.control.set_sequential(id, on);
@@ -320,6 +329,7 @@ fn main() {
             pause_torrent,
             unpause_torrent,
             recheck_torrent,
+            move_torrent,
             set_sequential,
             set_super_seed,
             select_files,

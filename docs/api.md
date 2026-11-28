@@ -160,6 +160,15 @@ playing a file while it downloads. `super_seed` is BEP 16, for the first seeder 
 Pause stops its connections, keeping its files and progress; unpause starts it again. Recheck
 hashes its files again and carries on from what's really on disk. `204`.
 
+### `POST /torrents/{id}/move`
+
+Moves a torrent's files to another folder, `{"to": "/srv/torrents/elsewhere"}`, and carries
+on from there without a recheck. The folder has to exist. On the same volume it's at once;
+across volumes the files are copied, the torrent's `kind` is `moving` meanwhile (with
+`moved_bytes` and `total_bytes`), and the reply comes when it's done. `204`. `409` with the
+reason when it can't be moved (it's still resolving or being checked, the folder already has
+something of that name) or the move fails part-way, in which case the torrent is where it was.
+
 ### `POST /torrents/{id}/trackers`, `DELETE /torrents/{id}/trackers`
 
 Adds a tracker to a torrent, or takes one off; the body is `{"url": "https://tracker.example/announce"}`.

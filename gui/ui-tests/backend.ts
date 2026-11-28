@@ -17,6 +17,8 @@ export interface State {
   /** the country database: each address's country, and how getting the database goes
    * ('fails', or how long it takes in milliseconds) */
   countries?: { of: Record<string, string>; load?: 'fails' | number }
+  /** why `move_torrent` fails, if it's to */
+  moveFails?: string
 }
 
 /** Runs in the page, before any of its scripts: `window.__TAURI_INTERNALS__` as the page's
@@ -62,6 +64,11 @@ export function install(initial: string, opening: string) {
     pause_torrent: () => null,
     unpause_torrent: () => null,
     recheck_torrent: () => null,
+    move_torrent: () => {
+      // as Tauri rejects, with the command's error as it is
+      if (state.moveFails) throw state.moveFails
+      return null
+    },
     select_files: () => null,
     set_file_priorities: () => null,
     set_sequential: () => null,

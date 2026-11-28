@@ -186,6 +186,7 @@ export class Insights {
         break
       case 'torrent_queued':
       case 'torrent_paused':
+      case 'torrent_moved':
       case 'torrent_removed':
         // its swarm stops without a goodbye per peer
         this.leaveAll(e.info_hash, e.at_ms, e.kind.slice('torrent_'.length))

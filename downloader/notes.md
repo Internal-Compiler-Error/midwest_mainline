@@ -806,3 +806,24 @@ Where it's checked, so a new peer source can't forget it:
 The file isn't watched for edits between saves. Gzipped lists and eMule's `ipfilter.dat`
 (with its access levels) aren't read. The list loads in the background at startup, so a peer
 may connect in the first moments; housekeeping drops it once the list is in.
+
+# Moving a torrent's data, 2026-11-28 (MID-4)
+
+`Session::move_to(id, folder)` moves `root/<top level>` to `folder/<top level>` and carries
+on in whichever of running, paused or queued the torrent was in, with the bitfield it had:
+nothing is rechecked. Its future answers with a sentence for the user when the move didn't
+happen; the GUI's `move_torrent` command awaits it.
+
+- The torrent is taken out of the client for the move (like a pause) and put back after, so
+  its storage never has files moved from under it. Peers are dropped and found again.
+- One volume: a rename, then the directories synced. Across volumes (`CrossesDevices`):
+  `storage::relocate` copies in 1 MiB chunks, reporting bytes (`TorrentState::Moving`),
+  skipping zero chunks so a sparse half-download stays sparse, syncing every file. A copy
+  that fails or is called off (removal, shutdown) is deleted; the original is untouched.
+- Order, so a crash anywhere leaves the resume file naming a whole copy: copy, write the
+  resume file with the new root, then delete the original. If that write fails the original
+  is kept and the user told. A rename is written down right after, a moment's gap.
+- Refused, with the reason: while resolving, choosing, checking (the hashing still reads the
+  files), failed, or already moving; a target that already has the name; a folder inside the
+  torrent's own; a folder that doesn't exist (the chooser makes folders).
+- Tests force the copy path with `storage::COPIED_INTO`, there being no second volume.

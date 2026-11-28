@@ -115,6 +115,9 @@ export type TorrentRow = { id: TorrentId } & (
   | ({ kind: 'paused'; reason: PauseReason } & Progress)
   | ({ kind: 'queued' } & Progress)
   | { kind: 'checking'; name: string; checked_pieces: number; total_pieces: number }
+  /** its files on their way to `to`, the torrent stopped meanwhile; `total_bytes` is 0 for a
+   * rename, which is over at once, and counts a copy across volumes */
+  | { kind: 'moving'; info_hash: string; name: string; root: string; to: string; moved_bytes: number; total_bytes: number }
   | { kind: 'failed'; source: string; error: string }
 )
 
@@ -187,6 +190,9 @@ export const setFilePriorities = (id: TorrentId, priorities: FilePriority[]) =>
   invoke<void>('set_file_priorities', { id, priorities })
 export const unpauseTorrent = (id: TorrentId) => invoke<void>('unpause_torrent', { id })
 export const recheckTorrent = (id: TorrentId) => invoke<void>('recheck_torrent', { id })
+/** moves its files to the folder `to` and carries on from there; resolves once they're there,
+ * and rejects with a sentence for the user when they couldn't be (the torrent is then where it was) */
+export const moveTorrent = (id: TorrentId, to: string) => invoke<void>('move_torrent', { id, to })
 export const setSequential = (id: TorrentId, on: boolean) => invoke<void>('set_sequential', { id, on })
 export const setSuperSeed = (id: TorrentId, on: boolean) => invoke<void>('set_super_seed', { id, on })
 /** rejects with the sentence to show: a private torrent, a URL that isn't a tracker, one already listed */

@@ -61,7 +61,7 @@ describe('a theme', () => {
     await $('[role="menu"]').waitForDisplayed()
     await settled()
     const items = await browser.execute(() => [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.getBoundingClientRect().height))
-    expect(items.length).toBe(4)
+    expect(items.length).toBe(5)
     expect(new Set(items).size).toBe(1)
     await browser.keys('Escape')
     await $('[role="menu"]').waitForDisplayed({ reverse: true })

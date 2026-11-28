@@ -85,6 +85,18 @@ pub enum TorrentState {
         checked_pieces: usize,
         total_pieces: usize,
     },
+    /// Its files are on their way to another folder (`Session::move_to`), with the torrent
+    /// stopped meanwhile; goes back to whichever of running, paused or queued it was in after.
+    /// `total_bytes` stays 0 for a rename, which is over at once; a copy across volumes counts.
+    Moving {
+        info_hash: String,
+        name: String,
+        /// where its files are
+        root: String,
+        to: String,
+        moved_bytes: u64,
+        total_bytes: u64,
+    },
     Failed {
         source: String,
         error: String,
@@ -102,6 +114,7 @@ impl TorrentState {
             TorrentState::Resolving { .. }
             | TorrentState::Choosing { .. }
             | TorrentState::Checking { .. }
+            | TorrentState::Moving { .. }
             | TorrentState::Failed { .. } => None,
         }
     }
@@ -417,7 +430,7 @@ impl Loader {
 
 /// What changes what a torrent is doing; the user's, except `Shutdown` and the two the
 /// running torrent comes to by itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum Action {
     Pause,
     /// a pause by the seeding ratio limit
@@ -432,10 +445,23 @@ enum Action {
         priorities: Vec<FilePriority>,
     },
     Recheck,
+    /// its files to another folder, `reply` told how that went
+    Move {
+        to: PathBuf,
+        reply: MoveReply,
+    },
     Remove {
         delete_files: bool,
     },
     Shutdown,
+}
+
+/// The answer to `Session::move_to`: how it went, in words to show the user if it didn't.
+type MoveReply = tokio::sync::oneshot::Sender<Result<(), String>>;
+
+/// Turns down a move the torrent can't make in the state it's in.
+fn refuse_move(reply: MoveReply, why: &str) {
+    let _ = reply.send(Err(why.to_string()));
 }
 
 /// A per-torrent choice that holds whatever the torrent is doing.
@@ -770,6 +796,9 @@ impl TorrentTask {
                     Command::Act(Action::Pause) => pause_asked = Some(true),
                     Command::Act(Action::Unpause) => pause_asked = Some(false),
                     Command::Set(switch) => switched.push(switch),
+                    Command::Act(Action::Move { reply, .. }) => {
+                        refuse_move(reply, "It can be moved once its files are known.")
+                    }
                     // there's nothing on disk to check yet, nor any ratio
                     // nor, before it's known, anything to start
                     Command::Act(Action::Recheck | Action::RatioReached | Action::Requeue | Action::Start { .. }) => {}
@@ -809,6 +838,9 @@ impl TorrentTask {
                     }
                     Command::Act(Action::Remove { .. } | Action::Shutdown) => return,
                     Command::Set(switch) => found.switch(switch),
+                    Command::Act(Action::Move { reply, .. }) => {
+                        refuse_move(reply, "Nothing is on disk yet; where it goes is chosen as it starts.")
+                    }
                     Command::Act(_) => {}
                 }
             }
@@ -884,7 +916,7 @@ impl TorrentTask {
     async fn drive(&mut self, resolved: Resolved, recheck_first: bool) -> Option<(String, Owned)> {
         let Resolved {
             torrent,
-            root,
+            mut root,
             mut verified,
             mut resumed,
             mut paused,
@@ -897,7 +929,7 @@ impl TorrentTask {
         } = resolved;
         let torrent = Arc::new(torrent);
         self.feed.send_replace(feed);
-        let _follower = self.follow(&torrent, &root, resumed);
+        let mut _follower = self.follow(&torrent, &root, resumed);
         self.persisted = match resumed {
             true => verified.clone(),
             false => bitvec![u8, Msb0; 0; verified.len()].into_boxed_bitslice(),
@@ -930,8 +962,12 @@ impl TorrentTask {
             });
         // a check just measured what's on disk, so whatever is missing can be laid down
         let mut checked = false;
+        // asked for while the files were moving, and taken up once they're where they go
+        let mut meanwhile = None;
         let action = loop {
-            let action = if std::mem::take(&mut check) {
+            let action = if let Some(action) = meanwhile.take() {
+                action
+            } else if std::mem::take(&mut check) {
                 // back to whichever of running or paused it was in, with what the disk holds
                 match self.check(&torrent, &root, &mut verified).await {
                     Ok(pause_asked) => {
@@ -966,6 +1002,15 @@ impl TorrentTask {
                 Action::RatioReached => paused = Some(PauseReason::RatioReached),
                 Action::Unpause => paused = None,
                 Action::Recheck => check = true,
+                Action::Move { to, reply } => {
+                    let was = root.clone();
+                    let (outcome, asked) = self.relocate(&torrent, &mut root, &verified, paused, to).await;
+                    let _ = reply.send(outcome);
+                    meanwhile = asked;
+                    if root != was {
+                        _follower = self.follow(&torrent, &root, false);
+                    }
+                }
                 // it started long ago
                 Action::Requeue | Action::Start { .. } => {}
                 Action::Remove { .. } | Action::Shutdown => break action,
@@ -1057,10 +1102,141 @@ impl TorrentTask {
                     Some(Action::Pause) => pause_asked = Some(true),
                     Some(Action::Unpause) => pause_asked = Some(false),
                     Some(Action::Recheck) | None => {}
+                    // the hashing is still reading the files where they are
+                    Some(Action::Move { reply, .. }) => refuse_move(reply, "It can be moved once its files are checked."),
                     Some(action) => return Err(action),
                 },
             }
         }
+    }
+
+    /// Moves a stopped torrent's files from `root` to `to` off the runtime (see
+    /// `storage::relocate`), publishing progress meanwhile, and points the torrent and its
+    /// resume file there. A copy across volumes is only deleted from where it was once the
+    /// resume file names the new place, so whatever happens on the way, the torrent is left
+    /// pointing at a whole copy of its data. Returns how it went, in the words to show the user,
+    /// and what was asked for meanwhile: a pause, unpause or recheck to apply afterwards, or a
+    /// removal or shutdown, which calls off a copy still under way.
+    async fn relocate(
+        &mut self,
+        torrent: &Arc<Torrent>,
+        root: &mut PathBuf,
+        verified: &BitBox<u8, Msb0>,
+        paused: Option<PauseReason>,
+        to: PathBuf,
+    ) -> (Result<(), String>, Option<Action>) {
+        let from = root.clone();
+        let (progress, moved) = watch::channel((0, 0));
+        let _ = self.phase.send(Phase::Moving {
+            torrent: torrent.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            moved,
+        });
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let work = {
+            let (torrent, from, to, cancelled) = (torrent.clone(), from.clone(), to.clone(), cancelled.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::storage::relocate(&torrent, &from, &to, &cancelled, |n, of| {
+                    progress.send_replace((n, of));
+                })
+            })
+        };
+        tokio::pin!(work);
+        let mut asked = None;
+        let stopping = |asked: &Option<Action>| matches!(asked, Some(Action::Remove { .. } | Action::Shutdown));
+        let result = loop {
+            tokio::select! {
+                result = &mut work => break result,
+                action = self.controls.next(None), if !stopping(&asked) => match action {
+                    Some(action @ (Action::Remove { .. } | Action::Shutdown)) => {
+                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                        asked = Some(action);
+                    }
+                    Some(Action::Move { reply, .. }) => refuse_move(reply, "It's being moved already."),
+                    Some(action @ (Action::Pause | Action::Unpause | Action::Recheck)) => asked = Some(action),
+                    Some(Action::RatioReached | Action::Requeue | Action::Start { .. }) | None => {}
+                },
+            }
+        };
+        let couldnt = |why: String| {
+            format!(
+                "Couldn't move it to {}: {why}. It's still in {}.",
+                to.display(),
+                from.display()
+            )
+        };
+        let how = match result {
+            Ok(Ok(how)) => how,
+            Ok(Err(e)) => return (Err(couldnt(format!("{e:#}"))), asked),
+            Err(e) => return (Err(couldnt(e.to_string())), asked),
+        };
+        *root = to.clone();
+        tracing::info!(
+            "{}: moved from {} to {} ({how:?})",
+            torrent.name,
+            from.display(),
+            to.display()
+        );
+        self.bus.emit(Event::TorrentMoved {
+            info_hash: torrent.info_hash,
+            from: from.display().to_string(),
+            to: to.display().to_string(),
+        });
+        let saved = self.save_stopped(torrent, root, verified, paused).await;
+        if how != crate::storage::Relocated::Copied {
+            return (Ok(()), asked);
+        }
+        let old = from.join(torrent.top_level());
+        if !saved {
+            return (
+                Err(format!(
+                    "It's in {} now, but that couldn't be noted down yet, so the old copy at {} is kept.",
+                    to.display(),
+                    old.display()
+                )),
+                asked,
+            );
+        }
+        let deleted = {
+            let old = old.clone();
+            tokio::task::spawn_blocking(move || crate::storage::remove_data(&old))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+        };
+        let outcome = deleted.map_err(|e| {
+            format!(
+                "It's in {} now, but the old copy at {} couldn't be deleted: {e}.",
+                to.display(),
+                old.display()
+            )
+        });
+        (outcome, asked)
+    }
+
+    /// Writes the resume file of a torrent that isn't running, marked paused if it is; returns
+    /// whether that worked.
+    async fn save_stopped(
+        &mut self,
+        torrent: &Arc<Torrent>,
+        root: &Path,
+        verified: &BitBox<u8, Msb0>,
+        paused: Option<PauseReason>,
+    ) -> bool {
+        let inputs = self.resume_inputs();
+        let saved = crate::resume::save_stopped(
+            torrent,
+            root,
+            &self.resume_dir,
+            inputs,
+            verified,
+            paused.map(|reason| reason == PauseReason::RatioReached),
+        )
+        .await;
+        if let Some(persisted) = &saved {
+            self.persisted = persisted.clone();
+        }
+        saved.is_some()
     }
 
     /// Publishes the failure and stays around so the torrent can still be removed, and its
@@ -1103,9 +1279,10 @@ impl TorrentTask {
                 Some(Action::Shutdown) => return None,
                 Some(action @ (Action::Unpause | Action::Recheck)) => {
                     if let Some(path) = retry_from.as_ref().filter(|path| path.exists()) {
-                        return Some((path.clone(), action == Action::Recheck));
+                        return Some((path.clone(), matches!(action, Action::Recheck)));
                     }
                 }
+                Some(Action::Move { reply, .. }) => refuse_move(reply, "It can be moved once it runs again."),
                 Some(Action::Pause | Action::RatioReached | Action::Requeue | Action::Start { .. }) | None => {}
             }
         }
@@ -1449,12 +1626,12 @@ impl TorrentTask {
                 stats: stats.clone(),
                 reason,
             });
-            let saved = self.save_paused(torrent, root, verified, reason).await;
+            let saved = self.save_stopped(torrent, root, verified, Some(reason)).await;
             tokio::select! {
                 action = self.controls.next(None) => match action {
                     Some(Action::Pause) | None => {}
                     Some(Action::Shutdown) if !saved => {
-                        self.save_paused(torrent, root, verified, reason).await;
+                        self.save_stopped(torrent, root, verified, Some(reason)).await;
                         return Action::Shutdown;
                     }
                     Some(action) => return action,
@@ -1464,23 +1641,6 @@ impl TorrentTask {
                 _ = tokio::time::sleep(RESAVE), if !saved => {}
             }
         }
-    }
-
-    /// Writes the resume file marked paused; returns whether that worked.
-    async fn save_paused(
-        &mut self,
-        torrent: &Arc<Torrent>,
-        root: &Path,
-        verified: &BitBox<u8, Msb0>,
-        reason: PauseReason,
-    ) -> bool {
-        let inputs = self.resume_inputs();
-        let ratio_reached = reason == PauseReason::RatioReached;
-        let saved = crate::resume::save_paused(torrent, root, &self.resume_dir, inputs, verified, ratio_reached).await;
-        if let Some(persisted) = &saved {
-            self.persisted = persisted.clone();
-        }
-        saved.is_some()
     }
 }
 
@@ -1564,6 +1724,13 @@ enum Phase {
         /// pieces hashed so far
         checked: watch::Receiver<usize>,
     },
+    Moving {
+        torrent: Arc<Torrent>,
+        from: PathBuf,
+        to: PathBuf,
+        /// bytes copied so far, of how many; nothing is counted for a rename
+        moved: watch::Receiver<(u64, u64)>,
+    },
     Failed {
         error: String,
         /// the info hash it has to itself, if it got as far as knowing it and isn't a duplicate
@@ -1577,7 +1744,9 @@ impl Phase {
             Phase::Downloading { shown, .. } | Phase::Paused { shown, .. } | Phase::Queued { shown, .. } => {
                 Some(&shown.torrent)
             }
-            Phase::Checking { torrent, .. } | Phase::Choosing { torrent, .. } => Some(torrent),
+            Phase::Checking { torrent, .. } | Phase::Choosing { torrent, .. } | Phase::Moving { torrent, .. } => {
+                Some(torrent)
+            }
             Phase::Resolving { .. } | Phase::Failed { .. } => None,
         }
     }
@@ -2125,6 +2294,29 @@ impl Session {
         self.command(id, Command::Act(Action::Recheck));
     }
 
+    /// Moves a torrent's files to the folder `to` and carries on from there, in whichever of
+    /// downloading, seeding, paused or queued it was in, with what it had: nothing is
+    /// rechecked. The torrent stops while its files move, which on one volume is a rename and
+    /// over at once; across volumes they're copied, shown as `TorrentState::Moving` with the
+    /// bytes so far, and deleted where they were only once the copy is whole and the resume
+    /// file names it. A move that fails leaves the torrent where it was.
+    ///
+    /// The returned future says how it went, an error being a sentence to show the user. It
+    /// needs no runtime of its own.
+    pub fn move_to<P: Into<PathBuf>>(
+        &mut self,
+        id: TorrentId,
+        to: P,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<P> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.command(id, Command::Act(Action::Move { to: to.into(), reply }));
+        async move {
+            answer
+                .await
+                .unwrap_or_else(|_| Err("It was removed before it could be moved.".to_string()))
+        }
+    }
+
     /// Downloads only the selected files from now on: one flag per file in the order
     /// `Progress::files` lists them. Pieces shared with a selected file are still fetched.
     pub fn select_files(&mut self, id: TorrentId, selected: Vec<bool>) {
@@ -2456,6 +2648,22 @@ impl Entry {
                 checked_pieces: *checked.borrow(),
                 total_pieces: torrent.num_pieces(),
             },
+            Phase::Moving {
+                torrent,
+                from,
+                to,
+                moved,
+            } => {
+                let (moved_bytes, total_bytes) = *moved.borrow();
+                TorrentState::Moving {
+                    info_hash: torrent.info_hash.to_string(),
+                    name: torrent.name.clone(),
+                    root: from.display().to_string(),
+                    to: to.display().to_string(),
+                    moved_bytes,
+                    total_bytes,
+                }
+            }
             Phase::Downloading {
                 shown,
                 stats,
@@ -2875,6 +3083,18 @@ mod test {
             (&"paused".into(), &"ratio_reached".into(), &"n".into())
         );
         assert_eq!(json(&PauseReason::User), "user");
+        let moving = TorrentState::Moving {
+            info_hash: "ab".into(),
+            name: "n".into(),
+            root: "/a".into(),
+            to: "/b".into(),
+            moved_bytes: 1,
+            total_bytes: 2,
+        };
+        assert_eq!(
+            json(&moving),
+            serde_json::json!({"kind": "moving", "info_hash": "ab", "name": "n", "root": "/a", "to": "/b", "moved_bytes": 1, "total_bytes": 2})
+        );
         let tracker = TrackerInfo {
             url: "udp://t".into(),
             tracker: Some("udp://t".into()),
@@ -4316,6 +4536,203 @@ mod test {
 
         assert!(root.join("session.bin").exists());
         assert_eq!(std::fs::read_dir(&resume_dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `.torrent` for the folder `<name>/` holding `a.bin` (16 bytes of 1) and `b.bin` (24
+    /// of 2), in 16-byte pieces; returns it and the content laid out under `root`, complete.
+    fn write_folder_torrent(dir: &Path, root: &Path, name: &str) -> PathBuf {
+        use sha1::Digest;
+        let (a, b) = ([1u8; 16], [2u8; 24]);
+        let content = [&a[..], &b[..]].concat();
+        let pieces: Vec<u8> = content
+            .chunks(16)
+            .flat_map(|c| sha1::Sha1::digest(c).to_vec())
+            .collect();
+        let mut info = format!(
+            "d5:filesld6:lengthi16e4:pathl5:a.bineed6:lengthi24e4:pathl5:b.bineee4:name{}:{name}12:piece lengthi16e6:pieces60:",
+            name.len()
+        )
+        .into_bytes();
+        info.extend_from_slice(&pieces);
+        info.push(b'e');
+        let file = crate::metadata::build_torrent_file(&info, &["wss://unused.test/announce".to_string()]);
+        let path = dir.join(format!("{name}.torrent"));
+        std::fs::write(&path, file).unwrap();
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("a.bin"), a).unwrap();
+        std::fs::write(root.join(name).join("b.bin"), b).unwrap();
+        path
+    }
+
+    fn state_of(session: &mut Session, id: TorrentId) -> TorrentState {
+        session.torrents().into_iter().find(|(i, _)| *i == id).unwrap().1
+    }
+
+    fn checks(events: &mut Events) -> usize {
+        events
+            .drain()
+            .iter()
+            .filter(|e| matches!(e.event, Event::TorrentChecked { .. }))
+            .count()
+    }
+
+    /// A seeding torrent moved on one volume goes on seeding from the new folder, its files
+    /// renamed there and nothing rechecked, and comes back there after a restart.
+    #[test]
+    fn a_moved_torrent_seeds_from_its_new_folder_without_a_recheck() {
+        let dir = scratch("move-seeding");
+        let (root, elsewhere) = (dir.join("downloads"), dir.join("elsewhere"));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let torrent_file = write_folder_torrent(&dir, &root, "data");
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), &root);
+        wait_for(
+            &mut session,
+            id,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
+        );
+
+        let mut events = session.subscribe();
+        let moved = session.move_to(id, &elsewhere);
+        assert_eq!(futures::executor::block_on(moved), Ok(()));
+        wait_for(
+            &mut session,
+            id,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
+        );
+        assert_eq!(
+            state_of(&mut session, id).progress().unwrap().root,
+            elsewhere.display().to_string()
+        );
+        assert!(!root.join("data").exists());
+        assert_eq!(std::fs::read(elsewhere.join("data/b.bin")).unwrap(), [2; 24]);
+        let seen = events.drain();
+        assert!(
+            seen.iter()
+                .any(|e| matches!(&e.event, Event::TorrentMoved { to, .. } if *to == elsewhere.display().to_string()))
+        );
+        assert!(
+            !seen.iter().any(|e| matches!(e.event, Event::TorrentChecked { .. })),
+            "nothing was rechecked"
+        );
+        session.shutdown();
+
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        assert_eq!(session.resumable()[0].root, elsewhere);
+        let mut events = session.subscribe();
+        let ids = session.resume_all();
+        wait_for(
+            &mut session,
+            ids[0],
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
+        );
+        assert_eq!(checks(&mut events), 0);
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Paused and half there, across volumes: the files are copied, the originals deleted,
+    /// and the torrent is still paused with the piece it had, here and after a restart.
+    #[test]
+    fn a_half_finished_paused_torrent_moved_across_volumes_keeps_its_progress() {
+        let dir = scratch("move-across");
+        let (root, elsewhere) = (dir.join("downloads"), dir.join("elsewhere"));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        crate::storage::COPIED_INTO.lock().unwrap().push(elsewhere.clone());
+        let torrent_file = write_folder_torrent(&dir, &root, "half");
+        // the second and third pieces are b.bin's; only the first is had
+        std::fs::write(root.join("half/b.bin"), [0u8; 24]).unwrap();
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), &root);
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
+        session.pause(id);
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
+
+        let mut events = session.subscribe();
+        assert_eq!(futures::executor::block_on(session.move_to(id, &elsewhere)), Ok(()));
+        wait_for(
+            &mut session,
+            id,
+            |s| matches!(s, Some(TorrentState::Paused { progress, .. }) if progress.root == elsewhere.display().to_string()),
+        );
+        let state = state_of(&mut session, id);
+        assert_eq!(state.progress().unwrap().verified_pieces, 1);
+        assert!(!root.join("half").exists(), "the original goes once the copy is whole");
+        assert_eq!(std::fs::read(elsewhere.join("half/a.bin")).unwrap(), [1; 16]);
+        assert_eq!(checks(&mut events), 0);
+        session.shutdown();
+
+        let session = Session::new(test_config(&dir)).unwrap();
+        let resumable = &session.resumable()[0];
+        assert_eq!(
+            (&resumable.root, resumable.verified_pieces, resumable.paused),
+            (&elsewhere, 1, true)
+        );
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A copy that fails part-way (a file it can't read) leaves nothing in the new folder and
+    /// the torrent seeding from where it was, and says so.
+    #[test]
+    fn a_move_that_fails_part_way_leaves_the_torrent_where_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("move-fails");
+        let (root, elsewhere) = (dir.join("downloads"), dir.join("elsewhere"));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        crate::storage::COPIED_INTO.lock().unwrap().push(elsewhere.clone());
+        let torrent_file = write_folder_torrent(&dir, &root, "stuck");
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), &root);
+        wait_for(
+            &mut session,
+            id,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
+        );
+
+        let unreadable = root.join("stuck/b.bin");
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let moved = futures::executor::block_on(session.move_to(id, &elsewhere));
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = moved.unwrap_err();
+        assert!(
+            error.starts_with(&format!("Couldn't move it to {}", elsewhere.display())),
+            "{error}"
+        );
+        assert!(
+            error.ends_with(&format!("It's still in {}.", root.display())),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&elsewhere).unwrap().count(),
+            0,
+            "no partial copy is left"
+        );
+        wait_for(
+            &mut session,
+            id,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed && p.root == root.display().to_string()),
+        );
+        session.shutdown();
+        let session = Session::new(test_config(&dir)).unwrap();
+        assert_eq!(session.resumable()[0].root, root);
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A torrent that isn't known yet has nothing to move, and says so.
+    #[test]
+    fn a_torrent_waiting_for_its_choice_of_files_cannot_be_moved() {
+        let dir = scratch("move-choosing");
+        let torrent_file = write_torrent_file(&dir);
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add_asking(torrent_file.display().to_string(), dir.join("downloads"));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Choosing { .. })));
+        let error = futures::executor::block_on(session.move_to(id, &dir)).unwrap_err();
+        assert!(error.contains("chosen as it starts"), "{error}");
+        assert!(futures::executor::block_on(session.move_to(12345, &dir)).is_err());
+        session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

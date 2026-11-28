@@ -132,6 +132,26 @@
     for (const t of torrents) if (t.kind === 'paused') api.unpauseTorrent(t.id)
   }
 
+  /// why a torrent's last move didn't go as asked, shown in its details until dismissed or
+  /// moved again
+  let moveErrors = $state<Record<TorrentId, string>>({})
+
+  /// Asks where to, starting from where its files are, and moves them there. A failure opens
+  /// its details, where it's said.
+  async function move(id: TorrentId) {
+    const t = torrents.find((t) => t.id === id)
+    if (!t || !isKnown(t)) return
+    const to = await api.choose('folder', t.root)
+    if (to === null) return
+    delete moveErrors[id]
+    try {
+      await api.moveTorrent(id, to)
+    } catch (e) {
+      moveErrors[id] = String(e)
+      show(id)
+    }
+  }
+
   function reveal(id: TorrentId) {
     const t = torrents.find((t) => t.id === id)
     if (t && isKnown(t)) {
@@ -292,6 +312,7 @@
             onpause={api.pauseTorrent}
             onunpause={api.unpauseTorrent}
             onrecheck={api.recheckTorrent}
+            onmove={move}
             onreveal={reveal}
             onremove={remove}
           />
@@ -332,6 +353,9 @@
                 bind:tab={detailsTab}
                 onclose={closeDetails}
                 onreveal={() => reveal(selectedTorrent.id)}
+                onmove={() => move(selectedTorrent.id)}
+                moveError={moveErrors[selectedTorrent.id] ?? null}
+                ondismissmoveerror={() => delete moveErrors[selectedTorrent.id]}
                 onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
                 onpriorities={(priorities) => api.setFilePriorities(selectedTorrent.id, priorities)}
                 onsequential={(on) => api.setSequential(selectedTorrent.id, on)}

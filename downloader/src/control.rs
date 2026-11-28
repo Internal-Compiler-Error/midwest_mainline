@@ -120,6 +120,16 @@ impl Control {
         self.session().set_file_priorities(id, priorities);
     }
 
+    /// Moves a torrent's files to `to`; the future says how it went, an error being a
+    /// sentence for the user. The session isn't held while it's waited on.
+    pub fn move_to(
+        &self,
+        id: TorrentId,
+        to: PathBuf,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        self.session().move_to(id, to)
+    }
+
     pub fn add_tracker(&self, id: TorrentId, url: &str) -> Result<(), TrackerRefusal> {
         self.session().add_tracker(id, url)
     }

@@ -2,9 +2,11 @@
   // The selected torrent, for someone who knows what a swarm is and still wants the answer
   // first: what it is, how far along, how fast, how long still; then what it has shared and
   // the swarm, where it's going, its files, and its peers and trackers.
+  import FolderInput from '@lucide/svelte/icons/folder-input'
   import FolderOpen from '@lucide/svelte/icons/folder-open'
   import LayoutList from '@lucide/svelte/icons/layout-list'
   import LoaderCircle from '@lucide/svelte/icons/loader-circle'
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
   import X from '@lucide/svelte/icons/x'
   import { Button } from '$lib/components/ui/button'
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
@@ -20,6 +22,7 @@
   import { Requested } from './requested.svelte'
   import ProgressBar from './ProgressBar.svelte'
   import MiddleTruncate from './MiddleTruncate.svelte'
+  import { tuck } from './motion'
   import Panes from './Panes.svelte'
   import { progressOf, stateOf, timeLeft } from './TorrentList.svelte'
   import TrackerTable from './TrackerTable.svelte'
@@ -34,6 +37,9 @@
     onremovetracker,
     onreannounce,
     onreveal,
+    onmove,
+    moveError = null,
+    ondismissmoveerror,
     onclose,
     tab = $bindable('peers'),
   }: {
@@ -48,6 +54,11 @@
     onremovetracker: (tracker: string) => Promise<void>
     onreannounce: (tracker: string | null) => Promise<void>
     onreveal: () => void
+    /** asks where to, then moves its files there */
+    onmove: () => void
+    /** why its last move didn't go as asked, in the library's words */
+    moveError?: string | null
+    ondismissmoveerror: () => void
     onclose: () => void
   } = $props()
 
@@ -138,6 +149,23 @@
   {:else if torrent.kind === 'checking'}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={false} tall />
     <div class="text-muted-foreground tabular-nums"><Num value={torrent.checked_pieces} /> of {count(torrent.total_pieces)} pieces checked</div>
+  {:else if torrent.kind === 'moving'}
+    <ProgressBar fraction={progressOf(torrent) ?? 0} done={false} tall />
+    <div class="flex min-w-0 items-center gap-3">
+      <span class="shrink-0 text-muted-foreground">Moving to</span>
+      <MiddleTruncate text={torrent.to} class="min-w-0 select-text" />
+    </div>
+    <div class="flex min-w-0 items-center gap-3">
+      <span class="shrink-0 text-muted-foreground">from</span>
+      <MiddleTruncate text={torrent.root} class="min-w-0 select-text" />
+    </div>
+    <div class="text-muted-foreground tabular-nums">
+      {#if torrent.total_bytes > 0}
+        <Num value={torrent.moved_bytes} format={humanBytes} /> of {humanBytes(torrent.total_bytes)} copied. The files stay where they are until the copy is whole.
+      {:else}
+        Moving…
+      {/if}
+    </div>
   {:else}
     {@const left = timeLeft(torrent)}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={torrent.completed} tall />
@@ -211,7 +239,15 @@
       <span class="shrink-0 text-muted-foreground">Saved in</span>
       <MiddleTruncate text={torrent.root} class="min-w-0 select-text" />
       <Button variant="outline" size="xs" class="shrink-0" onclick={onreveal}><FolderOpen />Show in Finder</Button>
+      <Button variant="outline" size="xs" class="shrink-0" onclick={onmove}><FolderInput />Move to…</Button>
     </div>
+    {#if moveError}
+      <div role="alert" class="flex min-w-0 items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-destructive" transition:tuck>
+        <TriangleAlert class="mt-0.5 size-4 shrink-0" />
+        <p class="min-w-0 flex-1 select-text [overflow-wrap:anywhere]">{moveError}</p>
+        <Button variant="ghost" size="icon-xs" class="shrink-0" title="dismiss" onclick={ondismissmoveerror}><X /></Button>
+      </div>
+    {/if}
 
     <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
       <div class="flex items-center gap-2" title="pieces are fetched in order, so a video can be watched while it arrives">
