@@ -128,7 +128,10 @@ impl Disk {
 
     /// Blocking: reads the piece and hashes it.
     fn check(&self, piece: u32, writes: &PieceWrites) {
-        let (Some(check), Some(events)) = (writes.check.get(), self.events.upgrade()) else {
+        // the way back to the swarm is taken once there's something to say, and not held
+        // through the hashing: held, it keeps the swarm's inbox open, and with a piece always
+        // being hashed somewhere a swarm whose handles have all gone would never see it close
+        let Some(check) = writes.check.get().filter(|_| self.events.strong_count() > 0) else {
             return;
         };
         let outcome = match writes.failed.get() {
@@ -145,11 +148,13 @@ impl Disk {
                 Err(e) => format!("failed: {e}"),
             },
         );
-        let _ = events.blocking_send(SwarmEvent::PieceDone {
-            piece,
-            senders: check.senders.clone(),
-            outcome,
-        });
+        if let Some(events) = self.events.upgrade() {
+            let _ = events.blocking_send(SwarmEvent::PieceDone {
+                piece,
+                senders: check.senders.clone(),
+                outcome,
+            });
+        }
     }
 }
 

@@ -137,6 +137,8 @@ pub struct TorrentSwarmHandle {
     pub(crate) v2: V2Support,
     /// BEP 27: kept out of local service discovery
     pub(crate) private: bool,
+    /// see `stop`
+    stop: CancellationToken,
 }
 
 impl TorrentSwarmHandle {
@@ -145,6 +147,14 @@ impl TorrentSwarmHandle {
     /// handle -- it only depends on the channel, not on the swarm still being reachable.
     pub fn stats(&self) -> watch::Receiver<TorrentSwarmStats> {
         self.stats.clone()
+    }
+
+    /// Ends the swarm now, closing every connection to its peers. Dropping the last handle
+    /// ends it too, but only once nothing is on its way to it, and a busy swarm's own tasks
+    /// (a block written, a dial answered) can keep something on its way for as long as the
+    /// peers keep sending.
+    pub(crate) fn stop(&self) {
+        self.stop.cancel();
     }
 
     /// Whether both handles are to one swarm (a hybrid is registered under two hashes).
@@ -301,6 +311,8 @@ pub struct TorrentSwarm {
     /// for the tasks the swarm spawns for itself (announcers, dials, block reads) to report
     /// back on; weak so they can't keep the swarm alive, only a `TorrentSwarmHandle` can
     events_tx: mpsc::WeakSender<SwarmEvent>,
+    /// see `TorrentSwarmHandle::stop`
+    stop: CancellationToken,
 
     /// which pieces are still to be assigned, and to whom
     picker: Picker,
@@ -385,6 +397,7 @@ impl TorrentSwarm {
             info_hash: torrent.info_hash,
             bitfield: hex::encode(stat.verified.as_raw_slice()),
         });
+        let stop = CancellationToken::new();
         let handle = TorrentSwarmHandle {
             tx: events_tx,
             stats: stat_rx,
@@ -393,6 +406,7 @@ impl TorrentSwarm {
             announcers: Arc::new(std::sync::Mutex::new(announcing)),
             v2: torrent.v2_support(),
             private: torrent.private,
+            stop: stop.clone(),
         };
         let events_tx = events_tx_weak;
 
@@ -420,6 +434,7 @@ impl TorrentSwarm {
             shared,
             events_rx,
             events_tx,
+            stop,
             picker,
             in_flight: InFlightPieces::default(),
             hashing: BTreeSet::new(),
@@ -488,6 +503,7 @@ impl TorrentSwarm {
             let pass_due = self.picker.pass_due;
             let pass = tokio::time::sleep_until(pass_due.unwrap_or_else(Instant::now).into());
             tokio::select! {
+                _ = self.stop.cancelled() => break,
                 _ = pass, if pass_due.is_some() => self.schedule(),
                 Some(Incoming { addr, conn, msg }) = self.incoming.recv() => {
                     // a message from a connection that's already been dropped (possibly
@@ -742,6 +758,29 @@ mod test {
 
     /// The client shutting down has the swarm's trackers told event=stopped (BEP 3) at once:
     /// the swarm itself may take longer to go than the client waits for.
+    /// A handle still held stands for what a busy swarm's tasks hold between them: the way
+    /// back to it, which there's always one of while blocks keep arriving.
+    #[tokio::test]
+    async fn a_stopped_swarm_ends_whatever_still_holds_a_way_to_it() {
+        let (swarm, handle, path) = swarm("stopped");
+        let running = tokio::spawn(swarm.work_loop());
+        let mut peer = fake_peer(&handle, "10.0.0.1:6881").await;
+        open_as_seeder(&mut peer).await;
+        let held = handle.clone();
+
+        handle.stop();
+        tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .expect("the swarm runs on")
+            .unwrap();
+        let gone = async { while let Some(Ok(_)) = peer.next().await {} };
+        tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .expect("its peer is still connected");
+        drop(held);
+        let _ = std::fs::remove_file(path);
+    }
+
     #[tokio::test]
     async fn client_shutdown_says_goodbye_to_the_trackers() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -3753,6 +3753,7 @@ mod test {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let peer = listener.local_addr().unwrap();
         let (dialled, dials) = std::sync::mpsc::channel();
+        let (hung_up, hang_ups) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -3765,7 +3766,11 @@ mod test {
                 if stream.write_all(&ours).is_err() || dialled.send(()).is_err() {
                     return;
                 }
-                std::thread::spawn(move || while matches!(stream.read(&mut [0u8; 1024]), Ok(n) if n > 0) {});
+                let hung_up = hung_up.clone();
+                std::thread::spawn(move || {
+                    while matches!(stream.read(&mut [0u8; 1024]), Ok(n) if n > 0) {}
+                    let _ = hung_up.send(());
+                });
             }
         });
         let config = || {
@@ -3807,6 +3812,10 @@ mod test {
 
         session.pause(id);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
+        // paused is nobody connected: the list is what's remembered of them
+        hang_ups
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the peer is still connected to a paused torrent");
         let torrents = session.torrents();
         let Some((_, TorrentState::Paused { progress, .. })) = torrents.iter().find(|(i, _)| *i == id) else {
             unreachable!()

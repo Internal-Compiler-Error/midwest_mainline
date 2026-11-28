@@ -262,6 +262,8 @@ impl BtClient {
         let Some(removed) = swarms.remove(info_hash) else {
             return false;
         };
+        // not left to the handles going: see `TorrentSwarmHandle::stop`
+        removed.stop();
         // a hybrid is also there under its v2 hash
         swarms.retain(|_, handle| !handle.same_swarm(&removed));
         true
