@@ -208,6 +208,34 @@ describe('the default view', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it("fills the room below the details with their last section, which can be any height it's dragged to", async () => {
+    const peers = ['1.2.3.4:6881', '5.6.7.8:6881'].map((addr) => peer(addr))
+    await open(state({ torrents: [downloading(1, 'film', { peers, trackers: [tracker('DHT')] })] }), [1280, 1100])
+    await $('main h2').waitForDisplayed()
+    const last = $('main section[aria-label="Peers and trackers"]')
+    const box = () => browser.execute(() => document.querySelector('main section[aria-label="Peers and trackers"] header + div')!.getBoundingClientRect().toJSON() as DOMRect)
+    const room = await browser.execute(() => document.querySelector('main [role="separator"][aria-label="details height"]')!.nextElementSibling!.getBoundingClientRect().bottom)
+
+    // two peers don't need the room, and have it anyway: the section reaches down to the
+    // Sections button at the foot of the details, with nothing left empty under it
+    const filled = await box()
+    expect(room - filled.bottom).toBeLessThan(70)
+    // (a header and two rows come to about a hundred pixels)
+    expect(filled.height).toBeGreaterThan(200)
+
+    // its edge drags like any other's, to less and to more than what's in it
+    await last.$('[role="separator"][aria-label="Peers and trackers height"]').dragAndDrop({ x: 0, y: -200 })
+    expect(Math.abs((await box()).height - (filled.height - 200))).toBeLessThan(3)
+    await last.$('[role="separator"][aria-label="Peers and trackers height"]').dragAndDrop({ x: 0, y: 120 })
+    expect(Math.abs((await box()).height - (filled.height - 80))).toBeLessThan(3)
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('says so when there is nothing yet', async () => {
     await open(state({ torrents: [] }))
     await expect($('main')).toHaveText(expect.stringContaining('Nothing downloading yet'))

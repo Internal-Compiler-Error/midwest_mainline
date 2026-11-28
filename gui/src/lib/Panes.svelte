@@ -4,8 +4,7 @@
     key: string
     /** for a screen reader, and for the handles' names */
     label: string
-    /** in pixels, the most it takes to start with; the user drags it from there. A pane is
-     * never taller than what's in it. */
+    /** in pixels, the most it takes to start with (see `boxed`); the user drags it from there */
     height: number
   }
 </script>
@@ -71,7 +70,18 @@
   })
   let panes = $derived(given.filter((p) => !hidden.includes(p.key)).toSorted((a, b) => place(a.key) - place(b.key)))
   const place = (key: string) => (order.includes(key) ? order.indexOf(key) : order.length + given.findIndex((p) => p.key === key))
-  const heightOf = (pane: Pane) => Math.max(MIN_HEIGHT, heights[pane.key] ?? pane.height)
+  /// Whether the pane takes what's left of the room below the stack: the last one does, until
+  /// it's given a height of its own, so a window's lower part isn't left empty under a list
+  /// that had more to show.
+  const fills = (pane: Pane) => heights[pane.key] === undefined && pane.key === panes.at(-1)?.key
+  /// How tall the pane's box is. One the user has dragged is exactly as tall as it was left,
+  /// whatever is in it. One nobody has touched is as tall as what's in it up to the height it
+  /// came with, or, for the last, at least that height and then whatever room there is.
+  function boxed(pane: Pane): string {
+    const set = heights[pane.key]
+    if (set !== undefined) return `height: ${Math.max(MIN_HEIGHT, set)}px; flex: none`
+    return fills(pane) ? `flex: 1 0 ${pane.height}px` : `max-height: ${pane.height}px`
+  }
 
   /// whether every pane is showing, in the order and at the heights the stack came with
   let asGiven = $derived(
@@ -103,14 +113,10 @@
     resizing = pane.key
     const box = handle.previousElementSibling as HTMLElement
     const startY = e.clientY
-    // from what it is, not from what was asked for: a pane shorter than its allowance would
-    // otherwise sit still until the pointer had made up the difference
+    // from what it is on screen, whatever made it so, so the edge is under the pointer from
+    // the first move
     const start = box.getBoundingClientRect().height
-    const move = (m: PointerEvent) => {
-      // and no more than what's in it, so the way back down has no dead stretch either
-      const most = Math.max(MIN_HEIGHT, box.scrollHeight + box.offsetHeight - box.clientHeight)
-      heights[pane.key] = Math.max(MIN_HEIGHT, Math.min(most, start + m.clientY - startY))
-    }
+    const move = (m: PointerEvent) => (heights[pane.key] = Math.max(MIN_HEIGHT, start + m.clientY - startY))
     const stop = () => {
       resizing = null
       window.removeEventListener('pointermove', move)
@@ -124,7 +130,8 @@
     const by = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
     if (!by) return
     e.preventDefault()
-    heights[pane.key] = Math.max(MIN_HEIGHT, heightOf(pane) + by * (e.shiftKey ? 80 : 16))
+    const box = (e.currentTarget as HTMLElement).previousElementSibling as HTMLElement
+    heights[pane.key] = Math.max(MIN_HEIGHT, box.getBoundingClientRect().height + by * (e.shiftKey ? 80 : 16))
   }
 
   /// A pane on its way somewhere else: where it was, and where it would land if let go now.
@@ -227,12 +234,12 @@
   }
 </script>
 
-<div class="flex flex-col gap-3">
+<div class="flex flex-1 flex-col gap-3">
   {#each panes as pane (pane.key)}
     <!-- a carried pane's own goes faint: it marks where it would land -->
     <section
       aria-label={pane.label}
-      class={['flex min-w-0 flex-col', drag?.key === pane.key && 'opacity-30']}
+      class={['flex min-w-0 flex-col', fills(pane) ? 'flex-1' : 'shrink-0', drag?.key === pane.key && 'opacity-30']}
       style="translate: 0 {carried.get(pane.key) ?? 0}px; transition: translate {drag ? GLIDE : 0}ms {EASE}"
     >
       <!-- the heading is the handle; what's in it (a tab, a count) still takes its own clicks.
@@ -257,7 +264,7 @@
           onclick={() => put(pane.key, true)}><X /></Button
         >
       </header>
-      <div class="min-h-0 overflow-auto rounded-md border" style="max-height: {heightOf(pane)}px">
+      <div class="min-h-0 overflow-auto rounded-md border" style={boxed(pane)}>
         {@render body(pane.key)}
       </div>
       <!-- taller than the line it draws, so it's easy to take hold of -->
@@ -266,7 +273,7 @@
         role="separator"
         aria-orientation="horizontal"
         aria-label="{pane.label} height"
-        aria-valuenow={Math.round(heightOf(pane))}
+        aria-valuenow={Math.round(heights[pane.key] ?? pane.height)}
         aria-valuemin={MIN_HEIGHT}
         tabindex={0}
         class={[

@@ -82,7 +82,8 @@
   <dt class="text-xs text-muted-foreground">{label}</dt>
 {/snippet}
 
-<div class="flex flex-col gap-4">
+<!-- at least as tall as the room it has, so the sections at its foot have the rest to fill -->
+<div class="flex min-h-full flex-col gap-4">
   <header class="flex min-w-0 items-baseline gap-3">
     <h2 class="min-w-0 truncate text-base font-semibold select-text" title={name}>{name}</h2>
     <span class={['shrink-0', torrent.kind === 'failed' ? 'text-destructive' : 'text-muted-foreground']}><Flip text={stateOf(torrent)} /></span>
@@ -192,7 +193,7 @@
     </div>
 
     <!-- the tabs wrap the stack whole: their list is one pane's heading and their panels its body -->
-    <Tabs.Root bind:value={tab}>
+    <Tabs.Root bind:value={tab} class="flex flex-1 flex-col">
       <Panes
         name="details"
         panes={[
