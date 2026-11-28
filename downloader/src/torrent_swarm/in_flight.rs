@@ -341,6 +341,9 @@ pub(super) struct InFlightPieces {
     /// Pieces given up part-way, kept for whoever takes them next (`resume`): their blocks
     /// are on disk, so only the rest has to be fetched, and no block is written a second time
     /// while a write of the first may still be under way.
+    ///
+    /// TODO(MID-25): these and the pieces in flight are gone at a restart, though their blocks
+    /// are on disk; the resume file would have to say which.
     parked: BTreeMap<u32, InFlight>,
 }
 
