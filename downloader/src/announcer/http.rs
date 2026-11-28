@@ -178,7 +178,7 @@ type Dict<'a> = BTreeMap<&'a [u8], BencodeItemView<'a>>;
 
 /// A tracker's bencoded answer, unless it's not bencode or carries a `failure reason`.
 fn parse_dict<'a>(body: &'a [u8], what: &str) -> anyhow::Result<Dict<'a>> {
-    let Ok((_, mut dict)) = juicy_bencode::parse_bencode_dict(body) else {
+    let Ok((_, mut dict)) = crate::bencode::STRICT.parse_bencode_dict(body) else {
         bail!("{what} is invalid bencode: {}", preview(body));
     };
     if let Some(BencodeItemView::ByteString(reason)) = dict.remove(b"failure reason".as_slice()) {
@@ -343,14 +343,14 @@ mod test {
 
     #[test]
     fn response_peers_and_intervals() {
-        let mut body = b"d8:intervali0e12:min intervali900e5:peers6:".to_vec();
+        let mut body =
+            b"d8:completei513e11:external ip4:\xcb\x00\x71\x0910:incompletei30e8:intervali0e12:min intervali900e5:peers6:"
+                .to_vec();
         body.extend_from_slice(&[10, 0, 0, 1, 0x1a, 0xe1]);
         body.extend_from_slice(b"6:peers618:");
         body.extend_from_slice(&[0; 15]);
         body.extend_from_slice(&[1, 0x1a, 0xe2]);
-        body.extend_from_slice(
-            b"15:warning message2:hi8:completei513e11:external ip4:\xcb\x00\x71\x0910:incompletei30ee",
-        );
+        body.extend_from_slice(b"15:warning message2:hie");
         let response = parse_response(&body).unwrap();
         assert_eq!(
             response,

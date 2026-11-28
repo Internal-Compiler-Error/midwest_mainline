@@ -13,13 +13,14 @@
 //! and hash-verified, so the file is always a subset of what's on disk -- provided the target
 //! files are still the size they were, which `BtClient::add_torrent_resumed` checks.
 
+use crate::bencode::STRICT;
 use crate::feed::{Feed, FeedKey};
 use crate::metadata::build_torrent_file_with;
 use crate::torrent::{Torrent, parse_torrent, swarm_info_hash};
 use crate::torrent_swarm::TorrentSwarmStats;
 use anyhow::{Context, bail};
 use bitvec::prelude::*;
-use juicy_bencode::{BencodeItemView, parse_bencode_dict};
+use juicy_bencode::BencodeItemView;
 use midwest_mainline::types::InfoHash;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -148,7 +149,9 @@ impl ResumeData {
     }
 
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
-        let (_, mut dict) = parse_bencode_dict(bytes).map_err(|e| anyhow::anyhow!("not a bencoded dict: {e:?}"))?;
+        let (_, mut dict) = STRICT
+            .parse_bencode_dict(bytes)
+            .map_err(|e| anyhow::anyhow!("not a bencoded dict: {e:?}"))?;
 
         match dict.remove(b"version".as_slice()) {
             Some(BencodeItemView::Integer(VERSION)) => {}

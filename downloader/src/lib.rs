@@ -1,4 +1,5 @@
 mod announcer;
+mod bencode;
 mod bt_client;
 pub mod check;
 pub mod config;

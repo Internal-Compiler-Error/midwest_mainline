@@ -461,7 +461,9 @@ pub fn parse_torrent(metadata_file: &[u8]) -> anyhow::Result<Torrent> {
     let (v1_hash, raw_info) = raw_info_dict(metadata_file)?;
 
     // the error type has a reference on the input, we don't want that
-    let (_, mut torrent) = juicy_bencode::parse_bencode_dict(metadata_file).map_err(|_| anyhow!("not a valid dict"))?;
+    let (_, mut torrent) = crate::bencode::STRICT
+        .parse_bencode_dict(metadata_file)
+        .map_err(|_| anyhow!("not a valid dict"))?;
     let Some(BencodeItemView::Dictionary(info)) = torrent.remove(b"info".as_slice()) else {
         bail!("info needs to be a dict");
     };
@@ -589,10 +591,12 @@ pub(crate) fn web_seed_urls<'a>(urls: impl IntoIterator<Item = &'a [u8]>) -> Vec
 /// The 20-byte hash a swarm knows the info dict `raw_info` by: SHA-1 for v1 and hybrid
 /// torrents, truncated SHA-256 for v2-only ones (`meta version` 2 and no `pieces`).
 pub fn swarm_info_hash(raw_info: &[u8]) -> InfoHash {
-    let v2_only = juicy_bencode::parse_bencode_dict(raw_info).is_ok_and(|(_, info)| {
-        matches!(info.get(b"meta version".as_slice()), Some(BencodeItemView::Integer(2)))
-            && !info.contains_key(b"pieces".as_slice())
-    });
+    let v2_only = crate::bencode::STRICT
+        .parse_bencode_dict(raw_info)
+        .is_ok_and(|(_, info)| {
+            matches!(info.get(b"meta version".as_slice()), Some(BencodeItemView::Integer(2)))
+                && !info.contains_key(b"pieces".as_slice())
+        });
     if v2_only {
         InfoHash::from_bytes(&Sha256::digest(raw_info)[..20])
     } else {

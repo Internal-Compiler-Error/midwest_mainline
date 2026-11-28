@@ -405,7 +405,7 @@ impl Assembly {
 
 /// Pulls `m.ut_metadata` and `metadata_size` out of a peer's BEP 10 extended handshake.
 fn parse_their_handshake(payload: &[u8]) -> anyhow::Result<(u8, usize)> {
-    let Ok((_, dict)) = juicy_bencode::parse_bencode_dict(payload) else {
+    let Ok((_, dict)) = crate::bencode::PEER.parse_bencode_dict(payload) else {
         bail!("extended handshake isn't a bencoded dict");
     };
     let Some(BencodeItemView::Dictionary(m)) = dict.get(b"m".as_slice()) else {
@@ -438,7 +438,7 @@ enum UtMetadata<'a> {
 
 /// Splits a ut_metadata `data` message into its piece index and raw bytes.
 fn parse_data_message(payload: &[u8]) -> anyhow::Result<UtMetadata<'_>> {
-    let Ok((rest, dict)) = juicy_bencode::parse_bencode_dict(payload) else {
+    let Ok((rest, dict)) = crate::bencode::PEER.parse_bencode_dict(payload) else {
         bail!("not a bencoded dict");
     };
     let Some(BencodeItemView::Integer(msg_type)) = dict.get(b"msg_type".as_slice()) else {
@@ -660,7 +660,7 @@ mod test {
                         if ext.ext_id != their_id {
                             return;
                         }
-                        let Ok((_, dict)) = juicy_bencode::parse_bencode_dict(&ext.payload) else {
+                        let Ok((_, dict)) = crate::bencode::PEER.parse_bencode_dict(&ext.payload) else {
                             continue;
                         };
                         let Some(BencodeItemView::Integer(piece)) = dict.get(b"piece".as_slice()) else {

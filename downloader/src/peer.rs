@@ -620,7 +620,7 @@ impl Peer {
     /// "metadata_size": <n>, ...}`. A malformed or unsupported payload is just ignored, not a
     /// protocol violation worth disconnecting over (this is optional and best-effort).
     fn handle_extended_handshake(&mut self, payload: &[u8]) {
-        let Ok((_, dict)) = juicy_bencode::parse_bencode_dict(payload) else {
+        let Ok((_, dict)) = crate::bencode::PEER.parse_bencode_dict(payload) else {
             return;
         };
         if let Some(BencodeItemView::Dictionary(m)) = dict.get(b"m".as_slice()) {
@@ -1106,7 +1106,7 @@ const PEX_FAMILIES: [(&str, &str, bool); 2] = [("added", "added.f", false), ("ad
 /// "added.f" flags (0 when the sender didn't say). "dropped"/"dropped6" are ignored: PEX is
 /// treated purely as a discovery hint.
 pub(crate) fn parse_pex_message(payload: &[u8]) -> Vec<(SocketAddr, u8)> {
-    let Ok((_, dict)) = juicy_bencode::parse_bencode_dict(payload) else {
+    let Ok((_, dict)) = crate::bencode::PEER.parse_bencode_dict(payload) else {
         return vec![];
     };
     let bytes = |key: &str| match dict.get(key.as_bytes()) {
@@ -1130,7 +1130,7 @@ pub(crate) fn parse_pex_message(payload: &[u8]) -> Vec<(SocketAddr, u8)> {
 /// anything else. We always have the full metadata, so requests are the only message worth
 /// handling.
 pub(crate) fn parse_ut_metadata_request(payload: &[u8]) -> Option<u32> {
-    let (_, dict) = juicy_bencode::parse_bencode_dict(payload).ok()?;
+    let (_, dict) = crate::bencode::PEER.parse_bencode_dict(payload).ok()?;
     let BencodeItemView::Integer(0) = dict.get(b"msg_type".as_slice())? else {
         return None;
     };
@@ -1399,7 +1399,7 @@ mod test {
     #[test]
     fn extended_handshake_is_valid_bencode_with_expected_fields() {
         let payload = build_extended_handshake(12345, false, false, 6881, "203.0.113.9".parse().unwrap());
-        let (remaining, dict) = juicy_bencode::parse_bencode_dict(&payload).unwrap();
+        let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(
             remaining.is_empty(),
             "handshake payload must be exactly one bencoded dict"
@@ -1427,7 +1427,7 @@ mod test {
     #[test]
     fn private_torrent_extended_handshake_omits_ut_pex() {
         let payload = build_extended_handshake(12345, true, true, 6881, "::1".parse().unwrap());
-        let (remaining, dict) = juicy_bencode::parse_bencode_dict(&payload).unwrap();
+        let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
 
         let BencodeItemView::Dictionary(m) = dict.get(b"m".as_slice()).unwrap() else {
@@ -1448,7 +1448,7 @@ mod test {
         let data = [9u8, 8, 7, 6];
         let message = build_ut_metadata_data_message(3, 100, &data);
 
-        let (remaining, dict) = juicy_bencode::parse_bencode_dict(&message).unwrap();
+        let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&message).unwrap();
         // the raw metadata bytes for this piece follow the dict with no framing of their own
         assert_eq!(remaining, &data);
 
@@ -1484,7 +1484,7 @@ mod test {
         let v6: SocketAddr = "[fe80::1]:6882".parse().unwrap();
         let message = build_pex_message(&[(v4, PEX_UTP | PEX_SEED), (v6, 0)]);
 
-        let (remaining, dict) = juicy_bencode::parse_bencode_dict(&message).unwrap();
+        let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&message).unwrap();
         assert!(remaining.is_empty());
         let BencodeItemView::ByteString(flags) = dict.get(b"added.f".as_slice()).unwrap() else {
             panic!("\"added.f\" must be a byte string");
@@ -1519,7 +1519,7 @@ mod test {
         let v4: SocketAddr = "1.2.3.4:6881".parse().unwrap();
         let message = build_pex_message(&[(v4, 0)]);
 
-        let (remaining, dict) = juicy_bencode::parse_bencode_dict(&message).unwrap();
+        let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&message).unwrap();
         assert!(remaining.is_empty());
 
         assert!(dict.contains_key(b"added".as_slice()));

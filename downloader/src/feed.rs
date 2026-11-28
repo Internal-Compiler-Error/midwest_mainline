@@ -7,9 +7,10 @@
 //! newer version turns up the session adds it as a torrent of its own, which follows the key
 //! from then on; the old one keeps seeding until it's removed, marked superseded.
 
+use crate::bencode::STRICT;
 use crate::dht::DhtWatch;
 use anyhow::{bail, ensure};
-use juicy_bencode::{BencodeItemView, parse_bencode_dict};
+use juicy_bencode::BencodeItemView;
 use midwest_mainline::dht::client::DhtClient;
 use midwest_mainline::dht::item::{MutableItem, SigningKey};
 use midwest_mainline::types::InfoHash;
@@ -114,7 +115,7 @@ pub fn item_value(version: &Version) -> Vec<u8> {
 
 /// The version a BEP 46 value names, if it is one
 pub fn parse_item_value(value: &[u8]) -> Option<Version> {
-    let (_, dict) = parse_bencode_dict(value).ok()?;
+    let (_, dict) = STRICT.parse_bencode_dict(value).ok()?;
     let Some(BencodeItemView::ByteString(ih)) = dict.get(b"ih".as_slice()) else {
         return None;
     };
