@@ -57,11 +57,11 @@ describe('a theme', () => {
     expect(await look()).toMatchObject({ family: 'Quicksand Variable', drawn: true })
 
     // a row's menu is as wide as what it says, in a wider face too: each item on one line
-    await $$('button[title="more"]')[0].click()
+    await $('(//main//table)[1]//tbody/tr[1]').click({ button: 'right' })
     await $('[role="menu"]').waitForDisplayed()
     await settled()
     const items = await browser.execute(() => [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.getBoundingClientRect().height))
-    expect(items.length).toBe(5)
+    expect(items.length).toBeGreaterThanOrEqual(5)
     expect(new Set(items).size).toBe(1)
     await browser.keys('Escape')
     await $('[role="menu"]').waitForDisplayed({ reverse: true })

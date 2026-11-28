@@ -42,12 +42,10 @@
 <script lang="ts">
   // The torrents, one a row: what each is, how far along, how fast and how long still.
   // Sortable and arrangeable like any table here (see DataTable).
-  import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical'
   import Pause from '@lucide/svelte/icons/pause'
   import Play from '@lucide/svelte/icons/play'
   import { Button } from '$lib/components/ui/button'
   import * as ContextMenu from '$lib/components/ui/context-menu'
-  import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
   import { sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
   import { REVEAL, humanBytes, rate, wait } from './format'
@@ -95,19 +93,6 @@
   ]
 </script>
 
-<!-- What can be done with a torrent besides pausing it, as the items of either menu a row has:
-     the one its button opens and the one a right click does. -->
-{#snippet operations(t: TorrentRow, Menu: typeof DropdownMenu | typeof ContextMenu)}
-  {#if isKnown(t)}
-    <Menu.Item onclick={() => onreveal(t.id)}>{REVEAL}</Menu.Item>
-    <Menu.Item onclick={() => onmove(t.id)}>Move to…</Menu.Item>
-    <Menu.Item onclick={() => onrecheck(t.id)}>Check files again</Menu.Item>
-    <Menu.Separator />
-  {/if}
-  <Menu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</Menu.Item>
-  <Menu.Item variant="destructive" onclick={() => onremove(t.id, true)}>Remove and delete files</Menu.Item>
-{/snippet}
-
 <DataTable
   name="torrents"
   rows={torrents}
@@ -115,7 +100,7 @@
   {columns}
   selected={selected === null ? null : String(selected)}
   onrow={(t) => onselect(t.id)}
-  actionsWidth={68}
+  actionsWidth={36}
 >
   {#snippet cell(t, col)}
     {#if col.key === 'name'}
@@ -145,7 +130,14 @@
     {:else if t.kind === 'paused'}
       <ContextMenu.Item onclick={() => onunpause(t.id)}>Resume</ContextMenu.Item>
     {/if}
-    {@render operations(t, ContextMenu)}
+    {#if isKnown(t)}
+      <ContextMenu.Item onclick={() => onreveal(t.id)}>{REVEAL}</ContextMenu.Item>
+      <ContextMenu.Item onclick={() => onmove(t.id)}>Move to…</ContextMenu.Item>
+      <ContextMenu.Item onclick={() => onrecheck(t.id)}>Check files again</ContextMenu.Item>
+      <ContextMenu.Separator />
+    {/if}
+    <ContextMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</ContextMenu.Item>
+    <ContextMenu.Item variant="destructive" onclick={() => onremove(t.id, true)}>Remove and delete files</ContextMenu.Item>
   {/snippet}
   {#snippet actions(t)}
     {#if t.kind === 'downloading' || t.kind === 'queued'}
@@ -169,17 +161,5 @@
         }}><Play /></Button
       >
     {/if}
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger onclick={(e) => e.stopPropagation()}>
-        {#snippet child({ props })}
-          <Button {...props} variant="ghost" size="icon-xs" title="more"><EllipsisVertical /></Button>
-        {/snippet}
-      </DropdownMenu.Trigger>
-      <!-- as wide as its longest item, where the component's own width is its trigger's: a
-           small button here, which left the items to wrap -->
-      <DropdownMenu.Content align="end" class="w-max">
-        {@render operations(t, DropdownMenu)}
-      </DropdownMenu.Content>
-    </DropdownMenu.Root>
   {/snippet}
 </DataTable>

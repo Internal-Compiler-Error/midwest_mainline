@@ -11,7 +11,7 @@ const FAR = '/Volumes/An External Drive With A Long Name/Films/Of The Kind That 
 describe('moving a torrent', () => {
   it("asks for a folder from the row's menu, starting where its files are, and moves them there", async () => {
     await open(state({ torrents: [downloading(1, 'a.iso', { completed: true })], picked: '/Volumes/Archive' }))
-    await $('button[title="more"]').click()
+    await $('(//main//table)[1]//tbody/tr[1]').click({ button: 'right' })
     await $('[role="menuitem"]*=Move to').click()
     await browser.waitUntil(async () => (await calls('move_torrent')).length > 0)
     expect(await calls('choose')).toEqual([{ kind: 'folder', start: '/Users/someone/Downloads' }])
