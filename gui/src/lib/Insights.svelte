@@ -45,11 +45,23 @@
   // -- throughput, five minutes of one-second points
   let throughput = $derived.by((): Option => {
     const t = insights.rates.map((p) => p.t * 1000)
+    // With nothing moving the axis would run from 0 to 1 B/s, its ticks fractions of a byte
+    // that all read "0 B/s" or "1 B/s". It goes to a kibibyte at the least, which also keeps
+    // a trickle of a few bytes from being drawn as a mountain.
+    const peak = insights.rates.reduce((most, p) => Math.max(most, p.down, p.up), 0)
     return base({
       tooltip: { trigger: 'axis', valueFormatter: (v) => rate(Number(v)) },
       legend: { top: 0, right: 0, icon: 'circle' },
-      xAxis: { type: 'time', axisLabel: { formatter: '{HH}:{mm}:{ss}' }, splitLine: { show: false } },
-      yAxis: { type: 'value', axisLabel: { formatter: rateTick }, splitNumber: 3 },
+      // as many times as fit: the labels are wide, and ran into each other in a narrow panel
+      xAxis: { type: 'time', axisLabel: { formatter: '{HH}:{mm}:{ss}', hideOverlap: true }, splitLine: { show: false } },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        // in quarters of the kibibyte, so the top tick is the top of the axis
+        ...(peak < 1024 ? { max: 1024, interval: 256 } : {}),
+        axisLabel: { formatter: rateTick },
+        splitNumber: 3,
+      },
       series: [area('down', insights.rates.map((p, i) => [t[i], p.down])), area('up', insights.rates.map((p, i) => [t[i], p.up]))],
     })
   })
