@@ -76,8 +76,9 @@ export function layoutProblems(root: string, { overlay = false } = {}): Promise<
       const style = getComputedStyle(el)
       if (style.display === 'none' || style.visibility === 'hidden' || style.display === 'inline') continue
       if (el instanceof HTMLInputElement || el instanceof SVGElement) continue
-      // a switch's knob slides past the edge of its own button; that's how it's drawn
-      if (el.closest('[role="switch"]')) continue
+      // a switch's knob slides past the edge of its own button, and a checkbox's clickable
+      // area is larger than its box; that's how they're drawn
+      if (el.closest('[role="switch"], [data-slot="switch"], [role="checkbox"]')) continue
       if (el.scrollWidth > el.clientWidth + 1 && !clips(el, 'overflowX')) {
         problems.push(`${name(el)} is ${el.scrollWidth - el.clientWidth}px wider than its box and spills sideways`)
       }

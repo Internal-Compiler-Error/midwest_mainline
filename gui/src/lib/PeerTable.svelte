@@ -149,7 +149,13 @@
         title={onpeer && 'show this peer in Traces'}
         onclick={() => onpeer?.(peer.addr)}
       >
-        <Table.Cell class="truncate font-mono select-text" title={peer.addr}>{peer.addr}</Table.Cell>
+        <!-- IPv4 addresses line up at the colon: the address right-aligned in room for the
+             longest one, so the ports make a column of their own. An IPv6 address is far
+             longer and starts at the left. -->
+        <Table.Cell class="truncate font-mono select-text" title={peer.addr}>
+          {@const v4 = /^(\d+\.\d+\.\d+\.\d+)(:\d+)$/.exec(peer.addr)}
+          {#if v4}<span class="inline-block w-[15ch] text-right">{v4[1]}</span>{v4[2]}{:else}{peer.addr}{/if}
+        </Table.Cell>
         <Table.Cell class="truncate" title={peer.client}>{peer.client}</Table.Cell>
         <Table.Cell class="text-right tabular-nums"><Num value={peer.progress * 100} format={percent} /></Table.Cell>
         <Table.Cell class="text-right tabular-nums" title="{humanBytes(peer.downloaded)} in total">

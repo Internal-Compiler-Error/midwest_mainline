@@ -22,7 +22,8 @@
   )
 </script>
 
-<span class="ml-auto flex gap-4 text-xs text-muted-foreground tabular-nums">
+<!-- its items wrap too, each kept whole, for a window too narrow for them in a row -->
+<span class="ml-auto flex flex-wrap justify-end gap-x-4 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
   <span>↓ <Num value={status.download_bps} format={rate} /> ↑ <Num value={status.upload_bps} format={rate} /></span>
   {#if status.interface}
     {#if status.interface.up}

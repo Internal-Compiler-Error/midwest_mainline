@@ -25,3 +25,4 @@ dist-ssr
 
 # scratch end-to-end specs (see e2e/README.md)
 e2e/zz-*.spec.ts
+*.scratch.ts

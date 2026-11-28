@@ -38,6 +38,10 @@ jobs:
         pnpm install --frozen-lockfile
         pnpm check
         pnpm build
+    # the page against a fake backend, in headless Chrome (gui/ui-tests)
+    - name: Page tests
+      working-directory: gui
+      run: pnpm test:ui
     - name: Build
       run: cargo build --workspace --all-targets
     - name: Run tests

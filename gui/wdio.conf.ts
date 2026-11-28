@@ -21,6 +21,8 @@ if (!process.env.E2E_HOME) {
       dht: false,
       utp: false,
       port_mapping: false,
+      // the specs' stand-in peers speak the plain handshake
+      encryption: 'disabled',
     }),
   )
   process.env.E2E_HOME = home

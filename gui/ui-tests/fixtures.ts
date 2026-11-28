@@ -1,0 +1,108 @@
+// States to show the page: every field the page reads, with plain values a spec overrides.
+import type { Peer, Settings, Status, Tracker, TorrentRow } from '../src/lib/api'
+import type { State } from './backend'
+
+type Running = Extract<TorrentRow, { kind: 'downloading' }>
+
+export const settings: Settings = {
+  listen_port: 6881,
+  download_dir: '/Users/someone/Downloads',
+  dht: true,
+  dht_read_only: false,
+  max_peers_per_torrent: 0,
+  download_limit: 0,
+  upload_limit: 0,
+  seed_ratio_limit: 0,
+  encryption: 'prefer',
+  utp: true,
+  port_mapping: true,
+  max_active_downloads: 0,
+  interface: null,
+  proxy: null,
+}
+
+export const status: Status = {
+  download_bps: 0,
+  upload_bps: 0,
+  dht_nodes: 412,
+  listen_port: 6881,
+  port_mapping: 'mapped',
+  external_ip: '203.0.113.7',
+  interface: null,
+  proxy: null,
+}
+
+export function state(over: Partial<State> = {}): State {
+  return {
+    torrents: [],
+    status,
+    settings,
+    interfaces: [
+      { name: 'en0', addresses: ['192.168.1.20'] },
+      { name: 'utun4', addresses: ['10.2.0.2'] },
+    ],
+    shown: [],
+    picked: null,
+    ...over,
+  }
+}
+
+export function peer(addr: string, over: Partial<Peer> = {}): Peer {
+  return {
+    addr,
+    client: 'qBittorrent 5.1.2',
+    progress: 0.42,
+    downloaded: 12_345_678,
+    uploaded: 2_345_678,
+    download_bps: 1_234_567,
+    upload_bps: 23_456,
+    choked_us: false,
+    choked_them: true,
+    interested_us: false,
+    interested_them: true,
+    encrypted: true,
+    utp: false,
+    ...over,
+  }
+}
+
+export function tracker(url: string, over: Partial<Tracker> = {}): Tracker {
+  return {
+    url,
+    state: 'working',
+    error: null,
+    peers: 50,
+    next_announce_secs: 1700,
+    seeders: 120,
+    leechers: 30,
+    downloaded: 4000,
+    ...over,
+  }
+}
+
+export function downloading(id: number, name: string, over: Partial<Running> = {}): Running {
+  return {
+    id,
+    kind: 'downloading',
+    info_hash: id.toString(16).padStart(40, '0'),
+    name,
+    root: '/Users/someone/Downloads',
+    files: [{ path: name, size: 1_500_000_000, selected: true, pad: false }],
+    total_size: 1_500_000_000,
+    downloaded: 600_000_000,
+    wasted: 1_000_000,
+    uploaded: 50_000_000,
+    left: 900_000_000,
+    verified_pieces: 1200,
+    total_pieces: 3000,
+    completed: false,
+    download_bps: 12_345_678,
+    upload_bps: 345_678,
+    peers: [],
+    sequential: false,
+    super_seed: false,
+    trackers: [],
+    feed: null,
+    ...over,
+  }
+}

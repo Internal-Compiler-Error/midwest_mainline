@@ -40,8 +40,10 @@ dialog. A spec for anything with rows, columns or a dialog should run it at each
 - Each spec file gets a fresh app; `beforeEach(reset)` gives each test an empty session.
 - Native dialogs (the file and folder pickers) can't be driven. Add torrents with
   `invoke('add_torrent_asking', …)`, which is where the pickers lead anyway.
-- A spec named `zz-*.spec.ts` is scratch: ignored by git and left out of a full run. Run it
+- A file named `*.scratch.ts` is scratch: ignored by git and left out of a full run. Run it
   by name with `--spec`. `browser.saveScreenshot` in one is the quick way to look at a view
   at an odd size.
+- A state that's hard to bring about for real (hundreds of peers, a tracker's odd answer)
+  belongs in the page tests, `../ui-tests`, which fake the backend.
 - The app's window is kept on top while tests run. WebKit stops painting a covered window,
   and a page that isn't painting never shows what a test waits for.

@@ -274,7 +274,9 @@
     </Resizable.Pane>
   </Resizable.PaneGroup>
 
-  <footer class="flex items-center gap-3 border-t bg-card px-3 py-1">
+  <!-- wraps: in a narrow window the status doesn't fit beside the pane buttons, and takes a
+       line of its own rather than running out of the window -->
+  <footer class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t bg-card px-3 py-1">
     {#each PANES as [id, label] (id)}
       <Button variant={pane === id ? 'secondary' : 'ghost'} size="xs" aria-pressed={pane === id} onclick={() => (pane = pane === id ? null : id)}>
         {label}
