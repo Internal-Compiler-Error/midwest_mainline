@@ -286,7 +286,7 @@ impl TorrentSwarm {
                 let addr = self.peers[idx].remote_addr;
                 self.emit_pick(idx, piece, rate_scale);
                 let in_flight = InFlight::new(&self.torrent, piece, addr, addr);
-                *in_flight_bytes += in_flight.buf.len();
+                *in_flight_bytes += in_flight.size();
                 self.in_flight.start(piece, in_flight);
                 assigned = true;
                 tracing::debug!(

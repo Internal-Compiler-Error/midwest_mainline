@@ -203,13 +203,29 @@ impl Torrent {
     /// hash and, once its file's piece layer is known, its Merkle hash. A v2-only piece whose
     /// file's piece layer isn't known yet can't be checked, and fails.
     pub fn valid_piece(&self, piece: u32, data: &[u8]) -> bool {
+        self.valid_blocks(piece, &data.chunks(merkle::BLOCK).collect::<Vec<_>>())
+    }
+
+    /// `valid_piece` of a piece that comes as its 16 KiB blocks, the last one possibly short,
+    /// as they arrived: nothing is put together to hash it.
+    pub fn valid_blocks<B: AsRef<[u8]>>(&self, piece: u32, blocks: &[B]) -> bool {
+        let size: usize = blocks.iter().map(|block| block.as_ref().len()).sum();
         let v2_valid = |(expected, len, leaves): (Hash, usize, usize)| {
-            data.len() >= len && merkle::data_root(&data[..len], leaves) == expected
+            // the blocks of the first `len` bytes, the last of them cut off there
+            let data = blocks.iter().enumerate().map_while(|(i, block)| {
+                let (start, block) = (i * merkle::BLOCK, block.as_ref());
+                (start < len).then(|| &block[..block.len().min(len - start)])
+            });
+            size >= len && merkle::blocks_root(data, leaves) == expected
         };
         if self.v2_only() {
             return self.v2_piece_hash(piece).is_some_and(v2_valid);
         }
-        if *Sha1::digest(data) != self.pieces[piece as usize] {
+        let mut sha1 = Sha1::new();
+        for block in blocks {
+            sha1.update(block.as_ref());
+        }
+        if *sha1.finalize() != self.pieces[piece as usize] {
             return false;
         }
         // data can't be forged to pass SHA-1, so a v2 mismatch here is the torrent's fault,

@@ -116,20 +116,20 @@ impl TorrentSwarm {
     }
 
     /// Hashes the piece and writes it if it's good, on the blocking pool: neither belongs on
-    /// this loop, where a slow disk would hold up every peer. The buffer is hashed before it's
-    /// written, so nothing is read back. `piece_done` takes it from there.
-    fn piece_assembled(&mut self, piece: u32, in_flight: InFlight) {
+    /// this loop, where a slow disk would hold up every peer. The blocks are hashed before
+    /// they're written, so nothing is read back. `piece_done` takes it from there.
+    fn piece_assembled(&mut self, piece: u32, mut in_flight: InFlight) {
         self.hashing.insert(piece);
         let senders = in_flight.senders();
         let torrent = self.torrent.clone();
         let storage = self.storage.clone();
         let events = self.events_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let buf = in_flight.buf;
+            let blocks = in_flight.take_blocks();
             let outcome = tracing::info_span!(parent: &in_flight.span, "piece.check", piece).in_scope(|| {
-                if torrent.valid_piece(piece, &buf) {
+                if torrent.valid_blocks(piece, &blocks) {
                     storage
-                        .write_piece(piece, &buf)
+                        .write_blocks(piece, &blocks)
                         .map(|()| true)
                         .map_err(|e| format!("{e:#}"))
                 } else {

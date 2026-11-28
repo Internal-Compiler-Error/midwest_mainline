@@ -866,3 +866,29 @@ count of the peers whose `downloaded` moved showed 16 active, 13 of them under 1
   the Ubuntu ISO (256 KiB pieces). Nothing was measured on macOS.
 - `examples/probe.rs` prints the count of peers that delivered since the last line
   ("active"), which is what showed it.
+
+# An in-flight piece is its blocks as they arrived, 2026-11-28
+At 230 MiB/s on 8 MiB pieces the client peaked at 854 MiB resident. heaptrack: 545 MiB of a
+601 MiB heap peak was `InFlight::new`'s `vec![0; piece size]`, 68 of them alive (64 in
+flight, ~4 being hashed and written). Each was allocated whole before its first block, and
+glibc made the whole of it resident: it keeps freed buffers of that size and zeroes a
+recycled one in full. Most were mostly empty, since a slow peer's piece sits part filled
+for a long time.
+
+- `InFlight` holds `Vec<Option<Bytes>>`, each block the slice of its connection's read
+  buffer it arrived as: no buffer for the piece, and no copy into one. A block that came
+  short of its place (the last before padding) is filled out with zeros; padding blocks are
+  made of a static block of zeros at the end.
+- `Torrent::valid_blocks` hashes them in order (SHA-1 fed block by block; the v2 tree's
+  leaves are 16 KiB blocks anyway), and `TorrentStorage::write_blocks` writes them with
+  `pwritev`, one call per file the piece lies in, `MAX_VECTORED` buffers at a time.
+  `valid_piece` goes through `valid_blocks`, so its tests cover both.
+- `pwritev` is `rustix`'s: std's `FileExt::write_vectored_at` is unstable (#89517), and
+  tokio's `File::write_vectored` copies the buffers together and writes at the cursor.
+  A Unix-only dependency; the crate is Unix-only elsewhere too (`FileExt`, symlinks, paths
+  in resume files).
+- Same torrent, 30 s: 237-261 MiB/s as before; peak RSS 465 MiB (was 854), heap peak
+  360 MiB (was 601), 340 MiB of it the read buffers the blocks live in. The budget still
+  counts a piece at its full size, so it bounds what can arrive, not what has.
+- Tried first: an anonymous mapping per piece buffer, pages handed out on first write.
+  306 MiB peak RSS, but a copy per block remains and it's an allocator workaround.

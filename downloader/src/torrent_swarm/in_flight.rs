@@ -4,6 +4,7 @@
 use crate::settings::BLOCK_SIZE;
 use crate::torrent::Torrent;
 use crate::wire::{BlockRef, Piece};
+use bytes::Bytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::net::SocketAddr;
@@ -66,7 +67,12 @@ const PADDING: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(std::net:
 /// (see `schedule`) several race for it, and each block records who delivered it so a
 /// failed hash can still convict a lone sender.
 pub(super) struct InFlight {
-    pub(super) buf: Vec<u8>,
+    /// The blocks that have arrived, each as it came off its connection: the piece takes the
+    /// memory of what's in, not of its size, and nothing is copied into place. A block of
+    /// nothing but padding has none, being zeros.
+    blocks: Vec<Option<Bytes>>,
+    /// the piece's length
+    size: usize,
     /// where the piece ends as peers see it (`Torrent::wire_piece_len`); a request never runs
     /// past it
     wire_len: usize,
@@ -94,8 +100,8 @@ pub(super) enum Stored {
 
 impl InFlight {
     /// `piece`, claimed by `claimant` to request front to back; `shown_as` names the claimant in
-    /// the traces. Blocks that are nothing but padding are in already: the buffer starts out
-    /// zeroed, so there's nothing to request.
+    /// the traces. Blocks that are nothing but padding are in already: they're zeros, so there's
+    /// nothing to request.
     pub(super) fn new(torrent: &Torrent, piece: u32, claimant: SocketAddr, shown_as: impl Display) -> Self {
         let size = torrent.nth_piece_size(piece).expect("piece index in range");
         let mut received = vec![None; size.div_ceil(BLOCK_SIZE)];
@@ -113,7 +119,8 @@ impl InFlight {
         }
         let left = received.iter().filter(|r| r.is_none()).count();
         Self {
-            buf: vec![0u8; size],
+            blocks: vec![None; received.len()],
+            size,
             wire_len: torrent.wire_piece_len(piece).expect("piece index in range"),
             received,
             left,
@@ -146,7 +153,7 @@ impl InFlight {
     pub(super) fn missing_span(&self, piece_offset: u64) -> Option<(u64, u64)> {
         let first = self.received.iter().position(Option::is_none)?;
         let last = self.received.iter().rposition(Option::is_none)?;
-        let end = ((last + 1) * BLOCK_SIZE).min(self.buf.len());
+        let end = ((last + 1) * BLOCK_SIZE).min(self.size);
         Some((piece_offset + (first * BLOCK_SIZE) as u64, piece_offset + end as u64))
     }
 
@@ -239,25 +246,58 @@ impl InFlight {
     /// before anything is copied.
     pub(super) fn store(&mut self, from: SocketAddr, block: &Piece) -> Stored {
         let begin = block.begin as usize;
-        let end = begin + block.data.len();
-        if end > self.buf.len() || !begin.is_multiple_of(BLOCK_SIZE) {
+        let n = begin / BLOCK_SIZE;
+        if !begin.is_multiple_of(BLOCK_SIZE) || n >= self.received.len() {
             return Stored::Malformed;
         }
-        let slot = &mut self.received[begin / BLOCK_SIZE];
+        let len = self.block_len(n);
+        if block.data.len() > len {
+            return Stored::Malformed;
+        }
+        let slot = &mut self.received[n];
         match *slot {
             Some(PADDING) => return Stored::Padding,
             Some(_) => return Stored::Duplicate,
             None => *slot = Some(from),
         }
         self.left -= 1;
-        let (n, blocks) = (begin / BLOCK_SIZE, self.received.len());
+        let blocks = self.received.len();
         for claim in self.claims.values_mut() {
             if claim.ahead(n, blocks) || claim.retry.contains(&n) {
                 claim.unrequested -= 1;
             }
         }
-        self.buf[begin..end].copy_from_slice(&block.data);
+        self.blocks[n] = Some(if block.data.len() == len {
+            block.data.clone()
+        } else {
+            // short of its place: the last block before padding, which follows as zeros
+            let mut padded = Vec::with_capacity(len);
+            padded.extend_from_slice(&block.data);
+            padded.resize(len, 0);
+            padded.into()
+        });
         Stored::Added { blocks_left: self.left }
+    }
+
+    /// How long block `n` is: a whole one, but for the piece's last.
+    fn block_len(&self, n: usize) -> usize {
+        (self.size - n * BLOCK_SIZE).min(BLOCK_SIZE)
+    }
+
+    pub(super) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The piece's blocks in order, every one in and as long as its place: what's hashed and
+    /// written once the last has arrived. Leaves none behind.
+    pub(super) fn take_blocks(&mut self) -> Vec<Bytes> {
+        static ZEROS: [u8; BLOCK_SIZE] = [0; BLOCK_SIZE];
+        let blocks = std::mem::take(&mut self.blocks);
+        blocks
+            .into_iter()
+            .enumerate()
+            .map(|(n, block)| block.unwrap_or_else(|| Bytes::from_static(&ZEROS[..self.block_len(n)])))
+            .collect()
     }
 
     /// Everyone who delivered a block of it.
@@ -307,7 +347,7 @@ impl InFlightPieces {
 
     /// The bytes of every piece in flight.
     pub(super) fn bytes(&self) -> usize {
-        self.pieces.values().map(|f| f.buf.len()).sum()
+        self.pieces.values().map(|f| f.size).sum()
     }
 
     fn hold(&mut self, claimant: SocketAddr, piece: u32, unrequested: usize) {
@@ -468,6 +508,54 @@ impl InFlightPieces {
 mod test {
     use super::super::test_support::{PIECE, single_file_torrent};
     use super::*;
+
+    fn piece_block(begin: usize, data: Vec<u8>) -> Piece {
+        Piece {
+            index: 0,
+            begin: begin as u32,
+            data: data.into(),
+        }
+    }
+
+    /// The blocks come back in order whatever order they arrived in, each as long as its
+    /// place: one that came short is filled out with zeros, one that's too long is refused,
+    /// and the last is as long as what's left of the piece.
+    #[test]
+    fn the_blocks_of_a_finished_piece_are_the_piece() {
+        let torrent = single_file_torrent();
+        let peer = addr(1);
+        let mut piece = InFlight::new(&torrent, 0, peer, peer);
+        let last = PIECE - 2 * BLOCK_SIZE;
+        assert_eq!(
+            piece.store(peer, &piece_block(0, vec![1; BLOCK_SIZE + 1])),
+            Stored::Malformed
+        );
+        assert_eq!(
+            piece.store(peer, &piece_block(3 * BLOCK_SIZE, vec![1; 1])),
+            Stored::Malformed
+        );
+        assert_eq!(
+            piece.store(peer, &piece_block(2 * BLOCK_SIZE, vec![3; last])),
+            Stored::Added { blocks_left: 2 }
+        );
+        assert_eq!(
+            piece.store(peer, &piece_block(0, vec![1; BLOCK_SIZE])),
+            Stored::Added { blocks_left: 1 }
+        );
+        assert_eq!(
+            piece.store(peer, &piece_block(0, vec![9; BLOCK_SIZE])),
+            Stored::Duplicate
+        );
+        assert_eq!(
+            piece.store(peer, &piece_block(BLOCK_SIZE, vec![2; 100])),
+            Stored::Added { blocks_left: 0 }
+        );
+        let blocks = piece.take_blocks();
+        let mut second = vec![2; 100];
+        second.resize(BLOCK_SIZE, 0);
+        assert_eq!(blocks, [vec![1; BLOCK_SIZE], second, vec![3; last]]);
+        assert_eq!(blocks.iter().map(|block| block.len()).sum::<usize>(), PIECE);
+    }
 
     fn addr(n: u8) -> SocketAddr {
         SocketAddr::from(([10, 0, 0, n], 6881))

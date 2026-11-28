@@ -49,8 +49,20 @@ fn root(mut layer: Vec<Hash>, mut width: usize, mut pad: Hash) -> Hash {
 
 /// The root of the tree over `data`'s 16 KiB blocks, `leaves` wide (a power of two covering
 /// them all); leaves past the data are zero hashes, not hashes of zeros.
+#[cfg(test)]
 pub fn data_root(data: &[u8], leaves: usize) -> Hash {
-    root(self::leaves(data), leaves, [0; 32])
+    blocks_root(data.chunks(BLOCK), leaves)
+}
+
+/// The root of the tree over data that comes as its 16 KiB blocks, the last one possibly
+/// short, `leaves` wide (a power of two covering them all); leaves past the data are zero
+/// hashes, not hashes of zeros.
+pub fn blocks_root<'a>(blocks: impl Iterator<Item = &'a [u8]>, leaves: usize) -> Hash {
+    root(
+        blocks.map(|block| Sha256::digest(block).into()).collect(),
+        leaves,
+        [0; 32],
+    )
 }
 
 /// The leaves a file of `len` bytes needs under its root: a power of two, at least one.

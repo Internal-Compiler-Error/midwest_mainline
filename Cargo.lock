@@ -1379,6 +1379,7 @@ dependencies = [
  "rayon",
  "reqwest",
  "rlimit",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",

@@ -2,6 +2,7 @@ use crate::torrent::Torrent;
 use anyhow::{Context, anyhow};
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::IoSlice;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -176,22 +177,39 @@ impl TorrentStorage {
     }
 
     /// Writes a whole piece; `data` must be exactly the piece's size.
+    #[cfg(test)]
     pub fn write_piece(&self, piece: u32, data: &[u8]) -> anyhow::Result<()> {
+        self.write_blocks(piece, &[data])
+    }
+
+    /// Writes a whole piece that comes in several parts, in order, which together must be
+    /// exactly the piece's size: one vectored write per file it lies in, with nothing copied
+    /// together first.
+    pub fn write_blocks<B: AsRef<[u8]>>(&self, piece: u32, blocks: &[B]) -> anyhow::Result<()> {
         let range = self.piece_range(piece)?;
-        if data.len() as u64 != range.end - range.start {
-            anyhow::bail!(
-                "{} bytes for piece {piece}, which is {}",
-                data.len(),
-                range.end - range.start
-            );
+        let size: u64 = blocks.iter().map(|block| block.as_ref().len() as u64).sum();
+        if size != range.end - range.start {
+            anyhow::bail!("{size} bytes for piece {piece}, which is {}", range.end - range.start);
         }
-        let mut at = 0;
+        let mut blocks = blocks.iter().map(AsRef::as_ref);
+        // what's left to write of the block the last file ended in
+        let mut block: &[u8] = &[];
         for (file, within) in self.torrent.file_segments(range) {
-            let len = (within.end - within.start) as usize;
-            if let Some(file) = self.files.get(&self.torrent, file)? {
-                file.write_all_at(&data[at..at + len], within.start)?;
+            let mut left = (within.end - within.start) as usize;
+            let mut parts = vec![];
+            while left > 0 {
+                if block.is_empty() {
+                    block = blocks.next().expect("the blocks are as long as the piece");
+                    continue;
+                }
+                let (part, rest) = block.split_at(block.len().min(left));
+                parts.push(IoSlice::new(part));
+                left -= part.len();
+                block = rest;
             }
-            at += len;
+            if let Some(file) = self.files.get(&self.torrent, file)? {
+                write_all_vectored_at(&file, &mut parts, within.start)?;
+            }
         }
         Ok(())
     }
@@ -225,6 +243,26 @@ impl TorrentStorage {
         }
         Ok(buf.into_boxed_slice())
     }
+}
+
+/// Buffers in one vectored write: systems take 1024 (`IOV_MAX`), and a piece of 32 MiB is
+/// 2048 blocks.
+const MAX_VECTORED: usize = 512;
+
+/// `write_all_at` for a list of buffers: `pwritev` until all of them are written.
+fn write_all_vectored_at(file: &File, mut parts: &mut [IoSlice<'_>], mut offset: u64) -> std::io::Result<()> {
+    while !parts.is_empty() {
+        match rustix::io::pwritev(file, &parts[..parts.len().min(MAX_VECTORED)], offset) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                offset += written as u64;
+                IoSlice::advance_slices(&mut parts, written);
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 /// How `relocate` got a torrent's data to its new folder.
@@ -815,5 +853,44 @@ mod test {
 
     fn bench_storage(torrent: &Arc<Torrent>, dir: &std::path::Path) -> TorrentStorage {
         TorrentStorage::new(torrent.clone(), dir)
+    }
+
+    /// A piece handed over in parts that end nowhere near the files' ends lands as the same
+    /// bytes one buffer would have, in every file it lies in.
+    #[test]
+    fn a_piece_written_in_parts_is_the_piece() {
+        let storage = storage("vectored");
+        // piece 0 is file one's 10 bytes and 6 of file two's; piece 1 is 16 more of file two's
+        storage.write_blocks(0, &[&[1u8; 3][..], &[2; 9], &[3; 4]]).unwrap();
+        storage.write_blocks(1, &[vec![4u8; 16]]).unwrap();
+        let mut expected = vec![1u8; 3];
+        expected.extend([2; 9]);
+        expected.extend([3; 4]);
+        assert_eq!(*storage.read_piece(0).unwrap(), expected);
+        assert_eq!(*storage.read_piece(1).unwrap(), [4; 16]);
+        assert!(
+            storage.write_blocks(0, &[&[0u8; 8][..], &[0; 7]]).is_err(),
+            "a byte short"
+        );
+    }
+
+    /// More buffers than one vectored write takes are all written, in order.
+    #[test]
+    fn more_buffers_than_one_vectored_write_takes() {
+        let bytes: Vec<u8> = (0..3 * MAX_VECTORED + 7).map(|i| i as u8).collect();
+        let mut parts: Vec<IoSlice> = bytes.chunks(1).map(IoSlice::new).collect();
+        let path = std::env::temp_dir().join(format!("downloader-vectored-{}", std::process::id()));
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        write_all_vectored_at(&file, &mut parts, 5).unwrap();
+        let mut back = vec![0u8; bytes.len()];
+        file.read_exact_at(&mut back, 5).unwrap();
+        assert_eq!(back, bytes);
+        std::fs::remove_file(path).unwrap();
     }
 }
