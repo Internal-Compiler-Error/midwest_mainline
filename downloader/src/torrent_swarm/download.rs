@@ -181,6 +181,11 @@ impl TorrentSwarm {
             // one piece fewer to want it for, and perhaps none: the same count as a pass
             // over its bitfield would give, without one per peer per piece
             if wanted && peer.they_have(piece) {
+                debug_assert!(
+                    peer.of_interest > 0,
+                    "{} wasn't counted for piece {piece}",
+                    peer.remote_addr
+                );
                 peer.of_interest = peer.of_interest.saturating_sub(1);
             }
             peer.follow_interest()
@@ -325,6 +330,40 @@ mod test {
         };
         tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap();
         assert_eq!(said, [true, false]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The swarm looks the piece up in its own bitfields to see whether it's wanted, which a
+    /// piece that doesn't exist must never get as far as.
+    #[tokio::test]
+    async fn a_have_for_a_piece_that_doesnt_exist_costs_the_peer_its_connection_and_nothing_else() {
+        let (swarm, handle, path) = swarm("have-out-of-range");
+        let mut stats = handle.stats();
+        tokio::spawn(swarm.work_loop());
+
+        let mut liar = fake_peer(&handle, "10.0.0.1:6881").await;
+        open_with(&mut liar, 0).await;
+        liar.send(BtMessage::Have(crate::wire::Have { checked: 9 }))
+            .await
+            .unwrap();
+        let gone = async { while let Some(Ok(_)) = liar.next().await {} };
+        tokio::time::timeout(Duration::from_secs(10), gone).await.unwrap();
+
+        let mut seeder = fake_peer(&handle, "10.0.0.2:6881").await;
+        open_as_seeder(&mut seeder).await;
+        let serving = async {
+            loop {
+                match seeder.next().await {
+                    Some(Ok(BtMessage::Request(req))) => seeder.send(block(req)).await.unwrap(),
+                    Some(Ok(_)) => {}
+                    other => panic!("peer socket ended: {other:?}"),
+                }
+            }
+        };
+        tokio::select! {
+            _ = wait_until_complete(&mut stats) => {}
+            _ = serving => {}
+        }
         let _ = std::fs::remove_file(path);
     }
 

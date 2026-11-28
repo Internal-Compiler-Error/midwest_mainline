@@ -60,6 +60,8 @@ impl TorrentSwarm {
                 }
             }
         }
+        // a Have the peer refused (see `Peer::apply`) names no piece of this torrent
+        let new_piece = new_piece.filter(|_| applied.is_ok());
         // before anything is asked of the peer below: a request comes after the interest
         let wanted = |p: usize| self.stat.wanted[p] && !self.stat.verified[p];
         if new_piece.is_some_and(|p| wanted(p as usize)) {
