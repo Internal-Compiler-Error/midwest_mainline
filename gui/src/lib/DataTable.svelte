@@ -18,11 +18,13 @@
 <script lang="ts" generics="T">
   // A table of live rows: click a header to sort by it (again to flip, once more for no sort), drag a header's right
   // edge to resize the column (the arrow keys move it too), drag the header itself to put the
-  // column somewhere else (Alt with the arrow keys does too). A table with a `name` keeps
-  // its columns' order and widths from one run to the next. The figures are live; the order
-  // is only re-sorted on the shared slow beat (see clock.svelte.ts), so a sort by something
-  // that changes doesn't reshuffle the rows under the pointer on every poll.
+  // column somewhere else (Alt with the arrow keys does too), right-click the headers to
+  // have the columns back as they came. A table with a `name` keeps its columns' order and
+  // widths from one run to the next. The figures are live; the order is only re-sorted on
+  // the shared slow beat (see clock.svelte.ts), so a sort by something that changes doesn't
+  // reshuffle the rows under the pointer on every poll.
   import { untrack, type Snippet } from 'svelte'
+  import * as ContextMenu from '$lib/components/ui/context-menu'
   import * as Table from '$lib/components/ui/table'
   import { clock } from './clock.svelte'
 
@@ -77,6 +79,12 @@
     }
   }
   let columns = $state(untrack(arranged))
+
+  /// whether the columns are in the order and of the widths the table came with
+  let asGiven = $derived(columns.every((c, i) => c.key === initial[i]?.key && c.width === initial[i].width))
+  function restore() {
+    columns = initial.map((c) => ({ ...c }))
+  }
 
   let sortKey = $state<string | null>(untrack(() => remembered().sortKey ?? null))
   let descending = $state(untrack(() => remembered().descending ?? true))
@@ -330,60 +338,71 @@
 
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
 <div bind:clientWidth={room} style={carried}>
-  <Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
-    <Table.Header>
-      <Table.Row>
-        {#each columns as col (col.key)}
-          <Table.Head
-            class={['relative select-none', col.right && 'text-right', moving === col.key && 'bg-muted/60 *:opacity-30']}
-            style="width: {col.width * stretch}px; {placed(col)}"
-            title={col.title}
-            aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
-            onpointerdown={(e: PointerEvent) => grab(e, col)}
-          >
-            <!-- room on the right for the divider, so a right-aligned label doesn't sit under it -->
-            <button
-              type="button"
-              class={['max-w-full truncate align-bottom', moving === null && 'cursor-pointer', col.right && 'pr-2']}
-              onclick={() => dropped || sortBy(col)}
-              onkeydown={(e) => headerKey(e, col)}
-            >
-              {col.label}
-              {#if sortKey === col.key}<span class="text-muted-foreground">{descending ? '▼' : '▲'}</span>{/if}
-            </button>
-          <!-- a visible divider, wider than it looks so it's easy to grab; the arrow keys move
-               it too. A focusable separator is a widget (ARIA's window splitter), which
-               Svelte's checks don't know -->
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-          <span
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="{col.label} column width"
-            aria-valuenow={col.width}
-            aria-valuemin={MIN_WIDTH}
-            tabindex={0}
-            class={[
-              'absolute top-1 right-0 bottom-1 w-2 cursor-col-resize border-r-2 outline-none hover:border-primary focus-visible:border-primary',
-              resizing === col.key ? 'border-primary' : 'border-border',
-            ]}
-            onpointerdown={(e) => resize(e, col)}
-            onkeydown={(e) => nudge(e, col)}
-          ></span>
-        </Table.Head>
-      {/each}
-    </Table.Row>
-  </Table.Header>
-  <Table.Body>
-    {#each shown as row (rowKey(row))}
-      <Table.Row class={onrow && 'cursor-pointer'} title={onrow && rowTitle} onclick={() => onrow?.(row)}>
-        {#each columns as col (col.key)}
-          <!-- a carried column's own cells go faint: they mark where it would land -->
-          <Table.Cell class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/60 text-foreground/30']} style={placed(col)}
-            >{@render cell(row, col)}</Table.Cell
-          >
+  <ContextMenu.Root>
+    <Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
+      <!-- a right click on the headers offers the columns back as they came -->
+      <ContextMenu.Trigger>
+        {#snippet child({ props })}
+          <Table.Header {...props}>
+            <Table.Row>
+              {#each columns as col (col.key)}
+                <Table.Head
+                  class={['relative select-none', col.right && 'text-right', moving === col.key && 'bg-muted/60 *:opacity-30']}
+                  style="width: {col.width * stretch}px; {placed(col)}"
+                  title={col.title}
+                  aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
+                  onpointerdown={(e: PointerEvent) => grab(e, col)}
+                >
+                  <!-- room on the right for the divider, so a right-aligned label doesn't sit under it -->
+                  <button
+                    type="button"
+                    class={['max-w-full truncate align-bottom', moving === null && 'cursor-pointer', col.right && 'pr-2']}
+                    onclick={() => dropped || sortBy(col)}
+                    onkeydown={(e) => headerKey(e, col)}
+                  >
+                    {col.label}
+                    {#if sortKey === col.key}<span class="text-muted-foreground">{descending ? '▼' : '▲'}</span>{/if}
+                  </button>
+                  <!-- a visible divider, wider than it looks so it's easy to grab; the arrow keys
+                       move it too. A focusable separator is a widget (ARIA's window splitter),
+                       which Svelte's checks don't know -->
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+                  <span
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="{col.label} column width"
+                    aria-valuenow={col.width}
+                    aria-valuemin={MIN_WIDTH}
+                    tabindex={0}
+                    class={[
+                      'absolute top-1 right-0 bottom-1 w-2 cursor-col-resize border-r-2 outline-none hover:border-primary focus-visible:border-primary',
+                      resizing === col.key ? 'border-primary' : 'border-border',
+                    ]}
+                    onpointerdown={(e) => resize(e, col)}
+                    onkeydown={(e) => nudge(e, col)}
+                  ></span>
+                </Table.Head>
+              {/each}
+            </Table.Row>
+          </Table.Header>
+        {/snippet}
+      </ContextMenu.Trigger>
+      <Table.Body>
+        {#each shown as row (rowKey(row))}
+          <Table.Row class={onrow && 'cursor-pointer'} title={onrow && rowTitle} onclick={() => onrow?.(row)}>
+            {#each columns as col (col.key)}
+              <!-- a carried column's own cells go faint: they mark where it would land -->
+              <Table.Cell
+                class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/60 text-foreground/30']}
+                style={placed(col)}>{@render cell(row, col)}</Table.Cell
+              >
+            {/each}
+          </Table.Row>
         {/each}
-      </Table.Row>
-    {/each}
-  </Table.Body>
-</Table.Root>
+      </Table.Body>
+    </Table.Root>
+    <ContextMenu.Content>
+      <ContextMenu.Item disabled={asGiven} onclick={restore}>Reset columns</ContextMenu.Item>
+    </ContextMenu.Content>
+  </ContextMenu.Root>
 </div>

@@ -222,6 +222,15 @@ describe('the main window', () => {
     await $$(`${panel} th`)[0].waitForDisplayed()
     expect(await labels()).toEqual(arranged)
 
+    // a right click on the headers offers the columns back as they came; the sort is left alone
+    await header('Status').click({ button: 'right' })
+    await $('[role="menuitem"]*=Reset columns').click()
+    expect(await labels()).toEqual(original.map((label) => (label === 'Peers' ? 'Peers ▼' : label)))
+    // with nothing left to put back, the offer is there but can't be taken
+    await header('Status').click({ button: 'right' })
+    await expect($('[role="menuitem"]*=Reset columns')).toHaveAttribute('aria-disabled', 'true')
+    await browser.keys('Escape')
+
     for (const size of SIZES) {
       await viewport(size)
       expect(await layoutProblems(panel)).toEqual([])
