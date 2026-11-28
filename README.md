@@ -11,9 +11,6 @@ repo, the client that grew on top of it, and a desktop app for the client.
 | [`gui/`](gui/README.md) | `downloader-gui` | The desktop app: Tauri 2 (`gui/src-tauri/`) with a Svelte 5 front end (`gui/src/`) |
 | `docs/` | | [`beps.md`](docs/beps.md), which BEPs are implemented and which are next; `agents/`, conventions for coding agents |
 
-`downloader` depends on [`juicy_bencode`](https://github.com/Internal-Compiler-Error/juicy_bencode)
-by path, so check it out next to this repository (`../juicy_bencode`).
-
 ## Running
 
 ```sh
