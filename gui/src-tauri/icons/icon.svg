@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Baikor's mark, "the pick". Each bar is a peer: its length what has been measured of it,
+       its whisker how much better it might yet be. The one chosen (green) is the one whose
+       whisker reaches furthest, not the one with the longest bar: optimism in the face of
+       uncertainty, which is how the client picks its peers, and what "baikor" means.
+       The other icons here are made from this file: pnpm tauri icon src-tauri/icons/icon.svg -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#101418"/>
+  <g stroke-linecap="round" stroke-width="22" fill="none">
+    <rect x="224" y="311" width="319" height="103" rx="51.5" fill="#D7DCE2"/>
+    <path d="M543 362.5H625M625 322V403" stroke="#D7DCE2"/>
+    <rect x="224" y="460.5" width="206" height="103" rx="51.5" fill="#2FA866"/>
+    <path d="M430 512H800M800 471.5V552.5" stroke="#2FA866"/>
+    <rect x="224" y="610" width="391" height="103" rx="51.5" fill="#D7DCE2"/>
+    <path d="M615 661.5H677M677 621V702" stroke="#D7DCE2"/>
+  </g>
+</svg>

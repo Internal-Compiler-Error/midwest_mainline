@@ -135,12 +135,12 @@ failure is itself the finding when the question is why this client refused somet
 
 The data directory is `$DOWNLOADER_DATA_DIR` when that is set, as it is for anything started
 by the `run-midwest-mainline` skill's driver, and otherwise the platform's local data
-directory plus `downloader` (`~/.local/share/downloader` on Linux,
-`~/Library/Application Support/downloader` on macOS). The files in the user's own data
+directory plus `baikor` (`~/.local/share/baikor` on Linux,
+`~/Library/Application Support/baikor` on macOS). The files in the user's own data
 directory are theirs: read them, never write them.
 
 ```sh
-bencat .paused ~/.local/share/downloader/resume/*.resume
+bencat .paused ~/.local/share/baikor/resume/*.resume
 bencat -r .peers some.resume | xxd -c 6     # one peer a line: 4 bytes of address, 2 of port
 bencat -r .verified some.resume | xxd -b | head
 ```

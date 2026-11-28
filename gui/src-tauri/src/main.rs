@@ -249,7 +249,7 @@ fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
         tracing::error!("{e:#}; running with the default settings");
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title("downloader")
+            .set_title("Baikor")
             .set_description(format!(
                 "{e:#}\n\nThe app runs with the default settings, and won't save any until the file can be read."
             ))
@@ -265,7 +265,7 @@ fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
         Err(e) => {
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
-                .set_title("downloader")
+                .set_title("Baikor")
                 .set_description(format!("{e:#}"))
                 .show();
             std::process::exit(1);

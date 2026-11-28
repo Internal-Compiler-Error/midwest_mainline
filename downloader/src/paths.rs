@@ -4,14 +4,14 @@
 use std::path::PathBuf;
 
 /// `$DOWNLOADER_DATA_DIR`, else the platform's per-user data directory (`~/Library/Application
-/// Support/downloader` on macOS, `~/.local/share/downloader` on Linux), else the current
-/// directory. A GUI launched from Finder starts in `/`, so relative paths can't be the default.
+/// Support/baikor` on macOS, `~/.local/share/baikor` on Linux), else the current directory. A
+/// GUI launched from Finder starts in `/`, so relative paths can't be the default.
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("DOWNLOADER_DATA_DIR") {
         return PathBuf::from(dir);
     }
     dirs::data_local_dir()
-        .map(|dir| dir.join("downloader"))
+        .map(|dir| dir.join("baikor"))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

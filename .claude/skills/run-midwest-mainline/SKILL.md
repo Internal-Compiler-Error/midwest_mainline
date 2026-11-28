@@ -39,7 +39,7 @@ itself.
 
 Both commands run against `/tmp/midwest-mainline-run/data` (override with `RUN_DIR`), so
 the user's own resume files, settings, and DHT table in `~/Library/Application
-Support/downloader` are never touched. A good test torrent is the Arch Linux ISO, which is
+Support/baikor` are never touched. A good test torrent is the Arch Linux ISO, which is
 tracker-less and finds a couple of hundred peers over the DHT; metadata arrives about 7-10 s
 after the DHT node is up:
 
@@ -200,7 +200,7 @@ cargo test -p midwest_mainline
 ## Run (human path)
 
 Without `DOWNLOADER_DATA_DIR` both use the user's real data directory (`~/Library/Application
-Support/downloader`), resuming their torrents; keep it set unless that's the point.
+Support/baikor`), resuming their torrents; keep it set unless that's the point.
 
 ```bash
 cd gui && DOWNLOADER_DATA_DIR=/tmp/midwest-mainline-run/data pnpm tauri dev   # Vite plus the debug app, window in ~10 s; Ctrl-C stops both (pnpm then says "Command failed", harmless)

@@ -17,7 +17,7 @@ DOWNLOADER_DATA_DIR=/srv/torrents downloader daemon
 Once it listens it prints one line to stdout:
 
 ```
-control API on http://127.0.0.1:9180/api/v1, token in /home/me/.local/share/downloader/api-token
+control API on http://127.0.0.1:9180/api/v1, token in /home/me/.local/share/baikor/api-token
 ```
 
 Ctrl-C or SIGTERM stops it, saving every torrent's progress first. `RUST_LOG` sets how much it
@@ -45,10 +45,10 @@ The examples below assume
 
 ```sh
 API=http://127.0.0.1:9180/api/v1
-AUTH="Authorization: Bearer $(cat ~/.local/share/downloader/api-token)"
+AUTH="Authorization: Bearer $(cat ~/.local/share/baikor/api-token)"
 ```
 
-(the data directory is `~/Library/Application Support/downloader` on macOS).
+(the data directory is `~/Library/Application Support/baikor` on macOS).
 
 ## Conventions
 
