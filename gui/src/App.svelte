@@ -351,6 +351,7 @@
             {#key selectedTorrent.id}
               <Details
                 torrent={selectedTorrent}
+                pieces={'info_hash' in selectedTorrent ? insights.pieces.get(selectedTorrent.info_hash) : undefined}
                 bind:tab={detailsTab}
                 onclose={closeDetails}
                 onreveal={() => reveal(selectedTorrent.id)}

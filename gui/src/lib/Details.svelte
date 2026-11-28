@@ -26,9 +26,12 @@
   import Panes from './Panes.svelte'
   import { progressOf, stateOf, timeLeft } from './TorrentList.svelte'
   import TrackerTable from './TrackerTable.svelte'
+  import type { PieceMap } from './bus.svelte'
+  import PieceBar from './PieceBar.svelte'
 
   let {
     torrent,
+    pieces,
     onselectfiles,
     onpriorities,
     onsequential,
@@ -44,6 +47,8 @@
     tab = $bindable('peers'),
   }: {
     torrent: TorrentRow
+    /** which of its pieces are here, once the session has said (it does when a torrent runs) */
+    pieces?: PieceMap
     /** which of the peers and trackers tables shows */
     tab?: 'peers' | 'trackers'
     onselectfiles: (selected: boolean[]) => Promise<void>
@@ -85,6 +90,15 @@
   )
 
   // a second click before a poll shows the first must build on it rather than undo it
+  /// Whether the lists (files, peers, trackers) are in yet. A torrent's details are made anew
+  /// when another torrent is shown, and hundreds of files and peers take long enough to
+  /// build that the click felt ignored: what says whose details these are is drawn first,
+  /// and the lists once that is on the screen.
+  let listed = $state(false)
+  $effect(() => {
+    let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => (listed = true))))
+    return () => cancelAnimationFrame(frame)
+  })
   /// the peers a paused torrent had when it stopped
   let keptPeers = $derived(torrent.kind === 'paused' ? torrent.peers : [])
   let polledFiles = $derived(isKnown(torrent) ? torrent.files.map((f) => f.selected) : [])
@@ -171,6 +185,8 @@
   {:else}
     {@const left = timeLeft(torrent)}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={torrent.completed} tall />
+    <!-- under the bar and as long as it, short of the figure at its end -->
+    {#if pieces}<div class="-mt-1.5 mr-11"><PieceBar map={pieces} /></div>{/if}
     {#if torrent.kind === 'paused' && torrent.reason === 'ratio_reached'}
       <div class="text-muted-foreground">It has been shared as much as Settings asks. Raise the seeding ratio there to keep sharing it.</div>
     {/if}
@@ -289,7 +305,9 @@
           {/if}
         {/snippet}
         {#snippet body(key)}
-          {#if key === 'files'}
+          {#if !listed}
+            <!-- the lists come a frame after the rest (see `listed`) -->
+          {:else if key === 'files'}
             {#if isKnown(torrent)}
               <FileTree
                 name={torrent.name}

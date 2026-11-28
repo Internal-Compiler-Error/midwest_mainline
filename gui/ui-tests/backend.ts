@@ -4,6 +4,7 @@
 // count) without a swarm that happens to be in it. What it can't show is whether the real
 // session behaves; the end-to-end tests (../e2e) are for that.
 import type { Peer, Settings, ShellSettings, Status, TorrentRow } from '../src/lib/api'
+import type { Event } from '../src/lib/events'
 
 export interface State {
   torrents: TorrentRow[]
@@ -35,6 +36,8 @@ export function install(initial: string, opening: string) {
   const calls: [string, unknown][] = []
   const unknown: string[] = []
   const callbacks = new Map<number, (payload: unknown) => void>()
+  /// the callback the page listens to each of the backend's events with
+  const listeners = new Map<string, number>()
   let nextCallback = 1
   let nextId = 1000
   const handlers: Record<string, (args: any) => unknown> = {
@@ -117,7 +120,10 @@ export function install(initial: string, opening: string) {
       for (const t of allowed) t.reannounce = { kind: 'after', secs: 60 }
       return null
     },
-    'plugin:event|listen': ({ handler }) => handler,
+    'plugin:event|listen': ({ event, handler }) => {
+      listeners.set(event, handler)
+      return handler
+    },
     'plugin:event|unlisten': () => null,
     choose: () => state.picked,
     countries_load: () => {
@@ -156,10 +162,16 @@ export function install(initial: string, opening: string) {
     },
   }
   page.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
-  page.__backend = { state, calls, unknown }
+  const emit = (event: string, payload: unknown) => callbacks.get(listeners.get(event) ?? -1)?.({ event, id: 0, payload })
+  page.__backend = { state, calls, unknown, emit }
 }
 
-type Backend = { state: State & { errors?: string[] }; calls: [string, unknown][]; unknown: string[] }
+type Backend = {
+  state: State & { errors?: string[] }
+  calls: [string, unknown][]
+  unknown: string[]
+  emit: (event: string, payload: unknown) => void
+}
 declare global {
   interface Window {
     __backend: Backend
@@ -206,6 +218,11 @@ export async function settled() {
     // hundreds of rows coming in at once, on a machine busy with something else, take a while
     { timeout: 20_000 },
   )
+}
+
+/** Sends the page a batch of the session's events, as the backend does. */
+export function events(batch: Event[]) {
+  return browser.execute((batch) => window.__backend.emit('events', batch.map((event, seq) => ({ seq, at_ms: Date.now(), ...event }))), batch)
 }
 
 /** The arguments of every call the page has made to `command`. */
