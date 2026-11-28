@@ -19,6 +19,10 @@ registry that brings a new font needs its package added. The fonts are under the
 Licence, bar Ubuntu Mono, which is under the Ubuntu Font Licence; each package carries its
 own.
 
+Those licences ask that their text go wherever the fonts do. The build gathers them, with the
+two licences in this folder, into `../src-tauri/FONT-AND-THEME-LICENCES.txt`, which is kept in
+the repository and ships in the app's bundle as a resource.
+
 To add a base16 scheme, drop its `.yaml` (and its light or dark twin) into `base16/` and add
 a line to `SCHEMES` in `themes.vite.ts`. To update tweakcn's themes, replace `registry.json`
 with the current one.

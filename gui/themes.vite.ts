@@ -15,7 +15,7 @@
 // Two modules come out of it: `virtual:themes.css`, the schemes as CSS (`data-theme` on <html>
 // names the scheme, the `dark` class picks its form), and `virtual:themes`, the list of them
 // for the settings to offer.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Plugin } from 'vite'
 
@@ -107,7 +107,7 @@ const SYSTEM = new Set([
   ...['Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji'],
 ])
 
-type Font = { family: string; faces: string }
+type Font = { family: string; faces: string; licence: string }
 /** A font the app carries, by the name themes call it: a Fontsource package among the
  * dependencies, the variable one where the font has one and else its static weights. The
  * package's stylesheets are every script the font covers, each a file of its own that the
@@ -115,7 +115,8 @@ type Font = { family: string; faces: string }
  * font. `family` is the name the package registers the font under, which for a variable one
  * isn't the font's plain name; `faces` is its @font-face rules, with the files' addresses
  * made ones that resolve from anywhere and the .woff copies dropped: every webview this runs
- * in reads .woff2, and a file that's named gets bundled whether or not it's ever fetched. */
+ * in reads .woff2, and a file that's named gets bundled whether or not it's ever fetched.
+ * `licence` is the package's LICENSE file: the font's own copyright line and its terms. */
 function carried(name: string): Font | null {
   const slug = name.toLowerCase().replaceAll(' ', '-')
   for (const [scope, wanted] of [
@@ -131,7 +132,7 @@ function carried(name: string): Font | null {
       .join('\n')
       .replaceAll(/,\s*url\([^)]*\.woff\)\s*format\('woff'\)/g, '')
       .replaceAll('url(./files/', `url(${scope}/${slug}/files/`)
-    return { family, faces }
+    return { family, faces, licence: readFileSync(`${dir}LICENSE`, 'utf8').trim() }
   }
   return null
 }
@@ -162,7 +163,8 @@ function fromTweakcn(selector: string, theme: string, vars: Record<string, strin
   )
 }
 
-function css(): string {
+/** The stylesheet, and the fonts it turned out to need, by the names themes call them. */
+function css(): { styles: string; used: Map<string, Font> } {
   const schemes = SCHEMES.map(([id, name, light, dark, lead]) => {
     const at = `[data-theme='${id}']`
     const rules = light && dark ? [fromBase16(at, light, lead), fromBase16(`${at}.dark`, dark, lead)] : [fromBase16(at, (light ?? dark)!, lead)]
@@ -174,7 +176,25 @@ function css(): string {
     return `/* ${title} (tweakcn) */\n${fromTweakcn(at, title, cssVars.light, used)}${fromTweakcn(`${at}.dark`, title, cssVars.dark, used)}`
   })
   const fonts = [...used.values()].map((font) => font.faces)
-  return [...fonts, ...schemes, ...themes].join('\n')
+  return { styles: [...fonts, ...schemes, ...themes].join('\n'), used }
+}
+
+const NOTICES = fileURLToPath(new URL('./src-tauri/FONT-AND-THEME-LICENCES.txt', import.meta.url))
+
+/** The licences of what the app carries of other people's here: every font, and the two sets
+ * of scheme definitions. The fonts' licences ask that their text go wherever the fonts do,
+ * so this file ships in the app's bundle (it's among the resources in tauri.conf.json). */
+function notices(used: Map<string, Font>): string {
+  const rule = '='.repeat(78)
+  const part = (title: string, text: string) => `${rule}\n${title}\n${rule}\n\n${text.trim()}\n`
+  // the app's own face comes in by app.css, whether or not a theme asks for it too
+  const fonts = new Map([...used, ['Inter', carried('Inter')!]])
+  return [
+    "This application includes the fonts and colour scheme definitions below, each under its\nown licence. Made by gui/themes.vite.ts from the licence files of what is bundled; not\nedited by hand.\n",
+    ...[...fonts].sort(([a], [b]) => a.localeCompare(b)).map(([name, font]) => part(`${name} (font)`, font.licence)),
+    part('base16 colour schemes, from tinted-theming/schemes', readFileSync(new URL('./schemes/base16/LICENSE', import.meta.url), 'utf8')),
+    part('Themes, from jnsahaj/tweakcn', readFileSync(new URL('./schemes/tweakcn/LICENSE', import.meta.url), 'utf8')),
+  ].join('\n')
 }
 
 /** What the page is told of each scheme: which list it's offered under, and `only`, the one
@@ -194,12 +214,18 @@ export function themes(): Plugin {
       if (id === 'virtual:themes.css') return STYLES
       if (id === 'virtual:themes') return LIST
     },
+    // The notices are kept in the repository and brought up to date by any build or dev
+    // server: Tauri wants a resource to exist before the page has ever been built.
+    buildStart() {
+      const text = notices(css().used)
+      if (!existsSync(NOTICES) || readFileSync(NOTICES, 'utf8') !== text) writeFileSync(NOTICES, text)
+    },
     load(id) {
       if (id !== STYLES && id !== LIST) return
       // a scheme file edited while the dev server runs shows at once
       this.addWatchFile(TWEAKCN)
       for (const [, , light, dark] of SCHEMES) for (const scheme of [light, dark]) if (scheme) this.addWatchFile(base16(scheme))
-      return id === STYLES ? css() : `export const SCHEMES = ${JSON.stringify(listed())}`
+      return id === STYLES ? css().styles : `export const SCHEMES = ${JSON.stringify(listed())}`
     },
   }
 }
