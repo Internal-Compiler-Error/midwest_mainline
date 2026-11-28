@@ -6,7 +6,7 @@
   import { humanBytes, percent, rate } from './format'
   import Num from './Num.svelte'
 
-  let { peers, onpeer }: { peers: Peer[]; onpeer?: (addr: string) => void } = $props()
+  let { peers }: { peers: Peer[] } = $props()
 
   const columns: Column<Peer>[] = [
     { key: 'addr', label: 'Address', width: 200, class: 'truncate font-mono select-text', value: (p) => p.addr },
@@ -31,8 +31,6 @@
   rowKey={(p) => p.addr}
   {columns}
   class="text-xs"
-  onrow={onpeer && ((p) => onpeer(p.addr))}
-  rowTitle="show this peer in Traces"
 >
   {#snippet cell(peer, col)}
     {#if col.key === 'addr'}

@@ -40,7 +40,6 @@ export function install(initial: string, opening: string) {
     take_opened: () => [],
     resumable: () => [],
     logs_since: () => ({ seen: 0, lines: [] }),
-    traces: () => ({ seen: 0, spans: [], open: [] }),
     clear_logs: () => null,
     events_ready: () => null,
     report_error: ({ message }) => {

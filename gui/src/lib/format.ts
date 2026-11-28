@@ -49,11 +49,6 @@ export function wait(secs: number): string {
   return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`
 }
 
-/** A span's length: milliseconds under a second, then seconds. */
-export function duration(ms: number): string {
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`
-}
-
 /** Wall-clock time of a unix-milliseconds instant, 24-hour, optionally to the millisecond. */
 export function timeOfDay(ms: number, millis = false): string {
   const time = new Date(ms).toLocaleTimeString(undefined, { hour12: false })

@@ -1,6 +1,6 @@
 ---
 name: run-midwest-mainline
-description: Build, run, test, and drive this workspace's subsystems - the `downloader` CLI, the Tauri GUI (incl. its live Traces pane), the DHT node (`dht_node`, standalone or as a long-term index), and OpenTelemetry traces in Jaeger. Use when asked to start or run the downloader, the GUI, or the DHT node, run their tests, build them, take a screenshot of the GUI, watch logs or traces, profile or measure throughput, query or announce to the DHT, or check a download against a real swarm.
+description: Build, run, test, and drive this workspace's subsystems - the `downloader` CLI, the Tauri GUI, the DHT node (`dht_node`, standalone or as a long-term index), and OpenTelemetry traces in Jaeger. Use when asked to start or run the downloader, the GUI, or the DHT node, run their tests, build them, take a screenshot of the GUI, watch logs or traces, profile or measure throughput, query or announce to the DHT, or check a download against a real swarm.
 ---
 
 A Rust workspace: `downloader/` (the BitTorrent library plus a CLI), `gui/` (a Tauri 2 +
@@ -76,7 +76,7 @@ keeps running) polls 30 s after its DHT is up and logs "its BEP 46 key ... is at
 .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 45
 # screenshot: /tmp/midwest-mainline-run/gui.png (window 552)
 # metadata: 0  dht up: 1  dht lookups: 2  peer connections: 225  pieces: 224  ...
-PANE=traces .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 20   # open the Traces pane instead
+PANE=console .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 20  # open the Console pane (PANE turns diagnostics on)
 SHOW=settings .claude/skills/run-midwest-mainline/driver.sh gui "" 12        # with the settings dialog open
 SHOW=trackers .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # the details panel on its Trackers tab
 SHOW=diagnostics .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # with diagnostics on (off by default; PANE and SHOW=trackers turn them on too)
@@ -85,11 +85,10 @@ OPEN=/path/to/a.torrent CLICK=Download .claude/skills/run-midwest-mainline/drive
 ```
 
 Look at `gui.png`: it should show the torrent row with a progress bar and rates, the details
-panel (the first torrent is selected by itself), and the bottom pane: `PANE` (`console`,
-`insights` (default), or `traces`; passed to the app as `DOWNLOADER_PANE`) picks which. The
-Traces pane is a live timeline of the torrent's spans: lanes for metadata, trackers, DHT,
-dials, peers and pieces, coloured by outcome, with a header of counts (`240 peers · 256
-pieces in flight · 100 dialling · 1028 verified`). The GUI downloads into `$RUN_DIR/gui-download` (the driver writes a scratch
+panel (the first torrent is selected by itself) with its peers and trackers, and, with
+diagnostics on, the bottom pane: `PANE` (`console` or `insights`; passed to the app as
+`DOWNLOADER_PANE`) picks which. There is no trace view in the app; a torrent's spans go to
+Jaeger (below). The GUI downloads into `$RUN_DIR/gui-download` (the driver writes a scratch
 `settings.json` saying so; without it the app's default is `~/Downloads`). The GUI's console is also streamed to
 `/tmp/midwest-mainline-run/gui.log`, which is how the summary is computed ("metadata" stays
 0 there because only the CLI logs that line).
@@ -132,7 +131,7 @@ listens on loopback unless `RPC_ADDR` says otherwise; `TOKIO_CONSOLE=1` turns on
 stop test does). `dht-down` sends SIGTERM, on which the node saves its routing tables' last
 changes and exits 0 ("routing tables saved" in the log); a `kill -9` loses the last second.
 
-**Traces in Jaeger** (optional, for developers; users get the Traces pane). The image is
+**Traces in Jaeger** (optional, for developers; the app itself has no trace view). The image is
 pulled already (`docker.io/jaegertracing/jaeger:latest` in Podman). Any run with
 `OTEL_EXPORTER_OTLP_ENDPOINT` set exports its spans over OTLP/HTTP:
 
@@ -289,9 +288,6 @@ binary) and no DHT, so they run offline.
   screen. Wait until the user is on a normal desktop, or ask them; the capture is retried
   once anyway.
 
-- **The Traces pane drew only the first lanes** (pieces empty though the header counted
-  them): ECharts' progressive rendering restarts with every `setOption`, and the pane redraws
-  ~15 times a second. The series sets `progressive: 0`.
 - **The GUI showed nothing and exited**: a second session on the same data dir (the user's
   GUI, or a CLI run) holds `<data_dir>/lock`. Now a dialog says so; it's drawn by
   `UserNotificationCenter`, not `downloader-gui`, so `windowid downloader-gui` won't find it.

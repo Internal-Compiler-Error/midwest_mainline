@@ -49,7 +49,7 @@ pub use session::{
     FileInfo, PauseReason, PeerInfo, Progress, Session, SessionConfig, SessionStatus, TorrentId, TorrentState,
     TrackerInfo,
 };
-pub use telemetry::{Telemetry, TraceRecorder, TraceSnapshot, TraceSpan};
+pub use telemetry::Telemetry;
 pub use torrent::{Torrent, TorrentFile, parse_torrent};
 pub use torrent_swarm::TorrentSwarmStats;
 pub use utp::UtpWatch;

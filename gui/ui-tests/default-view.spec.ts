@@ -1,5 +1,5 @@
 // The window a power user opens: a torrent's essentials first, its peers, trackers and swarm
-// below, and the client's own diagnostics (charts, traces, log, piece counts) only when asked
+// below, and the client's own diagnostics (charts, log, piece counts) only when asked
 // for (MID-20).
 import { SIZES, layoutProblems } from '../e2e/app'
 import type { TorrentRow } from '../src/lib/api'
@@ -7,7 +7,7 @@ import { open, trouble, viewport } from './backend'
 import { downloading, peer, state, status, tracker } from './fixtures'
 
 /// what belongs to someone looking into the client itself
-const JARGON = ['Insights', 'Console', 'Traces', 'Pieces', 'Wasted']
+const JARGON = ['Insights', 'Console', 'Pieces', 'Wasted']
 
 const TORRENTS: TorrentRow[] = [
   downloading(1, 'film.mkv', {

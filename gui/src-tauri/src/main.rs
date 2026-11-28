@@ -10,7 +10,7 @@ mod opened;
 
 use downloader::{
     Events, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry, TorrentId,
-    TorrentState, TraceSnapshot, data_dir, random_peer_id,
+    TorrentState, data_dir, random_peer_id,
 };
 use opened::Opened;
 use serde::Serialize;
@@ -23,8 +23,8 @@ use tokio::sync::Notify;
 struct App {
     session: Mutex<Session>,
     logs: LogBuffer,
-    /// the tracing setup, kept for the trace recorder and so OTLP export flushes on exit
-    telemetry: Telemetry,
+    /// the tracing setup, kept so that OTLP export flushes on exit
+    _telemetry: Telemetry,
     /// the bus subscription, taken before the first torrent starts so nothing is missed;
     /// `forward_events` takes it out
     events: Mutex<Option<Events>>,
@@ -132,12 +132,6 @@ fn resumable(app: State<App>) -> Vec<ResumeSummary> {
 fn logs_since(app: State<App>, seen: u64) -> LogChunk {
     let (seen, lines) = app.logs.lines_since(seen);
     LogChunk { seen, lines }
-}
-
-/// The torrent's spans (see `TraceRecorder`) that finished since `since`, and its open ones.
-#[tauri::command]
-fn traces(app: State<App>, info_hash: String, since: u64) -> TraceSnapshot {
-    app.telemetry.traces.snapshot(&info_hash, since)
 }
 
 #[tauri::command]
@@ -261,7 +255,7 @@ fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
     App {
         session: Mutex::new(session),
         logs,
-        telemetry,
+        _telemetry: telemetry,
         events: Mutex::new(Some(events)),
         page_ready: Arc::new(Notify::new()),
     }
@@ -318,7 +312,6 @@ fn main() {
             select_files,
             resumable,
             logs_since,
-            traces,
             clear_logs,
             report_error,
             events_ready,
@@ -328,7 +321,7 @@ fn main() {
             shown_at_start,
             update_settings,
         ])
-        // the run driver opens a given bottom pane (console, insights, traces) for its
+        // the run driver opens a given bottom pane (console, insights) for its
         // screenshots, and the diagnostics the panes belong to; they're the same remembered
         // choices the footer buttons make
         .on_page_load(|webview, payload| {

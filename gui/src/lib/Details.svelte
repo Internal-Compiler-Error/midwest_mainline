@@ -28,7 +28,6 @@
     onsequential,
     onsuperseed,
     onreveal,
-    onpeer,
     tab = $bindable('peers'),
   }: {
     torrent: TorrentRow
@@ -40,7 +39,6 @@
     onsequential: (on: boolean) => Promise<void>
     onsuperseed: (on: boolean) => Promise<void>
     onreveal: () => void
-    onpeer?: (addr: string) => void
   } = $props()
 
   const count = (n: number) => Math.round(n).toLocaleString('en-US')
@@ -205,7 +203,7 @@
           <TrackerTable trackers={torrent.trackers} />
         </Tabs.Content>
         <Tabs.Content value="peers" class="max-h-64 overflow-auto rounded-md border">
-          <PeerTable peers={torrent.peers} {onpeer} />
+          <PeerTable peers={torrent.peers} />
         </Tabs.Content>
       </Tabs.Root>
     {/if}

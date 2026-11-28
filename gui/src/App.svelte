@@ -15,7 +15,6 @@
   import { Insights } from './lib/bus.svelte'
   import { subscribe as subscribeEvents } from './lib/events'
   import { Logs } from './lib/logs.svelte'
-  import { Traces } from './lib/spans.svelte'
   import { every } from './lib/poll'
   import AddDialog from './lib/AddDialog.svelte'
   import ConsolePane from './lib/Console.svelte'
@@ -26,7 +25,6 @@
   import StatusBar from './lib/StatusBar.svelte'
   import Toolbar from './lib/Toolbar.svelte'
   import TorrentList from './lib/TorrentList.svelte'
-  import TracesPane from './lib/Traces.svelte'
 
   let torrents = $state<TorrentRow[]>([])
   let selected = $state<TorrentId | null>(null)
@@ -37,10 +35,9 @@
   const PANES = [
     ['console', 'Console'],
     ['insights', 'Insights'],
-    ['traces', 'Traces'],
   ] as const
   type Pane = (typeof PANES)[number][0] | null
-  /// Whether the views for looking into the client itself show: the charts, traces and log,
+  /// Whether the views for looking into the client itself show: the charts and the log,
   /// and a torrent's piece and waste counts. Off until asked for, and then remembered. What
   /// a power user reads a torrent by (its peers, trackers, swarm and ratio, the DHT and the
   /// port mapping) is not among them and always shows.
@@ -69,12 +66,7 @@
     else if (bottom.isCollapsed()) bottom.expand()
   })
   const insights = new Insights()
-  const traces = new Traces()
   const logs = new Logs()
-  // only polled while the pane is open, and only for the selected torrent
-  $effect(() => {
-    traces.follow(showing === 'traces' && selectedTorrent ? api.infoHashOf(selectedTorrent) : null)
-  })
   let showSettings = $state(false)
   /// the details panel's tab; only the run driver starts it anywhere but on the peers
   let detailsTab = $state<'peers' | 'trackers'>('peers')
@@ -254,10 +246,6 @@
               onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
               onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
               onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
-              onpeer={(addr) => {
-                traces.focus = addr
-                ;[diagnostics, pane] = [true, 'traces']
-              }}
             />
           {/key}
         {/if}
@@ -276,12 +264,6 @@
         <ConsolePane lines={logs.lines} first={logs.first} />
       {:else if showing === 'insights'}
         <InsightsPane {insights} />
-      {:else if showing === 'traces'}
-        {#if selectedTorrent}
-          <TracesPane {traces} />
-        {:else}
-          <p class="p-3 text-sm text-muted-foreground">Select a torrent to see its traces.</p>
-        {/if}
       {/if}
     </Resizable.Pane>
   </Resizable.PaneGroup>
@@ -293,7 +275,7 @@
       variant={diagnostics ? 'secondary' : 'ghost'}
       size="xs"
       aria-pressed={diagnostics}
-      title="charts, per-peer traces and the log, for looking into what the client is doing"
+      title="charts and the log, for looking into what the client is doing"
       onclick={() => (diagnostics = !diagnostics)}
     >
       <Activity />Diagnostics
