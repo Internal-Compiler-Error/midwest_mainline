@@ -2,7 +2,6 @@
   // Edits a copy of the settings and saves on OK; the port, the interface, the proxy, the DHT, uTP and
   // port mapping switches, and the encryption policy only take effect after a restart, which
   // the dialog says when they changed.
-  import { open } from '@tauri-apps/plugin-dialog'
   import { Button } from '$lib/components/ui/button'
   import * as Dialog from '$lib/components/ui/dialog'
   import { Input } from '$lib/components/ui/input'
@@ -53,8 +52,8 @@
 
   async function pickDir() {
     if (!draft) return
-    const dir = await open({ title: 'Download into…', directory: true, defaultPath: draft.download_dir })
-    if (typeof dir === 'string') draft.download_dir = dir
+    const dir = await api.choose('folder', draft.download_dir)
+    if (dir !== null && draft) draft.download_dir = dir
   }
 
   async function save() {

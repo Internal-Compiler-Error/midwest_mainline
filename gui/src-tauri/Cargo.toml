@@ -24,6 +24,13 @@ serde_json = "1.0.151"
 tauri-plugin-wdio = { version = "1.5.1", optional = true }
 tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
 
+# for the chooser kept from one use to the next (src/chooser.rs)
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "block2"] }
+objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSString", "NSURL"] }
+
 [features]
 # The end-to-end tests' way in (gui/e2e): a WebDriver server inside the app and the bridge
 # WebdriverIO's Tauri service talks to. Test builds only (`pnpm build:e2e`); a release never

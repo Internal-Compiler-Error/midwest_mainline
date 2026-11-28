@@ -64,7 +64,7 @@ export function install(initial: string, opening: string) {
     set_super_seed: () => null,
     'plugin:event|listen': ({ handler }) => handler,
     'plugin:event|unlisten': () => null,
-    'plugin:dialog|open': () => state.picked,
+    choose: () => state.picked,
     'plugin:notification|is_permission_granted': () => false,
     'plugin:opener|reveal_item_in_dir': () => null,
   }

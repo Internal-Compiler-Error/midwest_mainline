@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chooser;
 mod opened;
 
 use downloader::{
@@ -301,6 +302,8 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(Opened::default())
         .invoke_handler(tauri::generate_handler![
+            chooser::choose,
+            chooser::cancel_chooser,
             torrents,
             status,
             add_torrent,
@@ -351,6 +354,7 @@ fn main() {
             }
         })
         .setup(move |app| {
+            chooser::warm(app.handle());
             app.manage(start(logs, telemetry));
             forward_events(app.handle().clone());
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));

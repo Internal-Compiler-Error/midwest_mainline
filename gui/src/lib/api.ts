@@ -235,3 +235,8 @@ export function sourceName(source: string): string | null {
 
 /** a BEP 46 magnet, which names a DHT key the torrent updates through */
 export const isFeedUri = (s: string) => isMagnetUri(s) && /[?&]xs=urn(:|%3A)btpk(:|%3A)/i.test(s)
+
+/** Asks for a .torrent file, or for a folder (which can be made there), in the system's
+ * chooser, starting in `start` when given; null when it's cancelled. The app's own command
+ * and not the dialog plugin's, which is slow to put a chooser up on macOS (see chooser.rs). */
+export const choose = (kind: 'torrent' | 'folder', start?: string) => invoke<string | null>('choose', { kind, start: start ?? null })

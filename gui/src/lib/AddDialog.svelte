@@ -2,12 +2,11 @@
   // Asks, for a torrent that has just become known, which of its files to download and
   // where. Nothing is on disk or downloading until Download is pressed (`Session::start`);
   // closing the dialog any other way takes the torrent out again.
-  import { open } from '@tauri-apps/plugin-dialog'
   import { Button } from '$lib/components/ui/button'
   import * as Dialog from '$lib/components/ui/dialog'
   import { Input } from '$lib/components/ui/input'
   import { Label } from '$lib/components/ui/label'
-  import type { TorrentRow } from './api'
+  import { choose, type TorrentRow } from './api'
   import { humanBytes } from './format'
   import MiddleTruncate, { distinct } from './MiddleTruncate.svelte'
 
@@ -52,8 +51,8 @@
   }
 
   async function browse() {
-    const dir = await open({ title: 'Download into…', directory: true, defaultPath: root })
-    if (typeof dir === 'string') root = dir
+    const dir = await choose('folder', root)
+    if (dir !== null) root = dir
   }
 
   /// a multi-file torrent's paths all start with its own folder, which the title already

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { open } from '@tauri-apps/plugin-dialog'
   import FolderOpen from '@lucide/svelte/icons/folder-open'
   import Pause from '@lucide/svelte/icons/pause'
   import Play from '@lucide/svelte/icons/play'
@@ -7,7 +6,7 @@
   import { Button } from '$lib/components/ui/button'
   import { Input } from '$lib/components/ui/input'
   import { Separator } from '$lib/components/ui/separator'
-  import { isMagnetUri } from './api'
+  import { choose, isMagnetUri } from './api'
 
   // `onadd` gets a .torrent path or a magnet link; the parent asks where it should go
   let {
@@ -25,8 +24,8 @@
   let ready = $derived(isMagnetUri(magnet))
 
   async function openTorrent() {
-    const path = await open({ title: 'Open a .torrent file', filters: [{ name: 'torrent', extensions: ['torrent'] }] })
-    if (typeof path === 'string') onadd(path)
+    const path = await choose('torrent')
+    if (path !== null) onadd(path)
   }
 
   function addMagnet() {
