@@ -160,9 +160,9 @@ describe('the main window', () => {
     // still under the pointer.
     const after = $$(`${panel} th`)[1].$('[role="separator"]')
     const [mine, theirs, shown] = [await set(), Number(await after.getAttribute('aria-valuenow')), await width()]
-    await browser.action('key').down('').perform(true)
+    await browser.action('key').down('\uE008').perform(true)
     await edge.dragAndDrop({ x: 60, y: 0 })
-    await browser.action('key').up('').perform()
+    await browser.action('key').up('\uE008').perform()
     expect(Number(await after.getAttribute('aria-valuenow'))).toBeCloseTo(theirs, 5)
     expect(await set()).toBeGreaterThan(mine)
     expect(Math.abs((await width()) - (shown + 60))).toBeLessThan(1.5)

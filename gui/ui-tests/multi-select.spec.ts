@@ -6,8 +6,8 @@ const TABLE = '(//main//table)[1]'
 const row = (name: string) => $(TABLE).$(`tr*=${name}`)
 const picked = () => $$(`${TABLE}//tbody/tr[@data-state="selected"]/td[1]`).map((cell) => cell.getText())
 const items = () => $$('[role="menu"] [role="menuitem"]').map((item) => item.getText())
-const CTRL = ''
-const SHIFT = ''
+const CTRL = '\uE009'
+const SHIFT = '\uE008'
 /// a click with a key held
 async function clickWith(key: string, name: string) {
   await browser.action('key').down(key).perform(true)

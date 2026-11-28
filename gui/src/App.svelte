@@ -6,9 +6,11 @@
   import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
   import { revealItemInDir } from '@tauri-apps/plugin-opener'
   import Activity from '@lucide/svelte/icons/activity'
+  import Search from '@lucide/svelte/icons/search'
   import ArrowLeft from '@lucide/svelte/icons/arrow-left'
   import { ModeWatcher, mode, theme as scheme } from 'mode-watcher'
   import { Button } from '$lib/components/ui/button'
+  import { Input } from '$lib/components/ui/input'
   import { Separator } from '$lib/components/ui/separator'
   import * as api from './lib/api'
   import { isKnown, type Resumable, type Status, type TorrentId, type TorrentRow } from './lib/api'
@@ -24,7 +26,7 @@
   import SettingsDialog from './lib/SettingsDialog.svelte'
   import StatusBar from './lib/StatusBar.svelte'
   import Toolbar from './lib/Toolbar.svelte'
-  import TorrentList from './lib/TorrentList.svelte'
+  import TorrentList, { stateOf } from './lib/TorrentList.svelte'
 
   // The page's colour is kept for the next start, when index.html gives it to the window
   // before the styles are there to (and to the window now, behind the page, where a scroll
@@ -44,6 +46,20 @@
   })
 
   let torrents = $state<TorrentRow[]>([])
+
+  /// What's typed in the filter box, and the torrents it leaves: the ones whose name, or
+  /// what they're doing ("paused", "seeding"), has every word of it, whatever the case.
+  let filter = $state('')
+  let filterBox = $state<HTMLInputElement | null>(null)
+  let listed = $derived.by(() => {
+    const words = filter.toLowerCase().split(/\s+/).filter(Boolean)
+    if (words.length === 0) return torrents
+    return torrents.filter((t) => {
+      const name = t.kind === 'resolving' || t.kind === 'failed' ? (api.sourceName(t.source) ?? t.source) : t.name
+      const text = `${name} ${stateOf(t)}`.toLowerCase()
+      return words.every((word) => text.includes(word))
+    })
+  })
   let selected = $state<TorrentId | null>(null)
   let selectedTorrent = $derived(torrents.find((t) => t.id === selected))
   /// The details were closed, and stay closed (from one run to the next, too) until a torrent
@@ -289,6 +305,16 @@
   }
 </script>
 
+<!-- Ctrl (Cmd on a Mac) with F is the filter box, where a browser's would be find-in-page -->
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'f' && (e.ctrlKey || e.metaKey) && !e.altKey && filterBox) {
+      e.preventDefault()
+      filterBox.focus()
+      filterBox.select()
+    }
+  }}
+/>
 <ModeWatcher />
 
 <div class="flex h-screen flex-col text-sm select-none">
@@ -334,8 +360,34 @@
             <p class="text-muted-foreground">Open a .torrent file, paste a magnet link above, or drop a .torrent file on this window.</p>
           </div>
         {:else}
+          <!-- narrows the list to the torrents whose name or state has every word typed -->
+          <div class="mb-2 flex items-center gap-3">
+            <div class="relative w-64 max-w-full">
+              <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                bind:ref={filterBox}
+                bind:value={filter}
+                type="search"
+                placeholder="Filter torrents"
+                aria-label="filter torrents"
+                class="h-8 pl-7"
+                onkeydown={(e: KeyboardEvent) => {
+                  if (e.key === 'Escape' && filter) {
+                    e.stopPropagation()
+                    filter = ''
+                  }
+                }}
+              />
+            </div>
+            {#if filter.trim()}
+              <span class="text-xs text-muted-foreground tabular-nums" role="status">{listed.length} of {torrents.length}</span>
+            {/if}
+          </div>
+          {#if listed.length === 0}
+            <p class="py-8 text-center text-muted-foreground">No torrent's name or state has “{filter.trim()}”.</p>
+          {/if}
           <TorrentList
-            {torrents}
+            torrents={listed}
             {selected}
             onselect={(id) => (id === selected ? closeDetails() : show(id))}
             onpause={api.pauseTorrent}
