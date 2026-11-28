@@ -4,6 +4,7 @@
   // checkbox for whether it's wanted; a folder's ticks or clears everything under it, and
   // shows by a dash when only some of it is wanted. Folders fold away, their rows sliding shut.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
+  import { quintOut } from 'svelte/easing'
   import { slide } from 'svelte/transition'
   import type { TorrentFile } from './api'
   import { humanBytes } from './format'
@@ -64,12 +65,16 @@
 
   /// folders folded away, by path
   let folded = $state(new Set<string>())
-  /// How long a row takes to slide open or shut as its folder is unfolded or folded: brief,
-  /// so the list is seen to open without being waited for. Nothing at all for a folder of
-  /// hundreds, where that many rows moving at once would stutter, nor for anyone who has
-  /// asked for less motion.
-  const SLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140
-  let sliding = $state(SLIDE)
+  /// How long a row takes to slide open or shut as its folder is unfolded or folded. It
+  /// starts at full speed and eases to rest (`quintOut`), which answers the click at once
+  /// and still lands softly; a curve that eases in as well feels late. Nothing at all
+  /// for a folder of hundreds, where that many rows moving at once would stutter, nor for
+  /// anyone who has asked for less motion.
+  const SLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220
+  /// Nothing, too, until a folder has been folded: the rows' transitions are `global` (they
+  /// have to be, to run when the list around them changes and not only their own `if`),
+  /// and would otherwise slide the whole tree in when it first shows.
+  let sliding = $state(0)
   function fold(folder: Folder) {
     sliding = folder.under.length > 200 ? 0 : SLIDE
     const next = new Set(folded)
@@ -112,7 +117,7 @@
     {#if 'folder' in row}
       {@const some = wanted(row.folder)}
       {@const open = !folded.has(row.folder.path)}
-      <li class="flex items-center hover:bg-muted/50" style="padding-left: {0.25 + row.depth * INDENT}rem" transition:slide={{ duration: sliding }}>
+      <li class="flex items-center hover:bg-muted/50" style="padding-left: {0.25 + row.depth * INDENT}rem" transition:slide|global={{ duration: sliding, easing: quintOut }}>
         <button
           type="button"
           class="flex size-5 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
@@ -120,7 +125,7 @@
           aria-label="{open ? 'fold' : 'unfold'} {row.folder.name}"
           onclick={() => fold(row.folder)}
         >
-          <ChevronRight class={['size-3.5 transition-transform', open && 'rotate-90']} />
+          <ChevronRight class={['size-3.5 transition-transform duration-200 ease-out', open && 'rotate-90']} />
         </button>
         <label class="flex min-w-0 flex-1 items-center gap-2 py-0.5 pr-2 font-medium">
           <input
@@ -137,7 +142,7 @@
         </label>
       </li>
     {:else}
-      <li transition:slide={{ duration: sliding }}>
+      <li transition:slide|global={{ duration: sliding, easing: quintOut }}>
         <label class="flex items-center gap-2 py-0.5 pr-2 hover:bg-muted/50" style="padding-left: {(tree.folders.length ? 0.25 : 0.5) + (row.depth + (tree.folders.length ? 1 : 0)) * INDENT}rem">
           <input
             type="checkbox"

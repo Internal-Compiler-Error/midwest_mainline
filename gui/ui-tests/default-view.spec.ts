@@ -262,8 +262,25 @@ describe('the default view', () => {
     expect(await box('Season 01').getProperty('indeterminate')).toBe(true)
 
     // and a folder folds away, taking what's under it out of the list
-    await pane.$('button[aria-label="fold Season 01"]').click()
-    // (its rows slide shut first)
+    // Its rows slide shut: watched frame by frame from the click, they're caught part way,
+    // neither their full height nor gone. (They once went at a stroke, with only the arrow
+    // turning, and nothing here noticed.)
+    const partWay = await browser.execute(
+      () =>
+        new Promise<boolean>((done) => {
+          const rows = () => [...document.querySelectorAll('main section[aria-label="Files"] li')].map((li) => li.getBoundingClientRect().height)
+          const full = Math.max(...rows())
+          const start = performance.now()
+          ;(document.querySelector('button[aria-label="fold Season 01"]') as HTMLElement).click()
+          const watch = () => {
+            if (rows().some((h) => h > 1 && h < full - 1)) done(true)
+            else if (performance.now() - start > 1000) done(false)
+            else requestAnimationFrame(watch)
+          }
+          requestAnimationFrame(watch)
+        }),
+    )
+    expect(partWay).toBe(true)
     await browser.waitUntil(async () => (await lines()).length === 6)
     expect(await lines()).toEqual(['Season 01', 'Season 02', 'e01.mkv', 'Extras/Art/Covers', 'front.jpg', 'readme.txt'])
 
