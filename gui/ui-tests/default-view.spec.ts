@@ -106,6 +106,35 @@ describe('the default view', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('gives the details as much of the window as the divider is dragged to, and remembers it', async () => {
+    await open(state({ torrents: TORRENTS }))
+    await $('main h2').waitForDisplayed()
+    const divider = $('main [role="separator"][aria-label="details height"]')
+    const height = () => browser.execute(() => document.querySelector('main [role="separator"][aria-label="details height"]')!.nextElementSibling!.getBoundingClientRect().height)
+    const whole = (await $('main').getSize()).height
+
+    const before = await height()
+    await divider.dragAndDrop({ x: 0, y: -120 })
+    expect(Math.abs((await height()) - (before + 120))).toBeLessThan(3)
+    // the list keeps the rest, and scrolls within it: the two never overlap
+    const list = await browser.execute(() => document.querySelector('main')!.firstElementChild!.getBoundingClientRect().height)
+    expect(Math.abs(list + (await height()) - whole)).toBeLessThan(3)
+
+    // the arrow keys move it too, from where the drag left it
+    await browser.keys(['ArrowDown', 'ArrowDown'])
+    expect(Math.abs((await height()) - (before + 120 - 0.04 * whole))).toBeLessThan(3)
+
+    await browser.refresh()
+    await $('main h2').waitForDisplayed()
+    expect(Math.abs((await height()) - (before + 120 - 0.04 * whole))).toBeLessThan(3)
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('says so when there is nothing yet', async () => {
     await open(state({ torrents: [] }))
     await expect($('main')).toHaveText(expect.stringContaining('Nothing downloading yet'))

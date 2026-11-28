@@ -43,6 +43,37 @@
     selected = null
     detailsClosed = true
   }
+
+  /// How much of the window's middle the details take, the list having the rest; set by
+  /// dragging the divider between them, and remembered. A share and not a height, so it
+  /// holds as the window is resized.
+  const SHARES = [0.2, 0.85] as const
+  let detailsShare = $state(share(Number(remembered('details-share') ?? 0.6)))
+  function share(of: number): number {
+    return Number.isFinite(of) ? Math.max(SHARES[0], Math.min(SHARES[1], of)) : 0.6
+  }
+  let main = $state<HTMLElement>()
+
+  function dragDivider(e: PointerEvent) {
+    if (!main) return
+    e.preventDefault()
+    ;(e.currentTarget as HTMLElement).focus()
+    const box = main.getBoundingClientRect()
+    const move = (m: PointerEvent) => (detailsShare = share((box.bottom - m.clientY) / box.height))
+    const stop = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+  }
+
+  function nudgeDivider(e: KeyboardEvent) {
+    const by = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0
+    if (!by) return
+    e.preventDefault()
+    detailsShare = share(detailsShare + by * (e.shiftKey ? 0.1 : 0.02))
+  }
   /// where the next torrent goes; the folder picker starts here and updates it
   let downloadDir = $state('')
   let resumable = $state<Resumable[]>([])
@@ -69,6 +100,7 @@
       localStorage.setItem('diagnostics', diagnostics ? 'on' : 'off')
       localStorage.setItem('pane', pane)
       localStorage.setItem('details', detailsClosed ? 'closed' : 'open')
+      localStorage.setItem('details-share', String(detailsShare))
     } catch {}
   })
   const insights = new Insights()
@@ -245,44 +277,64 @@
     <!-- Escape closes the details; a dialog's own Escape never gets here, dialogs being
          drawn outside of this -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <main class="min-h-0 flex-1 overflow-auto p-3" onkeydown={(e) => e.key === 'Escape' && selected !== null && closeDetails()}>
-      {#if torrents.length === 0}
-        <div class="flex flex-col items-center gap-1 py-12 text-center">
-          <p class="text-base font-medium">Nothing downloading yet</p>
-          <p class="text-muted-foreground">Open a .torrent file, paste a magnet link above, or drop a .torrent file on this window.</p>
-        </div>
-      {:else}
-        <TorrentList
-          {torrents}
-          {selected}
-          onselect={(id) => (id === selected ? closeDetails() : show(id))}
-          onpause={api.pauseTorrent}
-          onunpause={api.unpauseTorrent}
-          onrecheck={api.recheckTorrent}
-          onreveal={reveal}
-          onremove={remove}
-        />
-      {/if}
+    <main bind:this={main} class="flex min-h-0 flex-1 flex-col" onkeydown={(e) => e.key === 'Escape' && selected !== null && closeDetails()}>
+      <!-- the list and the details each scroll by themselves, either side of a divider -->
+      <div class="min-h-16 flex-1 overflow-auto p-3">
+        {#if torrents.length === 0}
+          <div class="flex flex-col items-center gap-1 py-12 text-center">
+            <p class="text-base font-medium">Nothing downloading yet</p>
+            <p class="text-muted-foreground">Open a .torrent file, paste a magnet link above, or drop a .torrent file on this window.</p>
+          </div>
+        {:else}
+          <TorrentList
+            {torrents}
+            {selected}
+            onselect={(id) => (id === selected ? closeDetails() : show(id))}
+            onpause={api.pauseTorrent}
+            onunpause={api.unpauseTorrent}
+            onrecheck={api.recheckTorrent}
+            onreveal={reveal}
+            onremove={remove}
+          />
+        {/if}
+
+        {#if resumable.length > 0}
+          <Separator class="my-3" />
+          <ResumableList entries={resumable} onresume={resume} onrescan={rescan} />
+        {/if}
+      </div>
 
       {#if selectedTorrent}
-        <Separator class="my-3" />
-        <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
-        {#key selectedTorrent.id}
-          <Details
-            torrent={selectedTorrent}
-            bind:tab={detailsTab}
-            onclose={closeDetails}
-            onreveal={() => reveal(selectedTorrent.id)}
-            onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
-            onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
-            onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
-          />
-        {/key}
-      {/if}
-
-      {#if resumable.length > 0}
-        <Separator class="my-3" />
-        <ResumableList entries={resumable} onresume={resume} onrescan={rescan} />
+        <!-- taller than the line it draws, so it's easy to take hold of; the arrow keys move
+             it too. A focusable separator is a widget (ARIA's window splitter), which
+             Svelte's checks don't know -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="details height"
+          aria-valuenow={Math.round(detailsShare * 100)}
+          aria-valuemin={Math.round(SHARES[0] * 100)}
+          aria-valuemax={Math.round(SHARES[1] * 100)}
+          tabindex={0}
+          class="relative z-10 -my-1 h-2 shrink-0 cursor-row-resize outline-none after:absolute after:inset-x-0 after:top-1/2 after:h-px after:bg-border hover:after:h-0.5 hover:after:bg-primary focus-visible:after:h-0.5 focus-visible:after:bg-primary"
+          onpointerdown={dragDivider}
+          onkeydown={nudgeDivider}
+        ></div>
+        <div class="min-h-24 shrink-0 overflow-auto p-3" style="height: {detailsShare * 100}%">
+          <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
+          {#key selectedTorrent.id}
+            <Details
+              torrent={selectedTorrent}
+              bind:tab={detailsTab}
+              onclose={closeDetails}
+              onreveal={() => reveal(selectedTorrent.id)}
+              onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
+              onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
+              onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
+            />
+          {/key}
+        </div>
       {/if}
     </main>
   {/if}
