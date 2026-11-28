@@ -387,6 +387,13 @@ fn main() {
         })
         .on_window_event(shell::on_window_event)
         .setup(move |app| {
+            // The window is up before its page is, and white until then unless told otherwise:
+            // the plain scheme's colour for the system's light or dark, which the page takes
+            // over from (index.html) with whichever colour it last had.
+            if let Some(window) = app.get_webview_window("main") {
+                let shade = if matches!(window.theme(), Ok(tauri::Theme::Dark)) { 10 } else { 255 };
+                let _ = window.set_background_color(Some(tauri::window::Color(shade, shade, shade, 255)));
+            }
             chooser::warm(app.handle());
             app.manage(Shell::load(&data_dir()));
             app.manage(start(logs, telemetry));

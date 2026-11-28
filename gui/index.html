@@ -10,6 +10,15 @@
         const theme = localStorage.getItem('mode-watcher-theme')
         if (theme) document.documentElement.dataset.theme = theme
       } catch {}
+      // The window's colour, likewise: the styles are a while coming (longest from a dev
+      // server), and a window that waits for them white is a flash for anyone in the dark.
+      // It's the colour the page last had (App.svelte keeps it), or the plain scheme's.
+      try {
+        const mode = localStorage.getItem('mode-watcher-mode')
+        const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.toggle('dark', dark)
+        document.documentElement.style.backgroundColor = localStorage.getItem('background') || (dark ? '#0a0a0a' : '#fff')
+      } catch {}
     </script>
   </head>
   <body>

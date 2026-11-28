@@ -7,7 +7,7 @@
   import { revealItemInDir } from '@tauri-apps/plugin-opener'
   import Activity from '@lucide/svelte/icons/activity'
   import ArrowLeft from '@lucide/svelte/icons/arrow-left'
-  import { ModeWatcher } from 'mode-watcher'
+  import { ModeWatcher, mode, theme as scheme } from 'mode-watcher'
   import { Button } from '$lib/components/ui/button'
   import { Separator } from '$lib/components/ui/separator'
   import * as api from './lib/api'
@@ -20,12 +20,28 @@
   import AddDialog from './lib/AddDialog.svelte'
   import ConsolePane from './lib/Console.svelte'
   import Details from './lib/Details.svelte'
-  import InsightsPane from './lib/Insights.svelte'
   import ResumableList from './lib/Resumable.svelte'
   import SettingsDialog from './lib/SettingsDialog.svelte'
   import StatusBar from './lib/StatusBar.svelte'
   import Toolbar from './lib/Toolbar.svelte'
   import TorrentList from './lib/TorrentList.svelte'
+
+  // The page's colour is kept for the next start, when index.html gives it to the window
+  // before the styles are there to (and to the window now, behind the page, where a scroll
+  // past the end shows it).
+  $effect(() => {
+    void [mode.current, scheme.current]
+    const frame = requestAnimationFrame(() => {
+      const colour = getComputedStyle(document.body).backgroundColor
+      document.documentElement.style.backgroundColor = colour
+      try {
+        localStorage.setItem('background', colour)
+      } catch {
+        // storage that's full or switched off costs the next start its colour, nothing else
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  })
 
   let torrents = $state<TorrentRow[]>([])
   let selected = $state<TorrentId | null>(null)
@@ -298,7 +314,11 @@
         {#if pane === 'console'}
           <ConsolePane lines={logs.lines} first={logs.first} />
         {:else}
-          <InsightsPane {insights} />
+          <!-- the charts are most of what the app is made of, and nobody sees them until they
+               ask: they're fetched then, and the window opens without them -->
+          {#await import('./lib/Insights.svelte') then { default: InsightsPane }}
+            <InsightsPane {insights} />
+          {/await}
         {/if}
       </div>
     </section>

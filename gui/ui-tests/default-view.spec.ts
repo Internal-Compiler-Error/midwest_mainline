@@ -335,7 +335,8 @@ describe('diagnostics', () => {
     // the charts first; the torrents give the window up to them, so nothing of a torrent
     // is left half covered
     await toggle.click()
-    await browser.waitUntil(async () => (await $$('canvas').length) > 0)
+    // the charts are fetched when first asked for, which from Vite is when it compiles them
+    await browser.waitUntil(async () => (await $$('canvas').length) > 0, { timeout: 30_000 })
     await expect($('main')).not.toExist()
     const page = await text()
     for (const word of JARGON) expect(page).toContain(word)
