@@ -15,4 +15,6 @@ tauri-plugin-opener = "2.5.5"
 tauri-plugin-notification = "2.4.0"
 tokio = { version = "1.53", features = ["sync", "time"] }
 tracing = "0.1.44"
-rfd = "0.17.2"
+# No default features: on Linux they pick the XDG portal backend, and rfd refuses to build with
+# that next to the GTK 3 one tauri-plugin-dialog turns on for the same crate.
+rfd = { version = "0.17.2", default-features = false }
