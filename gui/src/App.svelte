@@ -304,36 +304,40 @@
       </div>
 
       {#if selectedTorrent}
-        <!-- taller than the line it draws, so it's easy to take hold of; the arrow keys move
-             it too. A focusable separator is a widget (ARIA's window splitter), which
-             Svelte's checks don't know -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="details height"
-          aria-valuenow={Math.round(detailsShare * 100)}
-          aria-valuemin={Math.round(SHARES[0] * 100)}
-          aria-valuemax={Math.round(SHARES[1] * 100)}
-          tabindex={0}
-          class="relative z-10 -my-1 h-2 shrink-0 cursor-row-resize outline-none after:absolute after:inset-x-0 after:top-1/2 after:h-px after:bg-border hover:after:h-0.5 hover:after:bg-primary focus-visible:after:h-0.5 focus-visible:after:bg-primary"
-          onpointerdown={dragDivider}
-          onkeydown={nudgeDivider}
-        ></div>
-        <!-- it rises from the foot of the window as the sheet it is, and sinks back the same way -->
-        <div class="min-h-24 shrink-0 overflow-auto p-3" style="height: {detailsShare * 100}%" transition:rise>
-          <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
-          {#key selectedTorrent.id}
-            <Details
-              torrent={selectedTorrent}
-              bind:tab={detailsTab}
-              onclose={closeDetails}
-              onreveal={() => reveal(selectedTorrent.id)}
-              onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
-              onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
-              onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
-            />
-          {/key}
+        <!-- The details and the divider at their head are one sheet, which rises from the foot
+             of the window and sinks back the same way; the divider is its top edge and goes
+             with it, where on its own it stood at the top waiting for the rest to arrive. -->
+        <div class="flex min-h-24 shrink-0 flex-col" style="height: {detailsShare * 100}%" transition:rise>
+          <!-- taller than the line it draws, so it's easy to take hold of; the arrow keys move
+               it too. A focusable separator is a widget (ARIA's window splitter), which
+               Svelte's checks don't know -->
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="details height"
+            aria-valuenow={Math.round(detailsShare * 100)}
+            aria-valuemin={Math.round(SHARES[0] * 100)}
+            aria-valuemax={Math.round(SHARES[1] * 100)}
+            tabindex={0}
+            class="relative z-10 -my-1 h-2 shrink-0 cursor-row-resize outline-none after:absolute after:inset-x-0 after:top-1/2 after:h-px after:bg-border hover:after:h-0.5 hover:after:bg-primary focus-visible:after:h-0.5 focus-visible:after:bg-primary"
+            onpointerdown={dragDivider}
+            onkeydown={nudgeDivider}
+          ></div>
+          <div class="min-h-0 flex-1 overflow-auto p-3">
+            <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
+            {#key selectedTorrent.id}
+              <Details
+                torrent={selectedTorrent}
+                bind:tab={detailsTab}
+                onclose={closeDetails}
+                onreveal={() => reveal(selectedTorrent.id)}
+                onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
+                onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
+                onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
+              />
+            {/key}
+          </div>
         </div>
       {/if}
     </main>
