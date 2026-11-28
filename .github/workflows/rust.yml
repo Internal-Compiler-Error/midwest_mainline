@@ -11,12 +11,47 @@ env:
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: midwest_mainline
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        path: midwest_mainline
+    # downloader depends on it by path, as ../juicy_bencode
+    - uses: actions/checkout@v4
+      with:
+        repository: Internal-Compiler-Error/juicy_bencode
+        path: juicy_bencode
+    # mold and clang are the Linux linker in .cargo/config.toml; the rest is what Tauri links
+    - name: System packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y mold clang libwebkit2gtk-4.1-dev libgtk-3-dev \
+          libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+    - run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: midwest_mainline
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 11
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: midwest_mainline/gui/pnpm-lock.yaml
+    # the Tauri crate embeds gui/dist at compile time
+    - name: Front end
+      working-directory: midwest_mainline/gui
+      run: |
+        pnpm install --frozen-lockfile
+        pnpm check
+        pnpm build
     - name: Build
-      run: cargo build --verbose
+      run: cargo build --workspace --all-targets
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo test --workspace
