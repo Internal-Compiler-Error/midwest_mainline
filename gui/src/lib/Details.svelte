@@ -28,6 +28,7 @@
   import TrackerTable from './TrackerTable.svelte'
   import type { PieceMap } from './bus.svelte'
   import PieceBar from './PieceBar.svelte'
+  import Skeleton from './Skeleton.svelte'
 
   let {
     torrent,
@@ -306,7 +307,11 @@
         {/snippet}
         {#snippet body(key)}
           {#if !listed}
-            <!-- the lists come a frame after the rest (see `listed`) -->
+            <!-- the lists come a frame after the rest (see `listed`); as many rows stand in for
+                 one as it has, up to what a section shows -->
+            {@const swarming = !isKnown(torrent) ? 0 : tab === 'trackers' && torrent.kind === 'downloading' ? torrent.trackers.length : torrent.peers.length}
+            {@const coming = key === 'files' ? shownFiles.length : swarming}
+            {#if coming > 0}<Skeleton rows={Math.min(coming, 8)} />{/if}
           {:else if key === 'files'}
             {#if isKnown(torrent)}
               <FileTree
