@@ -10,6 +10,7 @@
   import * as Select from '$lib/components/ui/select'
   import { Switch } from '$lib/components/ui/switch'
   import * as api from './api'
+  import Licences from './Licences.svelte'
   import Limit from './Limit.svelte'
   import { MODES, THEMES, theme } from './theme.svelte'
   import ThemePicker from './ThemePicker.svelte'
@@ -23,6 +24,7 @@
   let uploadKib = $state(0)
   let error = $state('')
   let pickingTheme = $state(false)
+  let showingLicences = $state(false)
   let notice = $state('')
   /// the select's value: an interface's name, or '' for none
   let boundTo = $state('')
@@ -232,7 +234,9 @@
       {#if notice}<p class="text-muted-foreground">{notice}</p>{/if}
     {/if}
     </div>
-    <Dialog.Footer class="flex-row justify-end">
+    <Dialog.Footer class="flex-row items-center justify-end">
+      <Button variant="link" size="sm" class="mr-auto px-0 text-muted-foreground" onclick={() => (showingLicences = true)}>Licences</Button>
+      <Licences bind:open={showingLicences} />
       <Button variant="outline" onclick={() => (isOpen = false)}>Cancel</Button>
       <Button onclick={save} disabled={!draft}>Save</Button>
     </Dialog.Footer>

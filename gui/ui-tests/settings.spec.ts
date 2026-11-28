@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { SIZES, choose, layoutProblems } from '../e2e/app'
 import type { Settings } from '../src/lib/api'
-import { calls, open, reload, trouble, viewport } from './backend'
+import { calls, open, reload, settled, trouble, viewport } from './backend'
 import { settings, state } from './fixtures'
 
 const DIALOG = '[role="dialog"]'
@@ -45,6 +45,49 @@ describe('the limits in settings', () => {
     await $('button=Save').click()
     const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
     expect(saved).toMatchObject({ max_active_downloads: 5, download_limit: 0, upload_limit: 0, max_peers_per_torrent: 0, seed_ratio_limit: 0.1 })
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
+
+describe('the licences, from settings', () => {
+  it('lists every font and scheme definition the app carries, and shows the text of any one', async () => {
+    await open(state({ shown: ['settings'] }))
+    await $('button=Licences').click()
+    const view = '[role="dialog"]:has(button[data-licence])'
+    await $(view).waitForDisplayed()
+    const listed = await $$(`${view} button[data-licence]`).map((line) => line.getText())
+    // the fonts the bundle's notices file has, by the same hand
+    const notices = readFileSync(new URL('../src-tauri/FONT-AND-THEME-LICENCES.txt', import.meta.url), 'utf8')
+    const rule = '='.repeat(78)
+    const titles = [...notices.matchAll(new RegExp(`^${rule}\\n(.+): .+\\n${rule}$`, 'gm'))].map(([, name]) => name)
+    expect(titles.length).toBe(26)
+    expect(listed.map((line) => line.split('\n')[0])).toEqual(titles)
+    expect(listed).toContain('Inter\nSIL Open Font Licence 1.1')
+    expect(listed).toContain('Ubuntu Mono\nUbuntu Font Licence 1.0')
+
+    // one text at a time, under its line; another's line shuts it
+    const line = (name: string) => $(`button[data-licence="${name}"]`)
+    await line('Inter').click()
+    await settled()
+    await expect($(`${view} pre`)).toHaveText(expect.stringContaining('The Inter Project Authors'))
+    await line('Themes, from tweakcn').click()
+    await settled()
+    expect(await $$(`${view} pre`).length).toBe(1)
+    await expect($(`${view} pre`)).toHaveText(expect.stringContaining('Apache License'))
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(view, { overlay: true })).toEqual([])
+    }
+    await viewport(SIZES[0])
+
+    // shut, it leaves the settings as they were, their own buttons within reach
+    await browser.keys('Escape')
+    await $(view).waitForDisplayed({ reverse: true })
+    await expect($('button=Save')).toBeDisplayed()
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 })

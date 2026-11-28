@@ -8,3 +8,9 @@ declare module 'virtual:themes' {
    * light and a dark. */
   export const SCHEMES: { id: string; name: string; group: string; only: 'light' | 'dark' | null }[]
 }
+
+declare module 'virtual:licences' {
+  /** The licences of the fonts and scheme definitions the app carries: whose it is, the list
+   * it's shown under, what its terms are called, and the licence's text. */
+  export const LICENCES: { name: string; group: string; terms: string; text: string }[]
+}
