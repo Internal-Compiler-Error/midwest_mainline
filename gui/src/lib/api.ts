@@ -20,6 +20,8 @@ export interface Progress {
   completed: boolean
   download_bps: number
   upload_bps: number
+  /** the connected peers; of a paused torrent, the ones it had when it stopped (after a
+   * restart, with nothing known of them but the address) */
   peers: Peer[]
   /** pieces are fetched in order, for playing a file while it downloads */
   sequential: boolean

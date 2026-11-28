@@ -14,7 +14,7 @@
   import { Label } from '$lib/components/ui/label'
   import * as Tabs from '$lib/components/ui/tabs'
   import { isFeedUri, isKnown, isMagnetUri, sourceName, type FilePriority, type TorrentRow } from './api'
-  import { humanBytes, rate, wait } from './format'
+  import { REVEAL, humanBytes, rate, wait } from './format'
   import FileTree from './FileTree.svelte'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
@@ -85,6 +85,8 @@
   )
 
   // a second click before a poll shows the first must build on it rather than undo it
+  /// the peers a paused torrent had when it stopped
+  let keptPeers = $derived(torrent.kind === 'paused' ? torrent.peers : [])
   let polledFiles = $derived(isKnown(torrent) ? torrent.files.map((f) => f.selected) : [])
   const files = new Requested(
     () => polledFiles,
@@ -238,7 +240,7 @@
     <div class="flex min-w-0 items-center gap-3">
       <span class="shrink-0 text-muted-foreground">Saved in</span>
       <MiddleTruncate text={torrent.root} class="min-w-0 select-text" />
-      <Button variant="outline" size="xs" class="shrink-0" onclick={onreveal}><FolderOpen />Show in Finder</Button>
+      <Button variant="outline" size="xs" class="shrink-0" onclick={onreveal}><FolderOpen />{REVEAL}</Button>
       <Button variant="outline" size="xs" class="shrink-0" onclick={onmove}><FolderInput />Move to…</Button>
     </div>
     {#if moveError}
@@ -267,8 +269,9 @@
         name="details"
         panes={[
           { key: 'files', label: 'Files', height: 160 },
-          // a torrent that isn't running has no peers and announces to nobody
-          ...(torrent.kind === 'downloading' ? [{ key: 'swarm', label: 'Peers and trackers', height: 256 }] : []),
+          // a torrent that isn't running announces to nobody, and has no peers but the ones a
+          // paused one is remembered to have had
+          ...(torrent.kind === 'downloading' || keptPeers.length > 0 ? [{ key: 'swarm', label: 'Peers and trackers', height: 256 }] : []),
         ]}
       >
         {#snippet heading(key)}
@@ -279,6 +282,10 @@
               <Tabs.Trigger value="peers">Peers ({torrent.peers.length})</Tabs.Trigger>
               <Tabs.Trigger value="trackers">Trackers ({torrent.trackers.length})</Tabs.Trigger>
             </Tabs.List>
+          {:else}
+            <h3 class="font-medium" title="It isn't connected to them now. They're the first it tries when it's resumed.">
+              Peers when paused <span class="font-normal text-muted-foreground">{keptPeers.length}</span>
+            </h3>
           {/if}
         {/snippet}
         {#snippet body(key)}
@@ -306,6 +313,8 @@
             <Tabs.Content value="peers">
               <PeerTable peers={torrent.peers} />
             </Tabs.Content>
+          {:else}
+            <PeerTable peers={keptPeers} stopped />
           {/if}
         {/snippet}
       </Panes>

@@ -58,6 +58,29 @@ describe('the peer table', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('shows the peers a paused torrent had, and only the address of one from an earlier run', async () => {
+    const still = { download_bps: 0, upload_bps: 0 }
+    const peers = [peer('1.2.3.4:6881', still), peer('5.6.7.8:51413', { ...still, client: '', progress: 0 })]
+    await open(state({ torrents: [{ ...downloading(1, 'a.iso', { peers, trackers: [] }), kind: 'paused', reason: 'user' }] }))
+    const heading = $('h3*=Peers when paused')
+    await heading.waitForDisplayed()
+    await expect(heading).toHaveText('Peers when paused 2')
+    const rows = await heading
+      .$('./ancestor::section')
+      .$$('tbody tr')
+      .map((row) => row.$$('td').map((cell) => cell.getText()))
+    expect(rows[0].slice(0, 3)).toEqual(['1.2.3.4:6881', 'qBittorrent 5.1.2', '42%'])
+    expect(rows[1]).toEqual(['5.6.7.8:51413', '', '', '', '', ''])
+    // no tabs: a paused torrent announces to nobody
+    await expect($('[role="tablist"]')).not.toBeExisting()
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('fades a peer in when it connects, and takes one away without the rest jumping', async () => {
     const first = ['1.1.1.1:1001', '2.2.2.2:2002', '3.3.3.3:3003']
     await open(state({ torrents: [downloading(1, 'a.iso', { peers: first.map((addr) => peer(addr)) })] }))

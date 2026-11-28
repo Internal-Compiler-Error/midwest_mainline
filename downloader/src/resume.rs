@@ -21,9 +21,11 @@ use crate::torrent_swarm::TorrentSwarmStats;
 use anyhow::{Context, bail};
 use bitvec::prelude::*;
 use juicy_bencode::BencodeItemView;
+use midwest_mainline::message::{compact_addr, parse_compact_addr};
 use midwest_mainline::types::InfoHash;
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +62,9 @@ pub struct ResumeData {
     pub piece_layers: Option<Vec<u8>>,
     /// BEP 46: the DHT key the torrent updates through, and where in its history it is
     pub feed: Option<Feed>,
+    /// The peers it was connected to when it was last stopped, to dial first when it starts
+    /// again; stored compact, as a tracker's `peers` and `peers6` are (BEP 23, BEP 7).
+    pub peers: Vec<SocketAddr>,
 }
 
 /// The per-torrent switches the user flips, which live in the resume file.
@@ -89,6 +94,7 @@ impl ResumeData {
             web_seeds: torrent.web_seeds.clone(),
             piece_layers: torrent.piece_layers_bencoded(),
             feed: None,
+            peers: vec![],
         }
     }
 
@@ -129,6 +135,13 @@ impl ResumeData {
         }
         dict.raw(b"info", &self.raw_info);
         dict.flag(b"paused", self.paused);
+        for (key, v4) in [(b"peers".as_slice(), true), (b"peers6", false)] {
+            let family = self.peers.iter().filter(|peer| peer.is_ipv4() == v4);
+            let compact: Vec<u8> = family.flat_map(compact_addr).collect();
+            if !compact.is_empty() {
+                dict.bytes(key, &compact);
+            }
+        }
         if let Some(layers) = &self.piece_layers {
             dict.raw(b"piece layers", layers);
         }
@@ -197,6 +210,12 @@ impl ResumeData {
         };
         let skip = dict.remove(b"skip".as_slice());
         let priority = dict.remove(b"priority".as_slice());
+        let mut peers = vec![];
+        for (key, each) in [(b"peers".as_slice(), 6), (b"peers6", 18)] {
+            if let Some(BencodeItemView::ByteString(compact)) = dict.remove(key) {
+                peers.extend(compact.chunks_exact(each).filter_map(parse_compact_addr));
+            }
+        }
 
         let web_seeds = match dict.remove(b"url-list".as_slice()) {
             Some(BencodeItemView::List(urls)) => crate::torrent::web_seed_urls(urls.iter().filter_map(|u| match u {
@@ -263,6 +282,7 @@ impl ResumeData {
             web_seeds,
             piece_layers,
             feed,
+            peers,
         })
     }
 
@@ -510,6 +530,7 @@ pub(crate) async fn save_stopped(
     let mut data = inputs.snapshot(verified, 0).to_data(torrent, root);
     data.paused = paused.is_some();
     data.ratio_reached = paused == Some(true);
+    data.peers = inputs.peers.clone();
     let path = dir.join(ResumeData::file_name(&torrent.info_hash));
     save_in_background(torrent, &path, data, &inputs.persisted).await
 }
@@ -650,6 +671,8 @@ pub(crate) struct ResumeInputs {
     pub feed: watch::Receiver<Option<Feed>>,
     /// the tracker list as the user has edited it
     pub trackers: watch::Receiver<Vec<String>>,
+    /// see `ResumeData::peers`; written for a stopped torrent only
+    pub peers: Vec<SocketAddr>,
 }
 
 impl ResumeInputs {
@@ -874,6 +897,16 @@ mod test {
         };
         assert_eq!(ResumeData::decode(&by_ratio.encode()).unwrap(), by_ratio);
         assert!(!paused.encode().windows(13).any(|w| w == b"ratio reached"));
+
+        let with_peers = ResumeData {
+            peers: vec!["10.0.0.1:6881".parse().unwrap(), "[2001:db8::1]:51413".parse().unwrap()],
+            ..paused.clone()
+        };
+        assert_eq!(ResumeData::decode(&with_peers.encode()).unwrap(), with_peers);
+        assert!(
+            !paused.encode().windows(5).any(|w| w == b"peers"),
+            "left out when there are none"
+        );
 
         let skipping = ResumeData {
             selected: vec![false],
@@ -1152,6 +1185,7 @@ mod test {
                 persisted: bitvec![u8, Msb0; 0; 7].into_boxed_bitslice(),
                 feed: watch::channel(None).1,
                 trackers: watch::channel(torrent.all_trackers()).1,
+                peers: vec![],
             },
             dir.clone(),
             shutdown.clone(),
@@ -1213,6 +1247,7 @@ mod test {
                 feed: watch::channel(None).1,
                 priorities: watch::channel(vec![]).1,
                 trackers: watch::channel(torrent.all_trackers()).1,
+                peers: vec![],
             },
             resume_dir.clone(),
             shutdown.clone(),
@@ -1282,6 +1317,7 @@ mod test {
                 feed: watch::channel(None).1,
                 priorities: watch::channel(vec![]).1,
                 trackers: watch::channel(torrent.all_trackers()).1,
+                peers: vec![],
             },
             dir.join("nested"),
             shutdown.clone(),

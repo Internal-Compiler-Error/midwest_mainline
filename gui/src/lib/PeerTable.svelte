@@ -1,5 +1,6 @@
 <script lang="ts">
-  // The connected peers, in a sortable, resizable table (see DataTable).
+  // The connected peers, in a sortable, resizable table (see DataTable). `stopped` is for the
+  // peers a paused torrent had: the same table, faint, since nobody in it is connected now.
   import type { Peer } from './api'
   import { peerFlags } from './api'
   import { countries } from './countries.svelte'
@@ -7,7 +8,7 @@
   import { humanBytes, percent, rate } from './format'
   import Num from './Num.svelte'
 
-  let { peers }: { peers: Peer[] } = $props()
+  let { peers, stopped = false }: { peers: Peer[]; stopped?: boolean } = $props()
 
   $effect(() => countries.want(peers.map((p) => p.addr)))
 
@@ -38,7 +39,7 @@
   rows={peers}
   rowKey={(p) => p.addr}
   {columns}
-  class="text-xs"
+  class={stopped ? 'text-xs text-muted-foreground' : 'text-xs'}
 >
   {#snippet cell(peer, col)}
     {#if col.key === 'addr'}
@@ -62,6 +63,8 @@
       {/if}
     {:else if col.key === 'client'}
       <span title={peer.client}>{peer.client}</span>
+    {:else if stopped && !peer.client}
+      <!-- one from an earlier run: its address is all that was kept -->
     {:else if col.key === 'has'}
       <Num value={peer.progress * 100} format={percent} />
     {:else if col.key === 'down'}

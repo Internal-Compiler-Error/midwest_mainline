@@ -150,7 +150,8 @@ pub struct Progress {
     pub completed: bool,
     pub download_bps: f64,
     pub upload_bps: f64,
-    /// connected peers; empty while paused
+    /// The connected peers. Of a paused torrent, the ones it had when it stopped, as they
+    /// were then and with nothing moving; after a restart only their addresses are known.
     pub peers: Vec<PeerInfo>,
     /// pieces are fetched in order, see `Session::set_sequential`
     pub sequential: bool,
@@ -399,7 +400,7 @@ impl Resolved {
                 (true, false) => Some(PauseReason::User),
                 (true, true) => Some(PauseReason::RatioReached),
             },
-            peers: vec![],
+            peers: data.peers,
             uploaded: data.uploaded,
             modes: data.modes,
             feed: data.feed,
@@ -601,6 +602,10 @@ struct TorrentTask {
     /// bytes uploaded in earlier stretches of this torrent's life, including earlier
     /// sessions (from the resume file); the running swarm's own count is added on top
     uploaded_before: u64,
+    /// The peers of the last running stretch as it ended (of an earlier session's, their
+    /// addresses): what a paused torrent shows, what the resume file of a stopped one keeps,
+    /// and who the next stretch dials first.
+    last_peers: Vec<PeerSnapshot>,
     /// the bitfield the resume file on disk holds, see `ResumeInputs::persisted`
     persisted: BitBox<u8, Msb0>,
     /// BEP 46, read by the resume saver and the session's entry
@@ -947,6 +952,7 @@ impl TorrentTask {
         self.controls.modes.send_replace(modes);
         self.controls.trackers.send_replace(torrent.all_trackers());
         self.uploaded_before = uploaded;
+        self.last_peers = peers.iter().copied().map(PeerSnapshot::of_address).collect();
 
         // the counters of the last running stretch, for the paused snapshot
         let mut last_stats = None;
@@ -1049,6 +1055,7 @@ impl TorrentTask {
             persisted: self.persisted.clone(),
             feed: self.feed.subscribe(),
             trackers: self.controls.trackers.subscribe(),
+            peers: self.last_peers.iter().map(|peer| peer.addr).collect(),
         }
     }
 
@@ -1385,7 +1392,7 @@ impl TorrentTask {
             self.client.remove_torrent(info_hash);
             anyhow::bail!("torrent was added but reported no stats");
         };
-        let peers = self.client.peers(torrent).unwrap_or_else(|| watch::channel(vec![]).1);
+        let connected = self.client.peers(torrent).unwrap_or_else(|| watch::channel(vec![]).1);
         let trackers = self
             .client
             .trackers(torrent)
@@ -1402,7 +1409,7 @@ impl TorrentTask {
         let _ = self.phase.send(Phase::Downloading {
             shown: self.shown(torrent, root),
             stats: stats.clone(),
-            peers,
+            peers: connected.clone(),
             trackers,
         });
         self.bus.emit(Event::TorrentStarted {
@@ -1464,6 +1471,18 @@ impl TorrentTask {
                 }
             }
         };
+        // who it was connected to, before the connections close: a web seed is no peer to dial
+        self.last_peers = connected
+            .borrow()
+            .iter()
+            .filter(|peer| peer.web_seed.is_none())
+            .map(|peer| PeerSnapshot {
+                download_bps: 0.0,
+                outstanding: 0,
+                ..peer.clone()
+            })
+            .collect();
+        *peers = self.last_peers.iter().map(|peer| peer.addr).collect();
         // the torrent leaves the client; the saver gets its final write in before anything
         // is deleted, or the deletion would race it
         self.client.remove_torrent(info_hash);
@@ -1625,6 +1644,7 @@ impl TorrentTask {
                 shown: self.shown(torrent, root),
                 stats: stats.clone(),
                 reason,
+                peers: self.last_peers.clone(),
             });
             let saved = self.save_stopped(torrent, root, verified, Some(reason)).await;
             tokio::select! {
@@ -1708,6 +1728,8 @@ enum Phase {
         /// the last stats before the swarm was stopped
         stats: TorrentSwarmStats,
         reason: PauseReason,
+        /// see `TorrentTask::last_peers`
+        peers: Vec<PeerSnapshot>,
     },
     Queued {
         shown: Shown,
@@ -2514,6 +2536,7 @@ impl Session {
             claimed: self.claimed.clone(),
             settings: self.settings.subscribe(),
             uploaded_before: 0,
+            last_peers: vec![],
             persisted: BitBox::default(),
             feed: watch::channel(None).0,
             updates: self.updates.0.clone(),
@@ -2677,10 +2700,18 @@ impl Entry {
                 progress.trackers = trackers.borrow().iter().map(tracker_info).collect();
                 TorrentState::Downloading(progress)
             }
-            Phase::Paused { shown, stats, reason } => TorrentState::Paused {
-                progress: self.idle(&shown, &stats),
+            Phase::Paused {
+                shown,
+                stats,
                 reason,
-            },
+                peers,
+            } => {
+                let mut progress = self.idle(&shown, &stats);
+                // `idle` forgot every rate, so these come out as moving nothing
+                progress.peers = self.peers(&peers);
+                self.peer_rates.clear();
+                TorrentState::Paused { progress, reason }
+            }
             Phase::Queued { shown, stats } => TorrentState::Queued(self.idle(&shown, &stats)),
         }
     }
@@ -3567,6 +3598,99 @@ mod test {
         session.unpause(id);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         assert_eq!(std::fs::metadata(root.join("session.bin")).unwrap().len(), 40);
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The peers a torrent had are kept when it's paused: shown as they were, written to the
+    /// resume file, and dialled first when it runs again, in this session or the next.
+    #[test]
+    fn a_paused_torrent_keeps_its_peers_and_dials_them_again() {
+        use std::io::{Read, Write};
+        let dir = scratch("paused-peers");
+        let torrent_file = write_torrent_file(&dir);
+        let root = dir.join("downloads");
+        // a peer that shakes hands and then only listens
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = listener.local_addr().unwrap();
+        let (dialled, dials) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut theirs = [0u8; 68];
+                if stream.read_exact(&mut theirs).is_err() {
+                    continue;
+                }
+                let mut ours = theirs;
+                ours[48..].copy_from_slice(b"-TS0001-a.test.peer.");
+                if stream.write_all(&ours).is_err() || dialled.send(()).is_err() {
+                    return;
+                }
+                std::thread::spawn(move || while matches!(stream.read(&mut [0u8; 1024]), Ok(n) if n > 0) {});
+            }
+        });
+        let config = || {
+            let mut config = test_config(&dir);
+            config.settings.encryption = crate::config::Encryption::Disabled;
+            config
+        };
+        let known = |session: &mut Session, id| {
+            let torrents = session.torrents();
+            match torrents.iter().find(|(i, _)| *i == id) {
+                Some((_, TorrentState::Paused { progress, .. } | TorrentState::Downloading(progress))) => {
+                    progress.peers.iter().map(|p| p.addr.clone()).collect()
+                }
+                _ => vec![],
+            }
+        };
+        let connected = |session: &mut Session, id| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !matches!(session.torrents().iter().find(|(i, _)| *i == id), Some((_, TorrentState::Downloading(p))) if p.peers.len() == 1)
+            {
+                assert!(Instant::now() < deadline, "the peer never connected");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        // a resume file is how a torrent comes by a peer without a tracker
+        let torrent = crate::parse_torrent(&std::fs::read(&torrent_file).unwrap()).unwrap();
+        let data = ResumeData {
+            peers: vec![peer],
+            ..ResumeData::from_torrent(&torrent, &root, &bitvec![u8, Msb0; 0; 3])
+        };
+        let path = dir.join("resume").join(ResumeData::file_name(&torrent.info_hash));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut session = Session::new(config()).unwrap();
+        data.write(&path).unwrap();
+        let id = session.resume(&path);
+        connected(&mut session, id);
+        dials.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        session.pause(id);
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
+        let torrents = session.torrents();
+        let Some((_, TorrentState::Paused { progress, .. })) = torrents.iter().find(|(i, _)| *i == id) else {
+            unreachable!()
+        };
+        assert_eq!(progress.peers.len(), 1);
+        assert_eq!(progress.peers[0].addr, peer.to_string());
+        assert!(
+            progress.peers[0].client.contains("TS"),
+            "as it was: {:?}",
+            progress.peers[0]
+        );
+        session.shutdown();
+        assert_eq!(ResumeData::read(&path).unwrap().peers, vec![peer]);
+
+        // the next session knows the address, and dials it once the torrent runs
+        let mut session = Session::new(config()).unwrap();
+        let id = session.resume(&path);
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
+        assert_eq!(known(&mut session, id), vec![peer.to_string()]);
+        assert!(dials.try_recv().is_err(), "nobody is dialled while it's paused");
+        session.unpause(id);
+        connected(&mut session, id);
+        dials.recv_timeout(Duration::from_secs(5)).unwrap();
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }

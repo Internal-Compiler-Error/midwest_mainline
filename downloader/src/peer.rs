@@ -323,6 +323,28 @@ pub struct PeerSnapshot {
     pub web_seed: Option<String>,
 }
 
+impl PeerSnapshot {
+    /// A peer of which only the address is known: one remembered from an earlier run.
+    pub fn of_address(addr: SocketAddr) -> Self {
+        Self {
+            addr,
+            client: String::new(),
+            progress: 0.0,
+            downloaded: 0,
+            uploaded: 0,
+            download_bps: 0.0,
+            choked_us: true,
+            choked_them: true,
+            interested_us: false,
+            interested_them: false,
+            outstanding: 0,
+            encrypted: false,
+            utp: false,
+            web_seed: None,
+        }
+    }
+}
+
 /// A human-readable client name from a peer id. Azureus-style ids (`-XX1234-...`) name the
 /// client by a two-letter code and its version; Shadow-style (`X1234---...`) by one letter;
 /// anything else is shown as its printable prefix.

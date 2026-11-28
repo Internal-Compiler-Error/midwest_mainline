@@ -52,7 +52,7 @@
     }
   }
   /// every pane that has been seen, in the user's order: one that isn't there just now (a
-  /// paused torrent has no peers to list) keeps its place for when it's back
+  /// queued torrent has no peers to list) keeps its place for when it's back
   let order = $state<string[]>(untrack(() => remembered().order ?? []))
   let heights = $state<Record<string, number>>(untrack(() => remembered().heights ?? {}))
   /// the ones put away
