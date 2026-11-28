@@ -182,12 +182,14 @@
 
   /// A column on its way somewhere else: where it was, where it would land if let go now,
   /// how far it has been carried, and whether it has been let go and is settling there.
-  let drag = $state<{ key: string; from: number; to: number; dx: number; settling: boolean } | null>(null)
+  let drag = $state<{ key: string; from: number; to: number; dx: number; settling: boolean; left: number; width: number } | null>(null)
   let moving = $derived(drag?.key ?? null)
   /// set while the click that ends a drag goes by, so that it doesn't sort
   let dropped = false
   /// how long a column takes to slide aside, or into place
-  const GLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160
+  const GLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 240
+  /// quick off the mark and long in the settling, which reads as weight rather than a snap
+  const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
 
   /// While a column is carried nothing in the table changes places: the carried column is
   /// drawn where the pointer has it and the ones it has passed are drawn a column's width
@@ -204,9 +206,7 @@
     // the carried one keeps up with the pointer rather than gliding after it
     return [`--glide: ${GLIDE}ms`, ...shifts, ...(settling ? [] : [`--glide-${key}: 0s`])].join('; ')
   })
-  /// how the carried column looks: a lighter, opaque strip with an edge down each side
-  const LIFTED = 'bg-muted shadow-[inset_1px_0_0_var(--ring),inset_-1px_0_0_var(--ring)]'
-  const placed = (col: Column<T>) => `translate: var(--shift-${col.key}, 0px); transition: translate var(--glide-${col.key}, var(--glide, 0s)) ease-out`
+  const placed = (col: Column<T>) => `translate: var(--shift-${col.key}, 0px); transition: translate var(--glide-${col.key}, var(--glide, 0s)) ${EASE}`
 
   /// Moves the column `by` places, as far as there are places.
   function shift(col: Column<T>, by: number) {
@@ -235,7 +235,9 @@
       const to = from + widths.filter((_, i) => i > from && crossed(i)).length - widths.filter((_, i) => i < from && crossed(i)).length
       // carried no further than the table's own edges
       const dx = Math.max(-starts[from], Math.min(end - starts[from] - widths[from], m.clientX - startX))
-      drag = { key: col.key, from, to, dx, settling: false }
+      // where the column lies within what's showing of a table scrolled sideways
+      const left = starts[from] - (row.closest('[data-slot="table-container"]')?.scrollLeft ?? 0)
+      drag = { key: col.key, from, to, dx, settling: false, left, width: widths[from] }
     }
     const stop = () => {
       window.removeEventListener('pointermove', move)
@@ -275,13 +277,23 @@
 </script>
 
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
-<div bind:clientWidth={room} style={carried}>
+<div bind:clientWidth={room} class="relative" style={carried}>
+  {#if drag}
+    <!-- What makes the carried column one thing lifted off the table rather than a stack of
+         lit cells: a frame around all of it that casts a shadow on its neighbours. It pops in
+         when the column is picked up and fades as the column settles. -->
+    <div
+      class="pointer-events-none absolute inset-y-0 z-20 rounded-sm shadow-[0_0_0_1px_var(--ring),0_12px_32px_4px_rgb(0_0_0/0.55)] animate-in duration-150 fade-in zoom-in-95"
+      style="left: {drag.left}px; width: {drag.width}px; translate: {drag.dx}px; opacity: {drag.settling ? 0 : 1};
+        transition: translate {drag.settling ? GLIDE : 0}ms {EASE}, opacity {GLIDE}ms ease-in"
+    ></div>
+  {/if}
   <Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
     <Table.Header>
       <Table.Row>
         {#each columns as col (col.key)}
           <Table.Head
-            class={['relative select-none', col.right && 'text-right', moving === col.key && ['z-10 cursor-grabbing', LIFTED]]}
+            class={['relative select-none', col.right && 'text-right', moving === col.key && 'z-10 cursor-grabbing bg-muted']}
             style="width: {col.width * stretch}px; {placed(col)}"
             title={col.title}
             aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
@@ -324,7 +336,7 @@
       <Table.Row class={onrow && 'cursor-pointer'} title={onrow && rowTitle} onclick={() => onrow?.(row)}>
         {#each columns as col (col.key)}
           <!-- the carried column is opaque and on top: it passes over the ones it crosses -->
-          <Table.Cell class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && ['relative z-10', LIFTED]]} style={placed(col)}
+          <Table.Cell class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'relative z-10 bg-muted']} style={placed(col)}
             >{@render cell(row, col)}</Table.Cell
           >
         {/each}
