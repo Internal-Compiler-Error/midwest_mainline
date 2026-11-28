@@ -142,6 +142,21 @@
   /// table always reaches the right edge; once they need more than there is, it scrolls.
   let stretch = $derived(width > 0 ? Math.max(1, room / width) : 1)
 
+  /// Moves the edge between `col` and the column after it by `by`, from where the two
+  /// widths `start` had it. What one gains the other gives up, so that edge is the only
+  /// thing in the table that moves: every other column, and the table's own edge, stay
+  /// where they are. The last column has nobody to take from and just changes width.
+  function widen(col: Column<T>, by: number, start: readonly [number, number] = [col.width, columns[columns.indexOf(col) + 1]?.width ?? 0]) {
+    const next = columns[columns.indexOf(col) + 1]
+    if (!next) {
+      col.width = Math.max(MIN_WIDTH, start[0] + by)
+      return
+    }
+    const both = start[0] + start[1]
+    col.width = Math.max(MIN_WIDTH, Math.min(both - MIN_WIDTH, start[0] + by))
+    next.width = both - col.width
+  }
+
   function resize(e: PointerEvent, col: Column<T>) {
     e.preventDefault()
     e.stopPropagation()
@@ -149,28 +164,10 @@
     ;(e.currentTarget as HTMLElement).focus()
     resizing = col.key
     const startX = e.clientX
-    const startWidth = col.width
     const startStretch = stretch
-    const index = columns.indexOf(col)
-    const before = columns.slice(0, index).reduce((sum, c) => sum + c.width, 0)
-    const others = width - startWidth
-    const startEdge = (before + startWidth) * startStretch
-    // The width that puts the column's edge under the pointer. While the columns are
-    // stretched, widening one takes room from all the others, so the edge moves by less
-    // than the width does: with the edge at x, room * (before + w) / (others + w) = x.
-    const move = (m: PointerEvent) => {
-      const dx = m.clientX - startX
-      const x = startEdge + dx
-      let w = x - before
-      if (index === columns.length - 1) {
-        // the last one's edge is the table's, which stays put while there's room to spare
-        w = startWidth + dx / startStretch
-      } else if (x < room) {
-        const stretched = (x * others - room * before) / (room - x)
-        if (others + stretched < room) w = stretched
-      }
-      col.width = Math.max(MIN_WIDTH, w)
-    }
+    const start = [col.width, columns[columns.indexOf(col) + 1]?.width ?? 0] as const
+    // the widths are what the columns ask for; on screen each is `stretch` times that
+    const move = (m: PointerEvent) => widen(col, (m.clientX - startX) / startStretch, start)
     const stop = () => {
       resizing = null
       window.removeEventListener('pointermove', move)
@@ -328,7 +325,7 @@
     const by = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
     if (!by) return
     e.preventDefault()
-    col.width = Math.max(MIN_WIDTH, col.width + by * (e.shiftKey ? 40 : 10))
+    widen(col, by * (e.shiftKey ? 40 : 10))
   }
 </script>
 

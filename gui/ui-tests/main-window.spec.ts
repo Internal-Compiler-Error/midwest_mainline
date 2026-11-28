@@ -124,8 +124,14 @@ describe('the main window', () => {
     const width = async () => (await column.getSize()).width
     const set = async () => Number(await edge.getAttribute('aria-valuenow'))
     const before = await width()
+    /// where every column's left edge is
+    const edges = () => $$(`${panel} th`).map(async (th) => Math.round((await th.getLocation()).x))
+    const lay = await edges()
     await edge.dragAndDrop({ x: -120, y: 0 })
     expect(Math.abs((await width()) - (before - 120))).toBeLessThan(1.5)
+    // only the dragged edge moved (it's the left edge of the next column, in the order the
+    // sorting above left): the column after gave up the room, and the rest stayed put
+    expect(await edges()).toEqual(lay.map((x, i) => (i === 1 ? x - 120 : x)))
     // the columns share the room the window has to spare, so the table still ends where it did
     const table = await $(`${panel} table`).getSize()
     const container = await $(`${panel} table`).parentElement().getSize()
