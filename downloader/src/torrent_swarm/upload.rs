@@ -415,9 +415,6 @@ mod test {
         let Some(Ok(BtMessage::BitField(_))) = leech.next().await else {
             panic!("expected our bitfield first");
         };
-        let Some(Ok(BtMessage::Interested(_))) = leech.next().await else {
-            panic!("expected Interested");
-        };
         leech
             .send(BtMessage::Request(BlockRef {
                 index: 0,
@@ -545,9 +542,6 @@ mod test {
         let mut leech = fake_peer_with(&handle, "10.0.0.4:6881", true).await;
         let Some(Ok(BtMessage::HaveAll(_))) = leech.next().await else {
             panic!("a seeder greets a fast peer with HaveAll");
-        };
-        let Some(Ok(BtMessage::Interested(_))) = leech.next().await else {
-            panic!("expected Interested");
         };
         leech
             .send(BtMessage::Interested(crate::wire::Interested))

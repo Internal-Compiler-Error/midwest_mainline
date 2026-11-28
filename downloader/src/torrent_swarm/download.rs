@@ -155,7 +155,8 @@ impl TorrentSwarm {
         self.stat.written += size;
         let was_complete = self.stat.completed;
         // what `refresh` would work out, without recounting the whole bitfield per piece
-        if self.stat.wanted[piece as usize] {
+        let wanted = self.stat.wanted[piece as usize];
+        if wanted {
             self.stat.left -= size;
         }
         self.stat.completed = self.stat.left == 0;
@@ -175,7 +176,15 @@ impl TorrentSwarm {
         // their next periodic announce, which could be minutes away
         self.publish_stats();
 
-        self.broadcast(|peer| peer.send_have(piece));
+        self.broadcast(|peer| {
+            peer.send_have(piece)?;
+            // one piece fewer to want it for, and perhaps none: the same count as a pass
+            // over its bitfield would give, without one per peer per piece
+            if wanted && peer.they_have(piece) {
+                peer.of_interest = peer.of_interest.saturating_sub(1);
+            }
+            peer.follow_interest()
+        });
         self.schedule();
     }
 
@@ -283,6 +292,41 @@ impl TorrentSwarm {
 mod test {
     use super::super::test_support::*;
     use super::*;
+
+    /// BEP 3: interested is having something to ask the peer for. A peer with nothing isn't
+    /// told so, one that comes by a piece is, and it's taken back once we have the piece too.
+    #[tokio::test]
+    async fn interest_follows_what_the_peer_has_that_we_still_want() {
+        let (swarm, handle, path) = swarm("interest");
+        tokio::spawn(swarm.work_loop());
+
+        let mut peer = fake_peer(&handle, "10.0.0.1:6881").await;
+        // with nothing declared, this expects no Interested either
+        open_with(&mut peer, 0).await;
+        peer.send(BtMessage::Have(crate::wire::Have { checked: 1 }))
+            .await
+            .unwrap();
+
+        let mut said = Vec::new();
+        let serving = async {
+            while said.last() != Some(&false) {
+                match peer.next().await {
+                    Some(Ok(BtMessage::Request(req))) => {
+                        assert_eq!(said, [true], "asked before saying we're interested");
+                        peer.send(block(req)).await.unwrap()
+                    }
+                    Some(Ok(BtMessage::Interested(_))) => said.push(true),
+                    Some(Ok(BtMessage::NotInterested(_))) => said.push(false),
+                    Some(Ok(BtMessage::Have(_))) => {}
+                    Some(Ok(other)) => panic!("unexpected {other:?}"),
+                    other => panic!("peer socket ended: {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap();
+        assert_eq!(said, [true, false]);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[tokio::test]
     async fn downloads_pieces_from_a_peer_and_announces_them() {

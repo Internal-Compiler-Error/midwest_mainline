@@ -45,7 +45,7 @@ impl TorrentSwarm {
     }
 
     /// Takes ownership of a handshaken socket. Sends our side of the opening exchange (BEP 10
-    /// extended handshake, then BitField/HaveAll/HaveNone, then Interested) before the peer
+    /// extended handshake, then BitField/HaveAll/HaveNone) before the peer
     /// joins `peers`, so nothing else can be written to it first.
     pub(super) fn add_peer(&mut self, connected: ConnectedPeer) {
         let remote_addr = canonical(connected.remote_addr);
@@ -165,9 +165,9 @@ impl TorrentSwarm {
         {
             peer.send_port(port)?;
         }
-        // BEP 3: connections start choked; whether to unchoke is the choking algorithm's
-        // call, not an automatic grant on connect
-        peer.show_interest()
+        // BEP 3: connections start choked and not interested, both ways. Whether to unchoke is
+        // the choking algorithm's call, and our interest waits to hear what the peer has
+        Ok(())
     }
 
     /// Addresses from a tracker, the DHT, LSD or the metadata fetch.
@@ -478,6 +478,11 @@ mod test {
             connected.remote_supports_dht = true;
             handle.peer_connected(connected).await;
 
+            // our interest, once it's said what it has, is the last of the opening
+            let has = vec![0xFF].into();
+            peer.send(BtMessage::BitField(crate::wire::BitField { has }))
+                .await
+                .unwrap();
             let mut opening = vec![];
             while !matches!(opening.last(), Some(BtMessage::Interested(_))) {
                 opening.push(peer.next().await.unwrap().unwrap());

@@ -576,6 +576,15 @@ impl TorrentSwarm {
         self.picker.explore_slots = schedule::explore_slots(to_get);
         self.stat.refresh(&self.torrent);
         self.publish_stats();
+        let (wanted, verified) = (&self.stat.wanted, &self.stat.verified);
+        for peer in &mut self.peers {
+            peer.of_interest = peer
+                .bitfield()
+                .iter_ones()
+                .filter(|&p| wanted[p] && !verified[p])
+                .count();
+        }
+        self.broadcast(Peer::follow_interest);
         self.schedule();
     }
 

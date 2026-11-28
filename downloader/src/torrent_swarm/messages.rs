@@ -60,6 +60,14 @@ impl TorrentSwarm {
                 }
             }
         }
+        // before anything is asked of the peer below: a request comes after the interest
+        let wanted = |p: usize| self.stat.wanted[p] && !self.stat.verified[p];
+        if new_piece.is_some_and(|p| wanted(p as usize)) {
+            peer.of_interest += 1;
+        } else if gained || !lost.is_empty() {
+            peer.of_interest = peer.bitfield().iter_ones().filter(|&p| wanted(p)).count();
+        }
+        let told = peer.follow_interest();
         if let Some(ip) = peer.yourip.take()
             && let Some(agreed) = self.shared.external.vote(ip, &peer.remote_addr.to_string())
         {
@@ -75,6 +83,10 @@ impl TorrentSwarm {
                     choked: peer.choked_us,
                     by_us: false,
                 });
+            }
+            if told.is_err() {
+                self.drop_peer(idx, "send failed");
+                return applied;
             }
             let addr = self.peers[idx].remote_addr;
             for &piece in &lost {

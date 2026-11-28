@@ -6,8 +6,8 @@ use crate::settings::{
 use crate::stream::{DialHints, PeerStream};
 use crate::torrent::Torrent;
 use crate::wire::{
-    BitField, BlockRef, BtCodec, BtMessage, Choke, Extended, Have, HaveAll, HaveNone, Interested, KeepAlive, Piece,
-    Port, Unchoke,
+    BitField, BlockRef, BtCodec, BtMessage, Choke, Extended, Have, HaveAll, HaveNone, Interested, KeepAlive,
+    NotInterested, Piece, Port, Unchoke,
 };
 use anyhow::Context;
 use bitvec::prelude::*;
@@ -276,6 +276,9 @@ pub(crate) struct Peer {
     pub choked_us: bool,
     /// We are interested in them, i.e. they have something we want
     pub interested_them: bool,
+    /// how many of its pieces we still want, which is what our interest follows; the swarm
+    /// keeps the count, as it knows what we want
+    pub of_interest: usize,
     /// They are interested in us, i.e. they want something from us
     pub interested_us: bool,
 
@@ -479,6 +482,7 @@ impl Peer {
             choked_them: true,
             choked_us: true,
             interested_them: false,
+            of_interest: 0,
             interested_us: false,
             requested: BTreeMap::new(),
             uploads: BTreeSet::new(),
@@ -820,10 +824,24 @@ impl Peer {
         Ok(())
     }
 
-    pub fn show_interest(&mut self) -> io::Result<()> {
-        self.send(BtMessage::Interested(Interested))?;
-        self.interested_them = true;
+    /// Tells the peer whether it has anything we want, when that's not what it was last told.
+    /// Interest we don't have takes one of the peer's few unchoke slots from someone who'd
+    /// use it.
+    pub fn set_interest(&mut self, interested: bool) -> io::Result<()> {
+        if interested == self.interested_them {
+            return Ok(());
+        }
+        self.send(match interested {
+            true => BtMessage::Interested(Interested),
+            false => BtMessage::NotInterested(NotInterested),
+        })?;
+        self.interested_them = interested;
         Ok(())
+    }
+
+    /// Goes by `of_interest`, which the swarm has just changed.
+    pub fn follow_interest(&mut self) -> io::Result<()> {
+        self.set_interest(self.of_interest > 0)
     }
 
     pub fn send_bitfield(&mut self, bit_field: BitField) -> io::Result<()> {

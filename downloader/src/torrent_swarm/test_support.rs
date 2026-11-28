@@ -194,8 +194,8 @@ pub(super) async fn fake_connection(pretend_addr: &str, fast: bool) -> (Connecte
     (connected, Framed::new(theirs, BtCodec))
 }
 
-/// The fake peer's side of the opening exchange: it expects our BitField and Interested,
-/// then declares it has everything and unchokes us.
+/// The fake peer's side of the opening exchange: it expects our BitField, declares it has
+/// everything, expects our Interested for that, and unchokes us.
 pub(super) async fn open_as_seeder(peer: &mut Wire) {
     open_with(peer, 0xFF).await;
 }
@@ -205,14 +205,16 @@ pub(super) async fn open_with(peer: &mut Wire, bitfield: u8) {
     let Some(Ok(BtMessage::BitField(_))) = peer.next().await else {
         panic!("expected our bitfield first");
     };
-    let Some(Ok(BtMessage::Interested(_))) = peer.next().await else {
-        panic!("expected Interested after the bitfield");
-    };
     peer.send(BtMessage::BitField(BitField {
         has: vec![bitfield; 1].into(),
     }))
     .await
     .unwrap();
+    if bitfield != 0 {
+        let Some(Ok(BtMessage::Interested(_))) = peer.next().await else {
+            panic!("expected Interested once we'd heard what the peer has");
+        };
+    }
     peer.send(BtMessage::Unchoke(crate::wire::Unchoke)).await.unwrap();
 }
 
