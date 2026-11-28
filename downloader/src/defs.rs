@@ -25,6 +25,14 @@ impl Identity {
     pub fn advertised_port(&self) -> Option<u16> {
         (!self.net.hides_address()).then(|| self.serving.port())
     }
+
+    /// The DHT node's UDP port: uTP has the listen port's number, and a node's port is its own
+    /// business (BEP 5 carries it in the Port message), so the next one up keeps it stable
+    /// across restarts and one thing to forward.
+    pub fn dht_port(&self) -> u16 {
+        let port = self.serving.port();
+        if port == u16::MAX { port - 1 } else { port + 1 }
+    }
 }
 
 /// A fresh peer id in the Azureus style other clients recognise: `-DL0100-` (this client,

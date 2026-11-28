@@ -122,7 +122,7 @@ impl BtClient {
         let port_mapping = if settings.borrow().port_mapping && on_the_lan {
             let ports = portmap::Ports {
                 peer: id.serving.port(),
-                dht: id.dht.then(|| settings.borrow().dht_port()),
+                dht: id.dht.then(|| id.dht_port()),
             };
             portmap::start(ports, shutdown.clone(), events.clone())
         } else {

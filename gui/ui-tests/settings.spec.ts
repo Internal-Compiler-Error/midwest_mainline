@@ -49,6 +49,37 @@ describe('the limits in settings', () => {
   })
 })
 
+describe('the listen port in settings', () => {
+  it('is a number, or a switch for a different one each start, which saves as port 0', async () => {
+    await open(state({ shown: ['settings'] }))
+    await $('#listen-port').waitForDisplayed()
+    await expect($('#listen-port')).toHaveValue('6881')
+    await expect($('#any-port')).toHaveAttribute('aria-checked', 'false')
+
+    await $('#any-port').click()
+    await expect($('#listen-port')).toBeDisabled()
+    await expect($('#listen-port')).toHaveValue('')
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await $('button=Save').click()
+    expect((await calls<{ settings: Settings }>('update_settings')).at(-1)?.settings.listen_port).toBe(0)
+
+    // read back as port 0, it's the switch that's on and no 0 in the field; off again, the
+    // field has a port to offer
+    await open(state({ settings: { ...settings, listen_port: 0 }, shown: ['settings'] }))
+    await $('#listen-port').waitForDisplayed()
+    await expect($('#any-port')).toHaveAttribute('aria-checked', 'true')
+    await expect($('#listen-port')).toHaveValue('')
+    await $('#any-port').click()
+    await expect($('#listen-port')).toHaveValue('6881')
+    await $('button=Save').click()
+    expect((await calls<{ settings: Settings }>('update_settings')).at(-1)?.settings.listen_port).toBe(6881)
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
+
 describe('the licences, from settings', () => {
   it('lists every font and scheme definition the app carries, and shows the text of any one', async () => {
     await open(state({ shown: ['settings'] }))

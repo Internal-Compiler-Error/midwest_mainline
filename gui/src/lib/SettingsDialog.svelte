@@ -33,6 +33,10 @@
     onsaved: (settings: Settings) => void
   } = $props()
   let draft = $state<Settings | null>(null)
+  // the settings have "any port" as port 0; here it's a switch, and the field keeps the number
+  // to go back to
+  let anyPort = $state(false)
+  let port = $state(6881)
   let shell = $state<ShellSettings | null>(null)
   /// where the app's icon is, to say so
   const iconIn = /Mac/.test(navigator.userAgent) ? 'menu bar' : 'tray'
@@ -88,6 +92,8 @@
       api.shellSettings().then((s) => (shell = s))
       api.settings().then((s) => {
         draft = s
+        anyPort = s.listen_port === 0
+        if (!anyPort) port = s.listen_port
         boundTo = s.interface ?? ''
         proxyKind = s.proxy?.kind ?? ''
         if (s.proxy) proxy = { ...s.proxy }
@@ -145,6 +151,7 @@
     if (!addAddress()) return
     const settings: Settings = {
       ...draft,
+      listen_port: anyPort ? 0 : Math.min(65535, Math.max(1, Math.round(port) || 6881)),
       download_limit: Math.max(0, downloadKib) * 1024,
       upload_limit: Math.max(0, uploadKib) * 1024,
       interface: boundTo || null,
@@ -210,7 +217,20 @@
         </div>
 
         <Label for="listen-port">Listen port</Label>
-        <Input id="listen-port" type="number" min="1" max="65535" bind:value={draft.listen_port} class="h-8 w-28" />
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {#if anyPort}
+            <Input id="listen-port" value="" placeholder="random" disabled class="h-8 w-28" />
+          {:else}
+            <Input id="listen-port" type="number" min="1" max="65535" bind:value={port} class="h-8 w-28" />
+          {/if}
+          <span
+            class="flex items-center gap-2"
+            title="A free port is found at each start, and the status bar shows which. Port mapping follows it; a port forwarded by hand on the router can't, and needs a fixed one."
+          >
+            <Switch id="any-port" bind:checked={anyPort} />
+            <Label for="any-port" class="font-normal">A different one each start</Label>
+          </span>
+        </div>
 
         <Label
           for="interface"

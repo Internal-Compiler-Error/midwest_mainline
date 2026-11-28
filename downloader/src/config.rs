@@ -80,7 +80,8 @@ pub const FILE_NAME: &str = "settings.json";
 #[serde(default)]
 pub struct Settings {
     /// port for inbound peers, TCP and uTP alike; the DHT node takes the next one up (see
-    /// `dht_port`). Takes effect at the next start.
+    /// `Identity::dht_port`). 0 is a free one found at each start (see `net::free_port`).
+    /// Takes effect at the next start.
     pub listen_port: u16,
     /// where a new torrent goes unless the user picks somewhere else
     pub download_dir: PathBuf,
@@ -144,17 +145,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The DHT node's UDP port: uTP has the listen port's number, and a node's port is its own
-    /// business (BEP 5 carries it in the Port message), so the next one up keeps it stable
-    /// across restarts and one thing to forward.
-    pub fn dht_port(&self) -> u16 {
-        if self.listen_port == u16::MAX {
-            self.listen_port - 1
-        } else {
-            self.listen_port + 1
-        }
-    }
-
     /// Whether going from `before` to these changes something that only a restart applies
     /// (the ones documented "next start").
     pub fn restart_needed(&self, before: &Settings) -> bool {

@@ -439,6 +439,38 @@ pub fn interfaces() -> Vec<InterfaceInfo> {
     found
 }
 
+/// A port for a session that leaves the choice to us (listen port 0): one nothing holds for TCP
+/// or UDP in either family, nor the next one up for UDP, which is the DHT node's. Asking the
+/// system with a bind to port 0 would answer for one socket only, and the session has five that
+/// must agree on a number, since it's the one told to trackers, peers and the router.
+///
+/// From the range kept for exactly this (RFC 6335's dynamic ports), which is also above what
+/// Linux hands to outgoing connections. Something can still take the port between this look
+/// and the session's own binds; what happens then is what happens with a port from the
+/// settings that's taken.
+pub(crate) fn free_port() -> u16 {
+    use crate::defs::{BIND_V4, BIND_V6};
+    use std::io::ErrorKind::AddrInUse;
+    use std::net::{IpAddr, TcpListener, UdpSocket};
+    // only "in use" counts against a port: a host with no IPv6 fails those binds for every port
+    let taken = |bound: std::io::Result<()>| bound.is_err_and(|e| e.kind() == AddrInUse);
+    let free = |port: u16| {
+        [IpAddr::from(BIND_V4), IpAddr::from(BIND_V6)].into_iter().all(|ip| {
+            !taken(TcpListener::bind((ip, port)).map(drop))
+                && !taken(UdpSocket::bind((ip, port)).map(drop))
+                && !taken(UdpSocket::bind((ip, port + 1)).map(drop))
+        })
+    };
+    let mut port = 0;
+    for _ in 0..64 {
+        port = rand::random_range(49152..u16::MAX);
+        if free(port) {
+            break;
+        }
+    }
+    port
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

@@ -1936,7 +1936,6 @@ impl Session {
         std::fs::create_dir_all(&resume_dir)?;
         let lock = lock_data_dir(&config.data_dir)?;
         let rt = Runtime::new()?;
-        let port = config.settings.listen_port;
         let shutdown = CancellationToken::new();
         let net = {
             let _on_runtime = rt.enter();
@@ -1948,6 +1947,12 @@ impl Session {
         };
         // no DHT node behind a proxy: its datagrams can't go through one
         let run_dht = config.settings.dht && !net.hides_address();
+        // found here and nowhere written back: the setting stays "any", and the next start
+        // finds another
+        let port = match config.settings.listen_port {
+            0 if !net.hides_address() => crate::net::free_port(),
+            port => port,
+        };
         let blocklist = Blocklist::default();
         let identity = Identity {
             peer_id: config.peer_id,
@@ -1969,7 +1974,7 @@ impl Session {
             let dht = run_dht.then(|| {
                 Dht::start(
                     config.data_dir.join("dht.db"),
-                    config.settings.dht_port(),
+                    identity.dht_port(),
                     config.settings.dht_read_only,
                     events.clone(),
                     net,
@@ -3293,7 +3298,23 @@ mod test {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Any free port, no DHT node: the tests must not touch the network.
+    #[test]
+    fn a_session_left_to_pick_its_port_listens_on_the_one_it_reports() {
+        let dir = scratch("any-port");
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let port = session.status().listen_port;
+        assert_ne!(port, 0);
+        assert_eq!(session.settings().listen_port, 0, "the setting stays \"any\"");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).is_err() {
+            assert!(Instant::now() < deadline, "nothing listens on port {port}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Any free port, no DHT node, no asking a router: the tests must not touch the network.
     fn test_config(dir: &Path) -> SessionConfig {
         SessionConfig {
             peer_id: *b"-DL0100-session-tst.",
@@ -3301,6 +3322,7 @@ mod test {
             settings: Settings {
                 listen_port: 0,
                 dht: false,
+                port_mapping: false,
                 ..Settings::default()
             },
         }
@@ -3427,7 +3449,7 @@ mod test {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// With the DHT off and an ephemeral port there's nothing to map, and the status says so.
+    /// With the DHT and port mapping off, the status says so.
     #[test]
     fn status_reports_the_network_state() {
         let dir = scratch("status");
