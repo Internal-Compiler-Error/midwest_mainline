@@ -236,6 +236,10 @@
   const GLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 380
   /// quick off the mark and long in the settling, which reads as weight rather than a snap
   const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
+  /// A cell's own width, which in the table it doesn't need (the headers set the columns').
+  /// A row on its way out is taken out of the table's layout to fade where it was, and its
+  /// cells have only this to keep them in their columns.
+  const sized = (px: number) => `width: ${px}px; min-width: ${px}px; max-width: ${px}px`
   /// how long a row takes to appear, and the rows around it to make room
   const ROW_GLIDE = GLIDE && 320
 
@@ -457,10 +461,10 @@
               <!-- a carried column's own cells go faint: they mark where it would land -->
               <Table.Cell
                 class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/60 text-foreground/30']}
-                style={placed(col)}>{@render cell(row, col)}</Table.Cell
+                style="{sized(col.width * stretch)}; {placed(col)}">{@render cell(row, col)}</Table.Cell
               >
             {/each}
-            {#if actions}<Table.Cell class="pr-1 text-right whitespace-nowrap">{@render actions(row)}</Table.Cell>{/if}
+            {#if actions}<Table.Cell class="pr-1 text-right whitespace-nowrap" style={sized(actionsWidth)}>{@render actions(row)}</Table.Cell>{/if}
           </tr>
         {/each}
       </Table.Body>
