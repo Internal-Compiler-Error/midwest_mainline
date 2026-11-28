@@ -2,7 +2,7 @@
   // The connected peers, in a sortable, resizable table (see DataTable). `stopped` is for the
   // peers a paused torrent had: the same table, faint, since nobody in it is connected now.
   import type { Peer } from './api'
-  import { peerFlags } from './api'
+  import { peerFlagPlaces, peerFlags } from './api'
   import { countries } from './countries.svelte'
   import DataTable, { type Column } from './DataTable.svelte'
   import { humanBytes, percent, rate } from './format'
@@ -25,7 +25,7 @@
       key: 'flags',
       label: 'Flags',
       width: 64,
-      title: 'D/d: we download from it (d: choked). U/u: it downloads from us (u: we choke it). E: encrypted. T: uTP',
+      title: 'What the connection to each peer is doing; hover a flag for what it means',
       class: 'font-mono',
       value: (p) => peerFlags(p),
     },
@@ -72,7 +72,12 @@
     {:else if col.key === 'up'}
       <span title="{humanBytes(peer.uploaded)} in total"><Num value={peer.upload_bps} format={rate} /></span>
     {:else}
-      {peerFlags(peer)}
+      <!-- a place per flag, so each flag is in line down the table; hovering one says what it
+           means, and anywhere else in the cell says them all -->
+      {@const places = peerFlagPlaces(peer)}
+      <span title={places.filter((p) => p.letter).map((p) => p.meaning).join('\n')}>
+        {#each places as place, at (at)}<span class="inline-block w-[1.25ch] text-center" title={place.meaning || undefined}>{place.letter}</span>{/each}
+      </span>
     {/if}
   {/snippet}
 </DataTable>

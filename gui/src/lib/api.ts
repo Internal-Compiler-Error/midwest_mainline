@@ -104,6 +104,28 @@ export function peerFlags(p: Peer): string {
   return flags
 }
 
+/** A peer's flags one to a place, the same place for the same flag whichever peer it is, so
+ * that down a list each flag makes a column of its own: what the place shows (nothing, where
+ * the flag isn't set) and, where it's set, what it says in words. */
+export function peerFlagPlaces(p: Peer): { letter: string; meaning: string }[] {
+  const place = (letter: string, meaning: string) => ({ letter, meaning })
+  const none = place('', '')
+  return [
+    !p.interested_them
+      ? none
+      : p.choked_us
+        ? place('d', "d: we'd download from it, but it isn't letting us (it's choking us)")
+        : place('D', "D: we're downloading from it"),
+    !p.interested_us
+      ? none
+      : p.choked_them
+        ? place('u', "u: it would download from us, but we aren't letting it (we're choking it)")
+        : place('U', "U: it's downloading from us"),
+    p.encrypted ? place('E', 'E: the connection is encrypted') : none,
+    p.utp ? place('T', 'T: connected over uTP rather than TCP') : none,
+  ]
+}
+
 /** What stopped a paused torrent: the user, or the seed ratio limit (it's complete and has
  * uploaded `seed_ratio_limit` times its size; unpausing stops it again unless the limit is
  * raised past its ratio). */

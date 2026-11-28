@@ -58,6 +58,32 @@ describe('the peer table', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('puts each flag in a place of its own down the table, and says what it means', async () => {
+    const peers = [
+      peer('1.1.1.1:1001'), // downloading from it, encrypted
+      peer('2.2.2.2:2002', { interested_them: false, interested_us: true, choked_them: false, utp: true }), // it from us, encrypted, uTP
+      peer('3.3.3.3:3003', { choked_us: true, encrypted: false }), // we would, and it won't let us
+    ]
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers })] }))
+    await $$(ADDRESSES)[0].waitForDisplayed()
+    const flags = await browser.execute((panel) => {
+      return [...document.querySelectorAll(`${panel} tbody tr`)].map((row) => {
+        const cell = row.querySelector('td:last-child > span') as HTMLElement
+        return {
+          all: cell.title.split('\n'),
+          places: [...cell.children].map((place) => [place.textContent, Math.round(place.getBoundingClientRect().left), (place as HTMLElement).title]),
+        }
+      })
+    }, PANEL)
+    expect(flags.map((f) => f.places.map(([letter]) => letter).join(','))).toEqual(['D,,E,', ',U,E,T', 'd,,,'])
+    // the same flag is at the same place in every row
+    for (let place = 0; place < 4; place++) expect(new Set(flags.map((f) => f.places[place][1])).size).toBe(1)
+    expect(flags[0].places[0][2]).toBe("D: we're downloading from it")
+    expect(flags[2].places[0][2]).toContain("it isn't letting us")
+    expect(flags[1].all).toEqual(["U: it's downloading from us", 'E: the connection is encrypted', 'T: connected over uTP rather than TCP'])
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('shows the peers a paused torrent had, and only the address of one from an earlier run', async () => {
     const still = { download_bps: 0, upload_bps: 0 }
     const peers = [peer('1.2.3.4:6881', still), peer('5.6.7.8:51413', { ...still, client: '', progress: 0 })]
