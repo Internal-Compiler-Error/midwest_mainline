@@ -154,6 +154,8 @@ describe('the main window', () => {
     expect(await labels()).toEqual(['Source', 'Status', 'Peers', 'Seeds', 'Leechers', 'Completed', 'Next announce'])
 
     // dropped past the middle of Status, three columns to its left
+    // the copy that's carried holds the rows in view, so both have to be
+    await $(`${panel} tbody tr:last-child`).scrollIntoView({ block: 'end' })
     const original = await labels()
     const held = (await header('Seeds').getLocation()).x + (await header('Seeds').getSize()).width / 2
     const by = Math.round((await centre('Status')) - held) - 10
@@ -163,20 +165,34 @@ describe('the main window', () => {
         (panel) => [...document.querySelectorAll(`${panel} th`)].map((th) => Math.round(parseFloat(getComputedStyle(th).translate) || 0)),
         panel,
       )
-    const seedsWidth = Math.round((await header('Seeds').parentElement().getSize()).width)
+    const widthOf = async (label: string) => Math.round((await header(label).parentElement().getSize()).width)
+    const [seedsWidth, passed] = [await widthOf('Seeds'), (await widthOf('Status')) + (await widthOf('Peers'))]
+    /// the copy of the column in the user's hand: how far it has been carried, and what it shows
+    const inHand = () =>
+      browser.execute(() => {
+        const copy = document.querySelector<HTMLElement>('[data-carried]')
+        const [x, y] = (copy ? getComputedStyle(copy).translate : '').split(' ').map((n) => Math.round(parseFloat(n)))
+        return copy && { x, y, text: [...copy.querySelectorAll('th, td')].map((cell) => cell.textContent?.trim()) }
+      })
 
-    // while it's held, the table shows what letting go would leave: Seeds under the pointer,
-    // Status and Peers a column's width to the right, and nothing has changed places yet
-    await browser.action('pointer').move({ origin: header('Seeds') }).down().move({ origin: 'pointer', x: -20, y: 0 }).move({ origin: 'pointer', x: by + 20, y: 0 }).perform(true)
+    // Held, and carried well above the table: a copy of the column is under the pointer, and
+    // the table shows what letting go would leave, with Status and Peers a column's width to
+    // the right and Seeds itself in the gap. Nothing has changed places yet.
+    await browser.action('pointer').move({ origin: header('Seeds') }).down().move({ origin: 'pointer', x: -20, y: 0 }).move({ origin: 'pointer', x: by + 20, y: -200 }).perform(true)
     await browser.waitUntil(async () => (await drawn())[1] === seedsWidth)
-    expect(await drawn()).toEqual([0, seedsWidth, seedsWidth, by, 0, 0, 0])
+    expect(await drawn()).toEqual([0, seedsWidth, seedsWidth, -passed, 0, 0, 0])
+    expect(await inHand()).toEqual({ x: by, y: -200, text: ['Seeds', '~486', '40'] })
     expect(await labels()).toEqual(original)
+    // and the drag selects no text on its way
+    expect(await browser.execute(() => getComputedStyle(document.body).userSelect)).toBe('none')
     await browser.action('pointer').up().perform()
 
     // let go, it settles where it was shown
     const moved = ['Source', 'Seeds', 'Status', 'Peers', 'Leechers', 'Completed', 'Next announce']
     await browser.waitUntil(async () => (await labels()).join() === moved.join())
     expect(await drawn()).toEqual([0, 0, 0, 0, 0, 0, 0])
+    expect(await inHand()).toBe(null)
+    expect(await browser.execute(() => getComputedStyle(document.body).userSelect)).not.toBe('none')
     // a drag is not a click: nothing got sorted, and the cells went with their header
     expect(await header('Seeds').parentElement().getAttribute('aria-sort')).toBe(null)
     const first = await $$(`${panel} tbody tr:first-child td`).map((cell) => cell.getText())
