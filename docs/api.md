@@ -81,7 +81,7 @@ there:
 | `checking` | its files are being hashed again | `name`, `checked_pieces`, `total_pieces` |
 | `failed` | it went wrong; `error` says how | `source`, `error` |
 
-Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `pad`),
+Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `priority`, `pad`),
 `total_size`, `downloaded`, `wasted`, `uploaded`, `left`, `verified_pieces`, `total_pieces`,
 `completed`, `download_bps`, `upload_bps`, `peers`, `sequential`, `super_seed`, `trackers` and
 `feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
@@ -133,22 +133,25 @@ Bytes that aren't a torrent, or a magnet that names none, are a `400` and nothin
 For a torrent in `choosing`: starts it. The body is optional:
 
 ```json
-{"root": "/srv/torrents/elsewhere", "selected": [true, false, true]}
+{"root": "/srv/torrents/elsewhere", "selected": [true, false, true], "priorities": ["high", "normal", "normal"]}
 ```
 
 `root` defaults to the suggested one, `selected` (one flag per file, as `files` lists them) to
-what the magnet's `so=` chose, else every file. `409` for a torrent that isn't choosing.
+what the magnet's `so=` chose, else every file, and `priorities` (one of `low`, `normal`,
+`high` per file) to `normal`. `409` for a torrent that isn't choosing.
 
 ### `PATCH /torrents/{id}`
 
 Changes how a torrent downloads; any of
 
 ```json
-{"selected": [true, false], "sequential": true, "super_seed": false}
+{"selected": [true, false], "priorities": ["high", "normal"], "sequential": true, "super_seed": false}
 ```
 
 `selected` has one flag per file and only the selected files are downloaded from then on
-(pieces they share with others are still fetched). `sequential` fetches pieces in order, for
+(pieces they share with others are still fetched). `priorities` has one of `low`, `normal`
+and `high` per file: the pieces of higher ones are fetched first, the rarest first among
+them. `sequential` fetches pieces in order, for
 playing a file while it downloads. `super_seed` is BEP 16, for the first seeder of a torrent.
 `204`.
 

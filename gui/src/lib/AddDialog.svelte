@@ -90,7 +90,7 @@
         {#if listed.length > 1}
         <!-- padded like the rows below (theirs, plus the list's border, and on the right the
              room of their priorities), so its checkbox and figures line up with theirs -->
-        <div class="flex items-center gap-2 pr-[calc(4.5rem+1px)] pl-[calc(0.5rem+1px)]">
+        <div class="flex items-center gap-2 pr-[calc(1.5rem+1px)] pl-[calc(0.5rem+1px)]">
           <input
             id="add-all"
             type="checkbox"

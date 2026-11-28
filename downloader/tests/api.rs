@@ -290,6 +290,26 @@ async fn a_torrent_is_added_watched_to_completion_and_removed() {
         )
         .await;
     assert_eq!(wrong_files.status(), StatusCode::BAD_REQUEST);
+    let ranked = daemon
+        .call(
+            Method::PATCH,
+            &format!("/torrents/{id}"),
+            Some(json!({"priorities": ["high"]})),
+        )
+        .await;
+    assert_eq!(ranked.status(), StatusCode::NO_CONTENT);
+    daemon
+        .wait_for(id, "the file at high", |row| row["files"][0]["priority"] == "high")
+        .await;
+    for refused in [
+        json!({"priorities": ["high", "low"]}),
+        json!({"priorities": ["urgent"]}),
+    ] {
+        let response = daemon
+            .call(Method::PATCH, &format!("/torrents/{id}"), Some(refused))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
     let typo = daemon
         .call(
             Method::PATCH,

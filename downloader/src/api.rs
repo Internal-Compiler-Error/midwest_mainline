@@ -7,7 +7,7 @@
 //! its info hash among the session's own.
 
 use crate::control::{Control, TorrentRow};
-use crate::{FileInfo, Settings, TorrentId, TorrentState, is_magnet_uri};
+use crate::{FileInfo, FilePriority, Settings, TorrentId, TorrentState, is_magnet_uri};
 use anyhow::Context;
 use axum::Router;
 use axum::body::Bytes;
@@ -322,6 +322,17 @@ fn files(state: &TorrentState) -> Option<&[FileInfo]> {
     }
 }
 
+fn check_priorities(row: &TorrentRow, priorities: &[FilePriority]) -> Reply<()> {
+    match files(&row.state) {
+        Some(files) if files.len() != priorities.len() => Err(ApiError::bad_request(format!(
+            "priorities has {} entries; the torrent has {} files",
+            priorities.len(),
+            files.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn check_selection(row: &TorrentRow, selected: &[bool]) -> Reply<()> {
     match files(&row.state) {
         Some(files) if files.len() != selected.len() => Err(ApiError::bad_request(format!(
@@ -337,6 +348,7 @@ fn check_selection(row: &TorrentRow, selected: &[bool]) -> Reply<()> {
 #[serde(deny_unknown_fields)]
 struct Change {
     selected: Option<Vec<bool>>,
+    priorities: Option<Vec<FilePriority>>,
     sequential: Option<bool>,
     super_seed: Option<bool>,
 }
@@ -348,8 +360,14 @@ async fn change(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<R
         if let Some(selected) = &change.selected {
             check_selection(&row, selected)?;
         }
+        if let Some(priorities) = &change.priorities {
+            check_priorities(&row, priorities)?;
+        }
         if let Some(selected) = change.selected {
             c.select_files(id, selected);
+        }
+        if let Some(priorities) = change.priorities {
+            c.set_file_priorities(id, priorities);
         }
         if let Some(on) = change.sequential {
             c.set_sequential(id, on);
@@ -409,6 +427,7 @@ async fn remove(control: Ctl, Path(id): Path<TorrentId>, RawQuery(query): RawQue
 struct Start {
     root: Option<PathBuf>,
     selected: Option<Vec<bool>>,
+    priorities: Option<Vec<FilePriority>>,
 }
 
 async fn start(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<Response> {
@@ -433,10 +452,16 @@ async fn start(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<Re
         if let Some(selected) = &start.selected {
             check_selection(&row, selected)?;
         }
+        if let Some(priorities) = &start.priorities {
+            check_priorities(&row, priorities)?;
+        }
         let selected = start
             .selected
             .unwrap_or_else(|| files.iter().map(|f| f.selected).collect());
-        c.start(id, start.root.unwrap_or_else(|| root.into()), selected);
+        let priorities = start
+            .priorities
+            .unwrap_or_else(|| files.iter().map(|f| f.priority).collect());
+        c.start(id, start.root.unwrap_or_else(|| root.into()), selected, priorities);
         Ok(())
     })
     .await??;

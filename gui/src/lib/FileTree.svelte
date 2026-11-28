@@ -6,6 +6,10 @@
   // its row, and a folder one for everything under it ("Mixed" when the wanted files in it
   // differ). Folders fold away, their contents closing up under them.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
+  import ChevronsDown from '@lucide/svelte/icons/chevrons-down'
+  import ChevronsUp from '@lucide/svelte/icons/chevrons-up'
+  import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down'
+  import Minus from '@lucide/svelte/icons/minus'
   import type { FilePriority, TorrentFile } from './api'
   import { humanBytes } from './format'
   import MiddleTruncate, { distinct } from './MiddleTruncate.svelte'
@@ -103,36 +107,43 @@
   }
 
   const LABELS: Record<Shown, string> = { high: 'High', normal: 'Normal', low: 'Low', mixed: 'Mixed' }
+  const MARKS = { high: ChevronsUp, normal: Minus, low: ChevronsDown, mixed: ChevronsUpDown }
 
   /// a level's indent, the width of the arrow a folder has and a file doesn't (a file gets
   /// that much too, to sit under its folder's name, unless the torrent has no folders at all)
   const INDENT = 1.25
 </script>
 
-<!-- A row's priority, at its end where every row's lines up: a plain select, as the checkboxes
-     are plain, choosing from the system's own menu. Its room is the same whatever it says, and
-     a skipped file, which has no priority, keeps the room empty, so a row's figures never
+<!-- A row's priority, at its end where every row's lines up: a mark for what it is (up for
+     high, down for low, a dash for the normal most files stay at, so the ones that aren't
+     stand out) over a plain select, as the checkboxes are plain, that chooses from the
+     system's own menu. A word a row would cost a narrow window the room a long name needs.
+     A skipped file, which has no priority, keeps the room empty, so a row's figures never
      move. -->
 {#snippet priority(name: string, value: Shown | undefined, indexes: number[])}
-  <span class="flex w-18 shrink-0 justify-end pr-1">
+  <span class="flex w-6 shrink-0 justify-center">
     {#if value !== undefined}
-      <select
+      {@const Mark = MARKS[value]}
+      <span
         class={[
-          'h-5 w-16 cursor-pointer appearance-none rounded-sm bg-transparent px-1.5 text-xs outline-none',
-          'hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50',
-          value === 'high' ? 'font-medium text-foreground' : 'text-muted-foreground',
-          value === 'low' && 'opacity-70',
+          'relative flex size-5 items-center justify-center rounded-sm hover:bg-muted has-focus-visible:ring-2 has-focus-visible:ring-ring/50',
+          value === 'high' ? 'text-foreground' : value === 'normal' ? 'text-muted-foreground/50' : 'text-muted-foreground',
         ]}
-        aria-label="priority of {name}"
-        title="what's fetched first"
-        {value}
-        onchange={(e) => rank(indexes, e.currentTarget.value as FilePriority)}
       >
-        {#if value === 'mixed'}<option value="mixed" disabled hidden>{LABELS.mixed}</option>{/if}
-        <option value="high">{LABELS.high}</option>
-        <option value="normal">{LABELS.normal}</option>
-        <option value="low">{LABELS.low}</option>
-      </select>
+        <Mark class="size-3.5" strokeWidth={value === 'high' ? 2.5 : 2} aria-hidden="true" />
+        <select
+          class="absolute inset-0 cursor-pointer appearance-none opacity-0"
+          aria-label="priority of {name}"
+          title="Priority: {LABELS[value]}"
+          {value}
+          onchange={(e) => rank(indexes, e.currentTarget.value as FilePriority)}
+        >
+          {#if value === 'mixed'}<option value="mixed" disabled hidden>{LABELS.mixed}</option>{/if}
+          <option value="high">{LABELS.high}</option>
+          <option value="normal">{LABELS.normal}</option>
+          <option value="low">{LABELS.low}</option>
+        </select>
+      </span>
     {/if}
   </span>
 {/snippet}
