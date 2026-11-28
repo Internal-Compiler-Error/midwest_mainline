@@ -86,7 +86,7 @@
 <Dialog.Root bind:open={isOpen}>
   <!-- wide enough for the longest label beside a control. In a window shorter than its
        rows the form scrolls between the title and the buttons, which stay in view -->
-  <Dialog.Content class="max-h-[calc(100vh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
+  <Dialog.Content class="max-h-[calc(100vh-2rem)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
     <Dialog.Header>
       <Dialog.Title>Settings</Dialog.Title>
       <Dialog.Description>Limits and the ratio at 0 mean no limit.</Dialog.Description>

@@ -11,6 +11,7 @@
   import PeerTable from './PeerTable.svelte'
   import { Requested } from './requested.svelte'
   import ProgressBar from './ProgressBar.svelte'
+  import MiddleTruncate from './MiddleTruncate.svelte'
   import TrackerTable from './TrackerTable.svelte'
 
   let {
@@ -74,6 +75,8 @@
       <!-- with no DHT, a magnet whose trackers are all dead has no fallback -->
       <div class="text-muted-foreground">(still looking — needs a peer from one of the magnet's trackers)</div>
     {/if}
+  {:else if torrent.kind === 'choosing'}
+    <div class="text-muted-foreground">Waiting for you to choose its files and where they go.</div>
   {:else if torrent.kind === 'failed'}
     <div class="text-destructive">⚠ {torrent.error}</div>
   {:else if torrent.kind === 'checking'}
@@ -128,8 +131,7 @@
       {#if swarm}
         <dt class="font-medium">Swarm</dt>
         <dd class="tabular-nums" title="the largest count any tracker reports">
-          <Num value={swarm.seeders} /> seeds · <Num value={swarm.leechers} /> leechers{#if swarm.downloaded !== null}
-            · <Num value={swarm.downloaded} /> downloads{/if}
+          <Num value={swarm.seeders} /> seeds · <Num value={swarm.leechers} /> leechers{#if swarm.downloaded !== null}{' '}· <Num value={swarm.downloaded} /> downloads{/if}
         </dd>
       {/if}
     </dl>
@@ -155,7 +157,7 @@
               onCheckedChange={(checked) => toggleFile(i, checked === true)}
               title={files.value[i] ? 'skip this file' : 'download this file'}
             />
-            <span class="truncate select-text" title={file.path}>{file.path}</span>
+            <MiddleTruncate text={file.path} class="select-text" />
             <span class="ml-auto text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
           </li>
         {/each}

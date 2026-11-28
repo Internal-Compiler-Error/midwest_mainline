@@ -98,6 +98,8 @@ export type PauseReason = 'user' | 'ratio_reached'
 
 export type TorrentRow = { id: TorrentId } & (
   | { kind: 'resolving'; source: string; elapsed_ms: number }
+  /** known, and waiting for the add dialog's answer; nothing is on disk yet */
+  | { kind: 'choosing'; info_hash: string; name: string; root: string; files: TorrentFile[]; total_size: number }
   | ({ kind: 'downloading' } & Progress)
   | ({ kind: 'paused'; reason: PauseReason } & Progress)
   | ({ kind: 'queued' } & Progress)
@@ -143,6 +145,11 @@ export interface LogChunk {
 export const torrents = () => invoke<TorrentRow[]>('torrents')
 export const status = () => invoke<Status>('status')
 export const addTorrent = (source: string, root: string) => invoke<TorrentId>('add_torrent', { source, root })
+/** adds a torrent that stops as `choosing` once it's known, until `startTorrent`; `root` is only suggested */
+export const addTorrentAsking = (source: string, root: string) =>
+  invoke<TorrentId>('add_torrent_asking', { source, root })
+export const startTorrent = (id: TorrentId, root: string, selected: boolean[]) =>
+  invoke<void>('start_torrent', { id, root, selected })
 /** magnet links and .torrent paths the system handed the app (a clicked link, an opened file) since the last call */
 export const takeOpened = () => invoke<string[]>('take_opened')
 export const resumeTorrent = (path: string) => invoke<TorrentId>('resume_torrent', { path })

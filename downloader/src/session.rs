@@ -65,6 +65,17 @@ pub enum TorrentState {
         progress: Progress,
         reason: PauseReason,
     },
+    /// Known, and waiting for the user to say which files they want and where
+    /// (`Session::add_asking`); nothing is on disk or being downloaded until `Session::start`.
+    /// `files` carry what a magnet's `so=` preselected.
+    Choosing {
+        info_hash: String,
+        name: String,
+        /// the folder suggested when it was added
+        root: String,
+        files: Vec<FileInfo>,
+        total_size: u64,
+    },
     /// Waiting for one of `Settings::max_active_downloads` slots; starts by itself
     Queued(Progress),
     /// Re-hashing the files on disk (`recheck`); goes back to downloading or paused after
@@ -87,7 +98,10 @@ impl TorrentState {
             TorrentState::Downloading(p) | TorrentState::Paused { progress: p, .. } | TorrentState::Queued(p) => {
                 Some(p)
             }
-            TorrentState::Resolving { .. } | TorrentState::Checking { .. } | TorrentState::Failed { .. } => None,
+            TorrentState::Resolving { .. }
+            | TorrentState::Choosing { .. }
+            | TorrentState::Checking { .. }
+            | TorrentState::Failed { .. } => None,
         }
     }
 }
@@ -172,6 +186,21 @@ pub struct FileInfo {
     pub selected: bool,
     /// BEP 47 padding: part of the piece stream, never on disk, nothing to show
     pub pad: bool,
+}
+
+/// A torrent's files with the user's choice of them; a file past `selected`'s end is wanted.
+fn file_infos(torrent: &Torrent, selected: &[bool]) -> Vec<FileInfo> {
+    torrent
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, file)| FileInfo {
+            path: file.path.display().to_string(),
+            size: file.len,
+            selected: selected.get(i).copied().unwrap_or(true),
+            pad: file.attr.pad,
+        })
+        .collect()
 }
 
 /// One connected peer, ready to render.
@@ -303,7 +332,7 @@ impl Loader {
 
 /// What changes what a torrent is doing; the user's, except `Shutdown` and the two the
 /// running torrent comes to by itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
     Pause,
     /// a pause by the seeding ratio limit
@@ -311,6 +340,11 @@ enum Action {
     /// it has something to download again, and no slot to do it in
     Requeue,
     Unpause,
+    /// the user's answer for a torrent that's `Choosing`
+    Start {
+        root: PathBuf,
+        selected: Vec<bool>,
+    },
     Recheck,
     Remove {
         delete_files: bool,
@@ -401,6 +435,8 @@ struct TorrentTask {
     /// the resume file this came from, if it did: what a failed torrent is retried from
     /// when its info hash isn't known (the file doesn't parse)
     resume_path: Option<PathBuf>,
+    /// stop once the torrent is known and wait for the user's `Start` (`Session::add_asking`)
+    ask: bool,
     /// the info hashes the session's entries have to themselves, see `Claim`
     claimed: Claimed,
     settings: SettingsWatch,
@@ -602,7 +638,8 @@ impl TorrentTask {
                     Command::Act(Action::Unpause) => pause_asked = Some(false),
                     Command::Set(switch) => switched.push(switch),
                     // there's nothing on disk to check yet, nor any ratio
-                    Command::Act(Action::Recheck | Action::RatioReached | Action::Requeue) => {}
+                    // nor, before it's known, anything to start
+                    Command::Act(Action::Recheck | Action::RatioReached | Action::Requeue | Action::Start { .. }) => {}
                 },
             }
         };
@@ -613,6 +650,30 @@ impl TorrentTask {
             switched.into_iter().for_each(|switch| resolved.switch(switch));
             resolved
         });
+
+        if self.ask
+            && let Ok(found) = &mut resolved
+        {
+            // shown as it is, and left alone until the user says where it goes and which
+            // files they want; nothing has been written, so going away costs nothing
+            self.phase.send_replace(Phase::Choosing {
+                torrent: Arc::new(found.torrent.clone()),
+                root: found.root.clone(),
+                selected: found.selected.clone(),
+            });
+            loop {
+                match self.controls.recv().await {
+                    Command::Act(Action::Start { root, selected }) => {
+                        found.root = root;
+                        found.switch(Switch::Files(selected));
+                        break;
+                    }
+                    Command::Act(Action::Remove { .. } | Action::Shutdown) => return,
+                    Command::Set(switch) => found.switch(switch),
+                    Command::Act(_) => {}
+                }
+            }
+        }
 
         let mut recheck_first = false;
         loop {
@@ -763,7 +824,8 @@ impl TorrentTask {
                 Action::RatioReached => paused = Some(PauseReason::RatioReached),
                 Action::Unpause => paused = None,
                 Action::Recheck => check = true,
-                Action::Requeue => {}
+                // it started long ago
+                Action::Requeue | Action::Start { .. } => {}
                 Action::Remove { .. } | Action::Shutdown => break action,
             }
         };
@@ -899,7 +961,7 @@ impl TorrentTask {
                         return Some((path.clone(), action == Action::Recheck));
                     }
                 }
-                Some(Action::Pause | Action::RatioReached | Action::Requeue) | None => {}
+                Some(Action::Pause | Action::RatioReached | Action::Requeue | Action::Start { .. }) | None => {}
             }
         }
     }
@@ -1286,17 +1348,7 @@ impl Shown {
             info_hash: torrent.info_hash.to_string(),
             name: torrent.name.clone(),
             root: self.root.display().to_string(),
-            files: torrent
-                .files
-                .iter()
-                .enumerate()
-                .map(|(i, file)| FileInfo {
-                    path: file.path.display().to_string(),
-                    size: file.len,
-                    selected: selected.get(i).copied().unwrap_or(true),
-                    pad: file.attr.pad,
-                })
-                .collect(),
+            files: file_infos(torrent, &selected),
             total_size: torrent.total_size,
             downloaded: stats.downloaded,
             wasted: stats.wasted,
@@ -1340,6 +1392,11 @@ enum Phase {
         shown: Shown,
         stats: TorrentSwarmStats,
     },
+    Choosing {
+        torrent: Arc<Torrent>,
+        root: PathBuf,
+        selected: Vec<bool>,
+    },
     Checking {
         torrent: Arc<Torrent>,
         /// pieces hashed so far
@@ -1358,7 +1415,7 @@ impl Phase {
             Phase::Downloading { shown, .. } | Phase::Paused { shown, .. } | Phase::Queued { shown, .. } => {
                 Some(&shown.torrent)
             }
-            Phase::Checking { torrent, .. } => Some(torrent),
+            Phase::Checking { torrent, .. } | Phase::Choosing { torrent, .. } => Some(torrent),
             Phase::Resolving { .. } | Phase::Failed { .. } => None,
         }
     }
@@ -1647,10 +1704,34 @@ impl Session {
     /// again, see `retry_failed`; a `.torrent` once it has been parsed, and if the failed
     /// entry is rechecked, the id returned for the `.torrent` goes away.
     pub fn add(&mut self, source: impl Into<String>, root: impl Into<PathBuf>) -> TorrentId {
-        let source = source.into();
-        let root = root.into();
+        self.add_with(source.into(), root.into(), false)
+    }
+
+    /// `add`, except that the torrent stops once it's known (a magnet has its metadata) and
+    /// waits as [`TorrentState::Choosing`] for [`Session::start`]: the way for a front end to
+    /// show the files and ask which are wanted, and where, before anything is downloaded or
+    /// created on disk. `root` is only the suggestion shown. A torrent still waiting when the
+    /// session ends is forgotten.
+    pub fn add_asking(&mut self, source: impl Into<String>, root: impl Into<PathBuf>) -> TorrentId {
+        self.add_with(source.into(), root.into(), true)
+    }
+
+    /// Starts a torrent that's `Choosing`, into `root`, with one flag per file as for
+    /// `select_files` (a list of another length leaves every file selected). Other torrents
+    /// ignore it.
+    pub fn start(&mut self, id: TorrentId, root: impl Into<PathBuf>, selected: Vec<bool>) {
+        self.command(
+            id,
+            Command::Act(Action::Start {
+                root: root.into(),
+                selected,
+            }),
+        );
+    }
+
+    fn add_with(&mut self, source: String, root: PathBuf, ask: bool) -> TorrentId {
         if let Ok(Some(key)) = crate::magnet::parse_feed(&source) {
-            return self.add_feed(source, key, root);
+            return self.add_feed(source, key, root, ask);
         }
         let magnet = crate::magnet::parse_magnet(&source).ok();
         let info_hash = magnet.as_ref().map(|m| m.info_hash);
@@ -1658,7 +1739,7 @@ impl Session {
             return retried;
         }
         let loader = self.loader();
-        self.launch(source.clone(), info_hash, None, |cancel| async move {
+        self.launch(source.clone(), info_hash, None, ask, |cancel| async move {
             let mut resolved = Resolved::new(loader.load(&source, cancel).await?, root);
             if let Some(magnet) = magnet {
                 resolved.selected = magnet.selection(resolved.torrent.files.len());
@@ -1669,14 +1750,14 @@ impl Session {
 
     /// `add` for a BEP 46 magnet: the torrent is whatever the key's DHT item names (or the
     /// magnet's own `xt` while the DHT has nothing), and it follows the key from then on.
-    fn add_feed(&mut self, source: String, key: FeedKey, root: PathBuf) -> TorrentId {
+    fn add_feed(&mut self, source: String, key: FeedKey, root: PathBuf, ask: bool) -> TorrentId {
         let fallback = crate::magnet::parse_magnet(&source).ok().map(|m| crate::feed::Version {
             info_hash: m.info_hash,
             info_hash_v2: m.info_hash_v2,
         });
         let loader = self.loader();
         // the key decides which torrent this is, so nothing is claimed before it has
-        self.launch(source.clone(), None, None, move |cancel| async move {
+        self.launch(source.clone(), None, None, ask, move |cancel| async move {
             let (found, version) = crate::feed::resolve(loader.dht.clone(), &key, fallback, cancel.clone()).await?;
             let magnet_uri = crate::magnet::with_version(&source, &version);
             let magnet = crate::magnet::parse_magnet(&magnet_uri)?;
@@ -1734,7 +1815,7 @@ impl Session {
         };
         let loader = self.loader();
         Some(
-            self.launch(source.clone(), Some(info_hash), None, move |cancel| async move {
+            self.launch(source.clone(), Some(info_hash), None, false, move |cancel| async move {
                 let Loaded { torrent, peers } = loader.load(&source, cancel).await?;
                 let seq = found.seq;
                 // the files it shares with its predecessor are found by the check that a
@@ -1770,6 +1851,7 @@ impl Session {
             path.display().to_string(),
             info_hash,
             Some(path.clone()),
+            false,
             |_cancel| async move { tokio::task::spawn_blocking(move || Resolved::read(&path)).await? },
         )
     }
@@ -1934,6 +2016,7 @@ impl Session {
         source: String,
         info_hash: Option<InfoHash>,
         resume_path: Option<PathBuf>,
+        ask: bool,
         resolve: F,
     ) -> TorrentId
     where
@@ -1976,6 +2059,7 @@ impl Session {
             slots: self.slots.clone(),
             info_hash,
             resume_path,
+            ask,
             claimed: self.claimed.clone(),
             settings: self.settings.subscribe(),
             uploaded_before: 0,
@@ -2094,6 +2178,17 @@ impl Entry {
             Phase::Resolving { started, .. } => TorrentState::Resolving {
                 source: self.source.clone(),
                 elapsed: started.elapsed(),
+            },
+            Phase::Choosing {
+                torrent,
+                root,
+                selected,
+            } => TorrentState::Choosing {
+                info_hash: torrent.info_hash.to_string(),
+                name: torrent.name.clone(),
+                root: root.display().to_string(),
+                files: file_infos(&torrent, &selected),
+                total_size: torrent.total_size,
             },
             Phase::Checking { torrent, checked } => TorrentState::Checking {
                 name: torrent.name.clone(),
@@ -2827,6 +2922,57 @@ mod test {
         }
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `add_asking` shows the torrent and waits: nothing is created until `start` says where
+    /// it goes and which files are wanted, and a torrent removed instead leaves nothing.
+    #[test]
+    fn a_torrent_added_asking_waits_for_the_users_choice() {
+        let dir = scratch("asking");
+        let torrent_file = write_torrent_file(&dir);
+        let suggested = dir.join("suggested");
+        let chosen = dir.join("chosen");
+
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add_asking(torrent_file.display().to_string(), &suggested);
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Choosing { .. })));
+        let (_, state) = session.torrents().into_iter().find(|(i, _)| *i == id).unwrap();
+        let TorrentState::Choosing { root, files, .. } = state else {
+            unreachable!()
+        };
+        assert_eq!(root, suggested.display().to_string());
+        assert!(!files.is_empty() && files.iter().all(|file| file.selected));
+        // it stays put, and nothing has touched the disk
+        std::thread::sleep(Duration::from_millis(100));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Choosing { .. })));
+        assert!(!suggested.exists() && !chosen.exists());
+        assert_eq!(std::fs::read_dir(dir.join("resume")).unwrap().count(), 0);
+
+        let skipped = vec![false; files.len()];
+        session.start(id, &chosen, skipped);
+        wait_for(&mut session, id, |s| {
+            s.and_then(TorrentState::progress)
+                .is_some_and(|p| p.root == chosen.display().to_string() && p.files.iter().all(|file| !file.selected))
+        });
+        assert!(chosen.exists() && !suggested.exists());
+
+        // another, turned down: gone without a trace
+        let other = scratch("asking-other");
+        let unwanted = session.add_asking(
+            write_torrent_named(&other, "other", 9).display().to_string(),
+            &suggested,
+        );
+        wait_for(&mut session, unwanted, |s| {
+            matches!(s, Some(TorrentState::Choosing { .. }))
+        });
+        session.remove(unwanted, true);
+        wait_for(&mut session, unwanted, |s| s.is_none());
+        assert!(!suggested.exists());
+        assert_eq!(std::fs::read_dir(dir.join("resume")).unwrap().count(), 1);
+
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
     }
 
     /// A pause asked for while a torrent is still resolving doesn't kill the resolve; it

@@ -70,6 +70,19 @@ fn add_torrent(app: State<App>, source: String, root: String) -> TorrentId {
     app.session().add(source, root)
 }
 
+/// Adds a torrent that waits, once it's known, for `start_torrent`: the add dialog shows its
+/// files in between. `root` is the folder the dialog suggests.
+#[tauri::command]
+fn add_torrent_asking(app: State<App>, source: String, root: String) -> TorrentId {
+    app.session().add_asking(source, root)
+}
+
+/// The add dialog's answer: where the torrent goes and which files are wanted.
+#[tauri::command]
+fn start_torrent(app: State<App>, id: TorrentId, root: String, selected: Vec<bool>) {
+    app.session().start(id, root, selected);
+}
+
 #[tauri::command(async)]
 fn resume_torrent(app: State<App>, path: String) -> TorrentId {
     app.session().resume(path)
@@ -288,6 +301,8 @@ fn main() {
             torrents,
             status,
             add_torrent,
+            add_torrent_asking,
+            start_torrent,
             resume_torrent,
             remove_torrent,
             pause_torrent,
@@ -311,6 +326,18 @@ fn main() {
         // the run driver opens a given bottom pane (console, insights, traces) for its
         // screenshots; it's the same remembered choice the footer buttons make
         .on_page_load(|webview, payload| {
+            // likewise for the run driver: presses the buttons labelled so, one after another
+            // as each turns up, so a screenshot can show what a click leads to
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && let Ok(labels) = std::env::var("DOWNLOADER_CLICK")
+            {
+                let labels: Vec<&str> = labels.split(',').collect();
+                let _ = webview.eval(format!(
+                    "(async () => {{ for (const label of {labels:?}) {{ for (let i = 0; i < 100; i++) {{ \
+                     const button = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label && !b.disabled); \
+                     if (button) {{ button.click(); break }} await new Promise((r) => setTimeout(r, 200)) }} }} }})()"
+                ));
+            }
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && let Ok(pane) = std::env::var("DOWNLOADER_PANE")
             {

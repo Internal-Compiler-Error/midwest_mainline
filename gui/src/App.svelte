@@ -3,7 +3,6 @@
   // user action is one command to the Tauri side (see lib/api.ts).
   import { listen } from '@tauri-apps/api/event'
   import { getCurrentWebview } from '@tauri-apps/api/webview'
-  import { open } from '@tauri-apps/plugin-dialog'
   import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
   import { revealItemInDir } from '@tauri-apps/plugin-opener'
   import { ModeWatcher } from 'mode-watcher'
@@ -17,6 +16,7 @@
   import { Logs } from './lib/logs.svelte'
   import { Traces } from './lib/spans.svelte'
   import { every } from './lib/poll'
+  import AddDialog from './lib/AddDialog.svelte'
   import ConsolePane from './lib/Console.svelte'
   import Details from './lib/Details.svelte'
   import InsightsPane from './lib/Insights.svelte'
@@ -165,21 +165,31 @@
     }
   })
 
-  /// the folder pickers still to come: several sources at once (files dropped together, a
-  /// batch opened from the file manager) are asked about one after another
-  let adding: Promise<void> = Promise.resolve()
+  /// Adds a torrent that waits for the add dialog: as soon as it's known (at once for a
+  /// .torrent file, after the metadata fetch for a magnet, which shows in the list meanwhile)
+  /// the dialog asks which files and where. Several at once are asked about in turn.
+  async function add(source: string) {
+    selected = await api.addTorrentAsking(source, downloadDir)
+    changes++
+  }
 
-  /// Asks where this torrent should go, then adds it. Cancelling the picker cancels the add.
-  function add(source: string) {
-    adding = adding.then(async () => {
-      const name = api.sourceName(source)
-      const title = name ? `Download “${name}” into…` : 'Download into…'
-      const dir = await open({ title, directory: true, defaultPath: downloadDir })
-      if (typeof dir !== 'string') return
-      downloadDir = dir
-      selected = await api.addTorrent(source, dir)
-      changes++
-    })
+  type Choosing = Extract<TorrentRow, { kind: 'choosing' }>
+  /// answered in the dialog, though the next poll may still show them waiting
+  let answered = $state(new Set<TorrentId>())
+  /// the torrent the add dialog is asking about
+  let choosing = $derived(torrents.find((t): t is Choosing => t.kind === 'choosing' && !answered.has(t.id)))
+
+  async function start(torrent: Choosing, root: string, files: boolean[]) {
+    answered = new Set(answered).add(torrent.id)
+    downloadDir = root
+    selected = torrent.id
+    await api.startTorrent(torrent.id, root, files)
+    changes++
+  }
+
+  function turnDown(torrent: Choosing) {
+    answered = new Set(answered).add(torrent.id)
+    remove(torrent.id, false)
   }
 
   async function remove(id: TorrentId, deleteFiles: boolean) {
@@ -202,6 +212,7 @@
 <div class="flex h-screen flex-col text-sm select-none">
   <Toolbar onadd={add} onsettings={() => (showSettings = true)} onpauseall={pauseAll} onresumeall={resumeAll} />
   <SettingsDialog bind:open={showSettings} onsaved={(s) => (downloadDir = s.download_dir)} />
+  <AddDialog torrent={choosing} onstart={start} oncancel={turnDown} />
 
   <Resizable.PaneGroup direction="vertical" class="flex-1">
     <Resizable.Pane defaultSize={70} minSize={25}>

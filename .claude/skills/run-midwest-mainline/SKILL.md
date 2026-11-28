@@ -79,6 +79,8 @@ keeps running) polls 30 s after its DHT is up and logs "its BEP 46 key ... is at
 PANE=traces .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 20   # open the Traces pane instead
 SHOW=settings .claude/skills/run-midwest-mainline/driver.sh gui "" 12        # with the settings dialog open
 SHOW=trackers .claude/skills/run-midwest-mainline/driver.sh gui "$ARCH" 40  # the details panel on its Trackers tab
+OPEN=/path/to/a.torrent .claude/skills/run-midwest-mainline/driver.sh gui "" 12  # as if opened from Finder: the add dialog
+OPEN=/path/to/a.torrent CLICK=Download .claude/skills/run-midwest-mainline/driver.sh gui "" 20  # ...and press its Download button (CLICK takes button labels, comma separated, pressed in turn)
 ```
 
 Look at `gui.png`: it should show the torrent row with a progress bar and rates, the details

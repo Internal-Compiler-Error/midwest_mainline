@@ -742,3 +742,20 @@ HTTP clients the proxy (`socks5h`, so tracker names resolve at the proxy).
   isn't implemented, and going around the proxy would show the tracker our address.
 - The password is stored in `settings.json` as typed, like other clients do; `Proxy`'s
   `Debug` leaves it out of logs.
+
+# Choosing files before the download starts, 2026-11-28 (MID-19)
+
+`Session::add_asking` adds a torrent that stops as `TorrentState::Choosing` once it's known
+(at once for a `.torrent`, after the metadata fetch for a magnet) and waits for
+`Session::start(id, root, selected)`. Until then nothing is created on disk and no resume
+file is written, so turning it down (`remove`) leaves no trace, and one still waiting when
+the session ends is forgotten. `add` is unchanged for callers that don't ask (the CLI, the
+run driver's `DOWNLOADER_ADD`).
+
+The GUI adds everything this way. A magnet shows in the list as resolving and the add dialog
+(`AddDialog.svelte`) opens when it becomes `Choosing`; the dialog is whichever torrent is in
+that state, so several added at once are asked about in turn. Files are grouped by folder
+with a checkbox each. Long names keep the stretch that differs within their folder and
+their end, and give up what they share (`MiddleTruncate.svelte`, `distinct`).
+
+A duplicate is still only refused after the choice is made, when the torrent tries to start.

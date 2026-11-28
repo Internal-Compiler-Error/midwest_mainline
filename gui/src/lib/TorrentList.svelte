@@ -5,7 +5,7 @@
   import { Button } from '$lib/components/ui/button'
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
   import * as Table from '$lib/components/ui/table'
-  import { isKnown, type TorrentId, type TorrentRow } from './api'
+  import { isKnown, sourceName, type TorrentId, type TorrentRow } from './api'
   import { fraction, rate } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
@@ -32,7 +32,8 @@
   } = $props()
 
   function name(t: TorrentRow): string {
-    return t.kind === 'resolving' || t.kind === 'failed' ? t.source : t.name
+    // a magnet's own name for itself reads better than the whole link
+    return t.kind === 'resolving' || t.kind === 'failed' ? (sourceName(t.source) ?? t.source) : t.name
   }
 
   // the state and the rates are separate fixed-width columns, so a longer word or a wider
@@ -41,6 +42,8 @@
     switch (t.kind) {
       case 'resolving':
         return 'resolving…'
+      case 'choosing':
+        return 'choose files…'
       case 'failed':
         return '⚠ failed'
       case 'checking':
