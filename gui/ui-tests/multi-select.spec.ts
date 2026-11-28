@@ -41,7 +41,7 @@ describe('several torrents picked at once', () => {
     // the menu on one of them is about them all, each thing for the ones it applies to
     await row('c.iso').click({ button: 'right' })
     await $('[role="menu"]').waitForDisplayed()
-    expect(await items()).toEqual(['Pause 2', 'Resume 1', 'Check files again', 'Remove 3, keep files', 'Remove 3 and delete files'])
+    expect(await items()).toEqual(['Pause 2', 'Resume 1', 'Check files again', 'Remove 3, keep files', 'Remove 3 and delete files…'])
     await $('[role="menuitem"]*=Pause 2').click()
     expect(await calls('pause_torrent')).toEqual([{ id: 3 }, { id: 4 }])
     await row('c.iso').click({ button: 'right' })

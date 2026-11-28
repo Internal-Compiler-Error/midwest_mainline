@@ -46,6 +46,7 @@
   import Play from '@lucide/svelte/icons/play'
   import { Button } from '$lib/components/ui/button'
   import * as ContextMenu from '$lib/components/ui/context-menu'
+  import * as Dialog from '$lib/components/ui/dialog'
   import { isMagnetUri, sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
   import { REVEAL, humanBytes, percent, rate, wait } from './format'
@@ -79,6 +80,17 @@
   } = $props()
 
   // a magnet's own name for itself reads better than the whole link
+  /// The torrents about to be removed with their files, while that's being asked about:
+  /// deleting what was downloaded can't be taken back, and is one slip away from the item
+  /// above it in the menu.
+  let deleting = $state<TorrentRow[] | null>(null)
+  /// a moment later: the menu is still closing under the click, and takes what opens with it
+  const ask = (them: TorrentRow[]) => setTimeout(() => (deleting = them))
+  function deleteThem() {
+    for (const t of deleting ?? []) onremove(t.id, true)
+    deleting = null
+  }
+
   const name = (t: TorrentRow) => (t.kind === 'resolving' || t.kind === 'failed' ? (sourceName(t.source) ?? t.source) : t.name)
   const size = (t: TorrentRow) => ('total_size' in t ? t.total_size : null)
   const down = (t: TorrentRow) => (t.kind === 'downloading' && !t.completed ? t.download_bps : null)
@@ -154,9 +166,7 @@
       {/if}
       <ContextMenu.Separator />
       <ContextMenu.Item onclick={() => group.forEach((t) => onremove(t.id, false))}>Remove {group.length}, keep files</ContextMenu.Item>
-      <ContextMenu.Item variant="destructive" onclick={() => group.forEach((t) => onremove(t.id, true))}
-        >Remove {group.length} and delete files</ContextMenu.Item
-      >
+      <ContextMenu.Item variant="destructive" onclick={() => ask(group)}>Remove {group.length} and delete files…</ContextMenu.Item>
     {:else}
     {#if t.kind === 'downloading' || t.kind === 'queued'}
       <ContextMenu.Item onclick={() => onpause(t.id)}>Pause</ContextMenu.Item>
@@ -181,7 +191,7 @@
       <ContextMenu.Separator />
     {/if}
     <ContextMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</ContextMenu.Item>
-    <ContextMenu.Item variant="destructive" onclick={() => onremove(t.id, true)}>Remove and delete files</ContextMenu.Item>
+    <ContextMenu.Item variant="destructive" onclick={() => ask([t])}>Remove and delete files…</ContextMenu.Item>
     {/if}
   {/snippet}
   <!-- A torrent's progress, along the foot of its row from one end of the table to the other:
@@ -224,4 +234,24 @@
     {/if}
   {/snippet}
 </DataTable>
+
+<Dialog.Root open={deleting !== null} onOpenChange={(open) => open || (deleting = null)}>
+  <Dialog.Content class="sm:max-w-md">
+    <Dialog.Header>
+      <Dialog.Title>
+        {deleting?.length === 1 ? 'Remove this torrent and delete its files?' : `Remove ${deleting?.length} torrents and delete their files?`}
+      </Dialog.Title>
+      <Dialog.Description>What was downloaded is deleted from the disk. This can't be undone.</Dialog.Description>
+    </Dialog.Header>
+    <ul class="max-h-40 overflow-y-auto rounded-md border px-3 py-2 text-sm">
+      {#each deleting ?? [] as t (t.id)}
+        <li class="truncate" title={name(t)}>{name(t)}</li>
+      {/each}
+    </ul>
+    <Dialog.Footer>
+      <Button variant="outline" onclick={() => (deleting = null)}>Cancel</Button>
+      <Button variant="destructive" onclick={deleteThem}>Delete</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
 
