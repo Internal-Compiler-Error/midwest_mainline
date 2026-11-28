@@ -26,6 +26,7 @@
 </script>
 
 <DataTable
+  name="peers"
   rows={peers}
   rowKey={(p) => p.addr}
   {columns}

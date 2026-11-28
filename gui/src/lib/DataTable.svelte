@@ -17,7 +17,9 @@
 
 <script lang="ts" generics="T">
   // A table of live rows: click a header to sort by it (again to flip), drag a header's right
-  // edge to resize the column (the arrow keys move it too). The figures are live; the order
+  // edge to resize the column (the arrow keys move it too), drag the header itself to put the
+  // column somewhere else (Alt with the arrow keys does too). A table with a `name` keeps
+  // its columns' order and widths from one run to the next. The figures are live; the order
   // is only re-sorted on the shared slow beat (see clock.svelte.ts), so a sort by something
   // that changes doesn't reshuffle the rows under the pointer on every poll.
   import { untrack, type Snippet } from 'svelte'
@@ -31,8 +33,11 @@
     cell,
     onrow,
     rowTitle,
+    name,
     class: className = '',
   }: {
+    /** what the table's layout is remembered under; without one it isn't */
+    name?: string
     rows: T[]
     rowKey: (row: T) => string
     columns: Column<T>[]
@@ -45,11 +50,46 @@
   } = $props()
 
   const MIN_WIDTH = 40
-  /// the columns with the widths the user has dragged them to
-  let columns = $state(untrack(() => initial.map((c) => ({ ...c }))))
+  type Layout = { columns?: { key: string; width: number }[]; sortKey?: string | null; descending?: boolean }
+  function remembered(): Layout {
+    try {
+      return (name && JSON.parse(localStorage.getItem(`table:${name}`) ?? 'null')) || {}
+    } catch {
+      return {}
+    }
+  }
 
-  let sortKey = $state<string | null>(null)
-  let descending = $state(true)
+  /// The columns as the user left them, in order and width. What was saved is only a
+  /// preference: a column it doesn't know keeps its place, one that's gone is forgotten.
+  function arranged(): Column<T>[] {
+    const fresh = initial.map((c) => ({ ...c }))
+    try {
+      const saved = remembered().columns ?? []
+      const place = new Map(saved.map((s, i) => [s.key, i]))
+      for (const col of fresh) {
+        const width = saved[place.get(col.key) ?? -1]?.width
+        if (typeof width === 'number' && width >= MIN_WIDTH) col.width = width
+      }
+      // a stable sort: the unknown ones stay where the table has them, among the known
+      return fresh.sort((a, b) => (place.get(a.key) ?? fresh.indexOf(a)) - (place.get(b.key) ?? fresh.indexOf(b)))
+    } catch {
+      return fresh
+    }
+  }
+  let columns = $state(untrack(arranged))
+
+  let sortKey = $state<string | null>(untrack(() => remembered().sortKey ?? null))
+  let descending = $state(untrack(() => remembered().descending ?? true))
+
+  $effect(() => {
+    const layout = JSON.stringify({ columns: columns.map(({ key, width }) => ({ key, width })), sortKey, descending } satisfies Layout)
+    if (!name) return
+    try {
+      localStorage.setItem(`table:${name}`, layout)
+    } catch {
+      // storage that's full or switched off costs the layout its memory, nothing else
+    }
+  })
 
   function sortBy(col: Column<T>) {
     if (sortKey === col.key) {
@@ -140,6 +180,61 @@
     window.addEventListener('pointerup', stop)
   }
 
+  let moving = $state<string | null>(null)
+  /// set while the click that ends a drag goes by, so that it doesn't sort
+  let dropped = false
+
+  /// Moves the column `by` places, as far as there are places.
+  function shift(col: Column<T>, by: number) {
+    const from = columns.findIndex((c) => c.key === col.key)
+    const to = Math.max(0, Math.min(columns.length - 1, from + by))
+    if (to === from) return
+    const [taken] = columns.splice(from, 1)
+    columns.splice(to, 0, taken)
+  }
+
+  /// A header dragged sideways takes its column along: it changes places with a neighbour
+  /// once the pointer is past that neighbour's middle, which is stable whatever the two
+  /// widths are (the neighbour's middle moves away from the pointer as they swap).
+  function grab(e: PointerEvent, col: Column<T>) {
+    if (e.button !== 0) return
+    const row = (e.currentTarget as HTMLElement).parentElement!
+    const startX = e.clientX
+    const move = (m: PointerEvent) => {
+      if (moving === null && Math.abs(m.clientX - startX) < 5) return
+      moving = col.key
+      const x = m.clientX - row.getBoundingClientRect().left
+      for (;;) {
+        const at = columns.findIndex((c) => c.key === col.key)
+        const start = columns.slice(0, at).reduce((sum, c) => sum + c.width, 0) * stretch
+        const left = columns[at - 1]
+        const right = columns[at + 1]
+        if (left && x < start - (left.width * stretch) / 2) shift(col, -1)
+        else if (right && x > start + (col.width + right.width / 2) * stretch) shift(col, 1)
+        else break
+      }
+    }
+    const stop = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      if (moving === null) return
+      moving = null
+      dropped = true
+      setTimeout(() => (dropped = false))
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+  }
+
+  function headerKey(e: KeyboardEvent, col: Column<T>) {
+    if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+    e.preventDefault()
+    shift(col, e.key === 'ArrowLeft' ? -1 : 1)
+    // the button went with its column; the focus should too
+    const button = e.currentTarget as HTMLElement
+    queueMicrotask(() => button.focus())
+  }
+
   function nudge(e: KeyboardEvent, col: Column<T>) {
     const by = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
     if (!by) return
@@ -150,21 +245,27 @@
 
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
 <div bind:clientWidth={room}>
-<Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
-  <Table.Header>
-    <Table.Row>
-      {#each columns as col (col.key)}
-        <Table.Head
-          class={['relative select-none', col.right && 'text-right']}
-          style="width: {col.width * stretch}px"
-          title={col.title}
-          aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
-        >
-          <!-- room on the right for the divider, so a right-aligned label doesn't sit under it -->
-          <button type="button" class={['max-w-full cursor-pointer truncate align-bottom', col.right && 'pr-2']} onclick={() => sortBy(col)}>
-            {col.label}
-            {#if sortKey === col.key}<span class="text-muted-foreground">{descending ? '▼' : '▲'}</span>{/if}
-          </button>
+  <Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
+    <Table.Header>
+      <Table.Row>
+        {#each columns as col (col.key)}
+          <Table.Head
+            class={['relative select-none', col.right && 'text-right', moving === col.key && 'cursor-grabbing bg-muted']}
+            style="width: {col.width * stretch}px"
+            title={col.title}
+            aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
+            onpointerdown={(e: PointerEvent) => grab(e, col)}
+          >
+            <!-- room on the right for the divider, so a right-aligned label doesn't sit under it -->
+            <button
+              type="button"
+              class={['max-w-full truncate align-bottom', moving === null && 'cursor-pointer', col.right && 'pr-2']}
+              onclick={() => dropped || sortBy(col)}
+              onkeydown={(e) => headerKey(e, col)}
+            >
+              {col.label}
+              {#if sortKey === col.key}<span class="text-muted-foreground">{descending ? '▼' : '▲'}</span>{/if}
+            </button>
           <!-- a visible divider, wider than it looks so it's easy to grab; the arrow keys move
                it too. A focusable separator is a widget (ARIA's window splitter), which
                Svelte's checks don't know -->
@@ -191,7 +292,7 @@
     {#each shown as row (rowKey(row))}
       <Table.Row class={onrow && 'cursor-pointer'} title={onrow && rowTitle} onclick={() => onrow?.(row)}>
         {#each columns as col (col.key)}
-          <Table.Cell class={[col.right && 'text-right tabular-nums', col.class]}>{@render cell(row, col)}</Table.Cell>
+          <Table.Cell class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/50']}>{@render cell(row, col)}</Table.Cell>
         {/each}
       </Table.Row>
     {/each}

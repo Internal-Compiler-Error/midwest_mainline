@@ -19,8 +19,13 @@ export interface State {
 /** Runs in the page, before any of its scripts: `window.__TAURI_INTERNALS__` as the page's
  * Tauri API expects to find it, answering from `initial` (a `State`, as JSON). Self-contained,
  * since it's sent over as source. */
-export function install(initial: string) {
+export function install(initial: string, opening: string) {
   const state = JSON.parse(initial)
+  // each `open` starts from nothing remembered; a reload within one keeps what the page saved
+  if (localStorage.getItem('__opening') !== opening) {
+    localStorage.clear()
+    localStorage.setItem('__opening', opening)
+  }
   const calls: [string, unknown][] = []
   const unknown: string[] = []
   const callbacks = new Map<number, (payload: unknown) => void>()
@@ -98,11 +103,12 @@ declare global {
 }
 
 let installed: { remove: () => Promise<void> } | undefined
+let openings = 0
 
 /** Loads the page against `state`, in a window of `size`. */
 export async function open(state: State, [width, height]: [number, number] = [1280, 900]) {
   await installed?.remove()
-  installed = (await browser.addInitScript(install, JSON.stringify(state))) as unknown as typeof installed
+  installed = (await browser.addInitScript(install, JSON.stringify(state), `${Date.now()}-${openings++}`)) as unknown as typeof installed
   await browser.setViewport({ width, height })
   await browser.url('/')
   // the first load of a run waits for Vite to compile the page

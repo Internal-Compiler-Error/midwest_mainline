@@ -39,7 +39,7 @@
   ]
 </script>
 
-<DataTable rows={trackers} rowKey={(t) => t.url} {columns} class="text-xs">
+<DataTable name="trackers" rows={trackers} rowKey={(t) => t.url} {columns} class="text-xs">
   {#snippet cell(tracker, col)}
     {#if col.key === 'url'}
       <span title={tracker.url}>{tracker.url}</span>

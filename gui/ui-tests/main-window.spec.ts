@@ -140,4 +140,45 @@ describe('the main window', () => {
     }
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
+
+  it('moves a column to where its header is dragged, and remembers the arrangement', async () => {
+    const trackers = [tracker('DHT', { seeders: 486 }), tracker('udp://a.example.org:1337/announce', { seeders: 40 })]
+    await open(state({ torrents: [downloading(1, 'a.iso', { trackers })], shown: ['trackers'] }))
+    const panel = '[role="tabpanel"][data-state="active"]'
+    const header = (label: string) => $(panel).$(`button*=${label}`)
+    const labels = () => $$(`${panel} th button`).map((button) => button.getText())
+    const centre = async (label: string) => {
+      const column = header(label).parentElement()
+      return (await column.getLocation()).x + (await column.getSize()).width / 2
+    }
+    expect(await labels()).toEqual(['Source', 'Status', 'Peers', 'Seeds', 'Leechers', 'Completed', 'Next announce'])
+
+    // dropped past the middle of Status, three columns to its left
+    const held = (await header('Seeds').getLocation()).x + (await header('Seeds').getSize()).width / 2
+    await header('Seeds').dragAndDrop({ x: Math.round((await centre('Status')) - held) - 10, y: 0 })
+    expect(await labels()).toEqual(['Source', 'Seeds', 'Status', 'Peers', 'Leechers', 'Completed', 'Next announce'])
+    // a drag is not a click: nothing got sorted, and the cells went with their header
+    expect(await header('Seeds').parentElement().getAttribute('aria-sort')).toBe(null)
+    const first = await $$(`${panel} tbody tr:first-child td`).map((cell) => cell.getText())
+    expect(first).toEqual(['DHT', '~486', 'working', '50', '~30', '4,000', '28 min'])
+
+    // Alt with an arrow key moves the focused header's column a place
+    await header('Peers').click()
+    const [ALT, RIGHT] = ['', '']
+    await browser.action('key').down(ALT).down(RIGHT).up(RIGHT).up(ALT).perform()
+    // the click that focused it sorted by it, too
+    const arranged = ['Source', 'Seeds', 'Status', 'Leechers', 'Peers ▼', 'Completed', 'Next announce']
+    expect(await labels()).toEqual(arranged)
+
+    // order and sort are still there after a restart
+    await browser.refresh()
+    await $$(`${panel} th`)[0].waitForDisplayed()
+    expect(await labels()).toEqual(arranged)
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(panel)).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
 })
