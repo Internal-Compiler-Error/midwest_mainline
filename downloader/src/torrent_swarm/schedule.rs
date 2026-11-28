@@ -3,7 +3,7 @@
 
 use crate::events::Event;
 use crate::peer::Peer;
-use crate::settings::{BLOCK_SIZE, ENDGAME_LAST_PIECES, ENDGAME_LAST_RACERS, ENDGAME_RACERS, MAX_INFLIGHT_BYTES};
+use crate::settings::{BLOCK_SIZE, ENDGAME_LAST_PIECES, ENDGAME_LAST_RACERS, ENDGAME_RACERS, in_flight_budget};
 use crate::torrent::FilePriority;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
@@ -86,7 +86,7 @@ pub(super) enum Source {
 }
 
 impl TorrentSwarm {
-    /// Keeps up to `MAX_INFLIGHT_BYTES` of pieces on the wire. UCB orders the peers and each
+    /// Keeps up to `in_flight_budget` of pieces on the wire. UCB orders the peers and each
     /// takes the rarest piece it has (see `assign_pieces`). A piece is assigned whole to one
     /// peer, but its blocks are only requested as that peer's window allows (see `refill`).
     ///
@@ -168,6 +168,7 @@ impl TorrentSwarm {
     /// taken by the first peer. `only` limits this to one peer.
     pub(super) fn assign_pieces(&mut self, only: Option<usize>) {
         let mut in_flight_bytes = self.in_flight.bytes();
+        let budget = in_flight_budget(self.torrent.piece_size as usize);
         let rate_scale = self.rate_scale();
         let mut order: Vec<(Source, f64)> = self
             .peers
@@ -191,13 +192,13 @@ impl TorrentSwarm {
         loop {
             let mut assigned = false;
             for &(source, _) in &order {
-                if in_flight_bytes >= MAX_INFLIGHT_BYTES {
+                if in_flight_bytes >= budget {
                     return;
                 }
                 let idx = match source {
                     Source::Peer(idx) => idx,
                     Source::Web(seed) => {
-                        if let Some(bytes) = self.assign_web_run(seed, MAX_INFLIGHT_BYTES - in_flight_bytes) {
+                        if let Some(bytes) = self.assign_web_run(seed, budget - in_flight_bytes) {
                             in_flight_bytes += bytes;
                             assigned = true;
                         }

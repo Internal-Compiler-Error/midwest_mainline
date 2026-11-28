@@ -14,7 +14,7 @@ different things:
 1. **Who gets work.** `assign_pieces` orders the eligible sources (peers proven or on trial in
    the exploration subsample, and web seeds) by their UCB score on download rate, and goes
    round them, each source with room in its request window taking one piece per round until
-   the in-flight budget (`MAX_INFLIGHT_BYTES`) is spent. UCB scores *sources*, never pieces.
+   the in-flight budget (`in_flight_budget`) is spent. UCB scores *sources*, never pieces.
 2. **Which piece a source takes.** `pick_piece_for` scans `missing` for the pieces that peer
    has and takes the rarest (lowest `availability`), ties broken at random; the lowest index
    when sequential. Web seeds start a run at the rarest piece and extend it over consecutive

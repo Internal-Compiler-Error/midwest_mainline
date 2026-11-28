@@ -6,11 +6,35 @@ pub const BLOCK_SIZE: usize = 16 * 1024; // 16 KiB
 /// but conceptually distinct (one is torrent data, the other is the torrent's own metadata).
 pub const METADATA_PIECE_SIZE: usize = 16 * 1024;
 
-/// Total bytes of pieces being downloaded at once, across all peers. In bytes rather than
-/// pieces because piece sizes range from 16 KiB to several MiB, and each in-flight piece is
-/// held in memory until it completes. Each piece occupies one peer until it's done, so this
-/// also bounds how many peers are downloading from at once.
+/// Total bytes of pieces being downloaded at once, across all peers, for a torrent of
+/// ordinary pieces (see `in_flight_budget`). In bytes rather than pieces because piece sizes
+/// range from 16 KiB to several MiB, and each in-flight piece is held in memory until it
+/// completes.
 pub const MAX_INFLIGHT_BYTES: usize = 128 * 1024 * 1024;
+
+/// Pieces the in-flight budget always has room for, whatever their size. A piece is one
+/// peer's until it's done, so the budget in pieces is also how many peers deliver at once;
+/// and since a slow peer holds its piece longest, a budget of fewer pieces than there are
+/// peers ends up with the slowest of them while the fast ones wait. `MAX_INFLIGHT_BYTES`
+/// alone is 16 pieces of 8 MiB, which a swarm of fifty such peers ran at a third of its speed.
+pub const MIN_INFLIGHT_PIECES: usize = 64;
+
+/// What `MIN_INFLIGHT_PIECES` may raise the budget to: past this, memory wins.
+pub const INFLIGHT_BYTES_CEILING: usize = 1024 * 1024 * 1024;
+
+/// The in-flight budget of a torrent with pieces of `piece_size`. A piece's buffer is only
+/// touched as its blocks arrive, so what this bounds is committed in full only when that
+/// many peers are each most of the way through a piece.
+pub const fn in_flight_budget(piece_size: usize) -> usize {
+    let wanted = MIN_INFLIGHT_PIECES * piece_size;
+    if wanted < MAX_INFLIGHT_BYTES {
+        MAX_INFLIGHT_BYTES
+    } else if wanted > INFLIGHT_BYTES_CEILING {
+        INFLIGHT_BYTES_CEILING
+    } else {
+        wanted
+    }
+}
 
 /// How much of a peer's measured throughput to keep requested from it: its request window
 /// is this many seconds of data, in blocks (see `Peer::request_window`). The same idea as a
@@ -214,3 +238,25 @@ pub const WEB_SEED_BACKOFF_MAX: Duration = Duration::from_secs(10 * 60);
 pub const WEB_SEED_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// longest a web seed may go without sending a byte mid-response
 pub const WEB_SEED_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn the_in_flight_budget_holds_enough_pieces_for_a_swarm_of_peers() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(
+            in_flight_budget(256 * 1024),
+            MAX_INFLIGHT_BYTES,
+            "small pieces: the plain budget"
+        );
+        assert_eq!(in_flight_budget(2 * MIB), MAX_INFLIGHT_BYTES);
+        assert_eq!(in_flight_budget(8 * MIB) / (8 * MIB), MIN_INFLIGHT_PIECES);
+        assert_eq!(
+            in_flight_budget(64 * MIB),
+            INFLIGHT_BYTES_CEILING,
+            "huge pieces: memory wins"
+        );
+    }
+}
