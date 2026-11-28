@@ -13,6 +13,7 @@ fn main() {
     })
     .unwrap();
     let id = session.add(magnet, std::env::temp_dir().join("probe"));
+    let mut delivered = std::collections::HashMap::new();
     for t in 0..secs {
         std::thread::sleep(std::time::Duration::from_secs(1));
         if t % 5 != 4 {
@@ -23,7 +24,14 @@ fn main() {
                 (0, 0.0, 0, 0, 0.0, 0);
             let mut best_utp = 0.0f64;
             let mut best_tcp = 0.0f64;
+            // peers that delivered since the last line: few of many unchoked ones means
+            // something other than the peers is holding the download back
+            let mut active = 0;
             for peer in &p.peers {
+                let before = delivered.insert(peer.addr.clone(), peer.downloaded).unwrap_or(0);
+                if peer.downloaded > before {
+                    active += 1;
+                }
                 if peer.utp {
                     utp_n += 1;
                     utp_bps += peer.download_bps;
@@ -41,11 +49,12 @@ fn main() {
                 }
             }
             println!(
-                "t={:>3}s total {:>7.0} KiB/s pieces {}/{} | uTP {} peers ({} sending) {:>7.0} KiB/s best {:>6.0} | TCP {} peers ({} sending) {:>7.0} KiB/s best {:>6.0}",
+                "t={:>3}s total {:>7.0} KiB/s pieces {}/{} active {} | uTP {} peers ({} sending) {:>7.0} KiB/s best {:>6.0} | TCP {} peers ({} sending) {:>7.0} KiB/s best {:>6.0}",
                 t + 1,
                 p.download_bps / 1024.0,
                 p.verified_pieces,
                 p.total_pieces,
+                active,
                 utp_n,
                 utp_active,
                 utp_bps / 1024.0,
