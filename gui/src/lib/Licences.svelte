@@ -29,7 +29,7 @@
       <Dialog.Title>Licences</Dialog.Title>
       <Dialog.Description>The fonts, colour scheme definitions and pictures this app includes, each under its own licence.</Dialog.Description>
     </Dialog.Header>
-    <div class="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
+    <div class="-m-1 -mr-5 flex min-h-0 flex-col gap-4 overflow-y-auto p-1 pr-5">
       {#each groups as group (group)}
         <section class="flex flex-col gap-1">
           <h3 class="text-xs font-medium text-muted-foreground">{group}</h3>

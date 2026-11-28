@@ -25,7 +25,7 @@
         Each is shown in its {dark ? 'dark' : 'light'} form, which is the one in use; Appearance in Settings chooses between them.
       </Dialog.Description>
     </Dialog.Header>
-    <div class="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
+    <div class="-m-1 -mr-5 flex min-h-0 flex-col gap-4 overflow-y-auto p-1 pr-5">
       {#each GROUPS as group (group)}
         <section class="flex flex-col gap-2">
           {#if group}<h3 class="text-xs font-medium text-muted-foreground">{group}</h3>{/if}

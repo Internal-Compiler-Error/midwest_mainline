@@ -64,6 +64,7 @@
     class?: string
   } = $props()
 
+  /// the narrowest a column is drawn, in pixels on screen
   const MIN_WIDTH = 40
   type Layout = { columns?: { key: string; width: number; hidden?: boolean }[]; sortKey?: string | null; descending?: boolean }
   type Kept = Column<T> & { hidden?: boolean }
@@ -85,7 +86,7 @@
       const place = new Map(saved.map((s, i) => [s.key, i]))
       for (const col of fresh) {
         const was = saved[place.get(col.key) ?? -1]
-        if (typeof was?.width === 'number' && was.width >= MIN_WIDTH) col.width = was.width
+        if (typeof was?.width === 'number' && was.width > 0) col.width = was.width
         col.hidden = was?.hidden === true
       }
       // a table of no columns is no use to anyone, whatever was saved
@@ -198,12 +199,14 @@
   /// where they are. The last column has nobody to take from and just changes width.
   function widen(col: Column<T>, by: number, start: readonly [number, number] = [col.width, columns[columns.indexOf(col) + 1]?.width ?? 0]) {
     const next = columns[columns.indexOf(col) + 1]
+    // a width is what the column asks for, and it's drawn `stretch` times that
+    const least = MIN_WIDTH / stretch
     if (!next) {
-      col.width = Math.max(MIN_WIDTH, start[0] + by)
+      col.width = Math.max(least, start[0] + by)
       return
     }
     const both = start[0] + start[1]
-    col.width = Math.max(MIN_WIDTH, Math.min(both - MIN_WIDTH, start[0] + by))
+    col.width = Math.max(Math.min(least, both / 2), Math.min(both - least, start[0] + by))
     next.width = both - col.width
   }
 
@@ -423,7 +426,7 @@
                     aria-orientation="vertical"
                     aria-label="{col.label} column width"
                     aria-valuenow={col.width}
-                    aria-valuemin={MIN_WIDTH}
+                    aria-valuemin={MIN_WIDTH / stretch}
                     tabindex={0}
                     class={[
                       'absolute top-1 right-0 bottom-1 w-2 cursor-col-resize border-r-2 outline-none hover:border-primary focus-visible:border-primary',

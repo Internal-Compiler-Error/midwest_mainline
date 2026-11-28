@@ -195,12 +195,14 @@
       <Dialog.Description class="sr-only">How downloads are saved, connected and limited.</Dialog.Description>
     </Dialog.Header>
     <!-- the padding and the negative margin leave room for the controls' focus rings, which
-         a scrolling box would otherwise clip at its edges -->
-    <div class="-m-1 flex min-h-0 flex-col gap-3 overflow-y-auto p-1">
+         a scrolling box would otherwise clip at its edges; more of both on the right, so the
+         scrollbar is in the dialog's margin and not over the controls where it's drawn on top -->
+    <div class="-m-1 -mr-5 flex min-h-0 flex-col gap-3 overflow-y-auto p-1 pr-5">
     {#if draft}
       <!-- minmax(0, …): the controls' column shrinks to what's left of the dialog; with a
-           plain 1fr a wide control widens the grid past the dialog's edge -->
-      <div class="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 gap-y-2">
+           plain 1fr a wide control widens the grid past the dialog's edge. Every row is at
+           least a field's height, so a row with only a switch is spaced like the others -->
+      <div class="grid auto-rows-[minmax(2rem,auto)] grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 gap-y-2">
         <Label for="download-dir">Download to</Label>
         <div class="flex gap-2">
           <Input id="download-dir" bind:value={draft.download_dir} class="h-8" />

@@ -160,6 +160,11 @@ describe('the main window', () => {
       expect(await layoutProblems(panel)).toEqual([])
     }
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
+
+    // a column goes as narrow as forty pixels on the screen, however far the table is stretched
+    await viewport([1280, 900])
+    await edge.dragAndDrop({ x: -Math.round(await width()), y: 0 })
+    expect(Math.abs((await width()) - 40)).toBeLessThan(1.5)
   })
 
   it('moves a column to where its header is dragged, and remembers the arrangement', async () => {
