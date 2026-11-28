@@ -114,6 +114,11 @@ describe('the main window', () => {
     await header('Seeds').click()
     expect(await sources()).toEqual(hosts('b', 'DHT', 'a', 'c'))
 
+    // a third click puts them back as the torrent lists them
+    await header('Seeds').click()
+    expect(await sources()).toEqual(hosts('b', 'DHT', 'c', 'a'))
+    expect(await header('Seeds').parentElement().getAttribute('aria-sort')).toBe(null)
+
     // a name from A first
     await header('Source').click()
     expect(await sources()).toEqual(hosts('DHT', 'a', 'b', 'c'))

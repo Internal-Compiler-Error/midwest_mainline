@@ -16,7 +16,7 @@
 </script>
 
 <script lang="ts" generics="T">
-  // A table of live rows: click a header to sort by it (again to flip), drag a header's right
+  // A table of live rows: click a header to sort by it (again to flip, once more for no sort), drag a header's right
   // edge to resize the column (the arrow keys move it too), drag the header itself to put the
   // column somewhere else (Alt with the arrow keys does too). A table with a `name` keeps
   // its columns' order and widths from one run to the next. The figures are live; the order
@@ -92,13 +92,12 @@
   })
 
   function sortBy(col: Column<T>) {
-    if (sortKey === col.key) {
-      descending = !descending
-    } else {
-      sortKey = col.key
-      // numbers are more interesting from the top, names from A
-      descending = rows.some((row) => typeof col.value(row) === 'number')
-    }
+    // numbers are more interesting from the top, names from A
+    const first = rows.some((row) => typeof col.value(row) === 'number')
+    // a header's clicks go round: that way, the other way, then back to the order given
+    if (sortKey !== col.key) [sortKey, descending] = [col.key, first]
+    else if (descending === first) descending = !first
+    else sortKey = null
   }
 
   /// row order by key, re-sorted on the beat or when the sort changes
