@@ -40,10 +40,10 @@
     ['traces', 'Traces'],
   ] as const
   type Pane = (typeof PANES)[number][0] | null
-  /// Whether the views for looking into the swarm show: the charts, traces and log, a
-  /// torrent's pieces, peers and trackers, the DHT and port mapping in the footer. Off until
-  /// asked for, and then remembered; someone who only wants a download to finish never
-  /// meets any of it.
+  /// Whether the views for looking into the client itself show: the charts, traces and log,
+  /// and a torrent's piece and waste counts. Off until asked for, and then remembered. What
+  /// a power user reads a torrent by (its peers, trackers, swarm and ratio, the DHT and the
+  /// port mapping) is not among them and always shows.
   let diagnostics = $state(remembered('diagnostics') === 'on')
   /// what the bottom pane shows while diagnostics are on; the choice survives a restart
   let pane = $state<Pane>(PANES.find(([p]) => p === remembered('pane'))?.[0] ?? null)
@@ -140,7 +140,7 @@
     api.shownAtStart().then((shown) => {
       showSettings = shown.includes('settings')
       if (shown.includes('diagnostics')) diagnostics = true
-      if (shown.includes('trackers')) [diagnostics, detailsTab] = [true, 'trackers']
+      if (shown.includes('trackers')) detailsTab = 'trackers'
     })
     rescan()
     // torrents complete at startup were complete before; only later ones get a notification
@@ -256,7 +256,7 @@
               onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
               onpeer={(addr) => {
                 traces.focus = addr
-                pane = 'traces'
+                ;[diagnostics, pane] = [true, 'traces']
               }}
             />
           {/key}
@@ -293,7 +293,7 @@
       variant={diagnostics ? 'secondary' : 'ghost'}
       size="xs"
       aria-pressed={diagnostics}
-      title="charts, traces and the log; each torrent's pieces, peers and trackers"
+      title="charts, per-peer traces and the log, for looking into what the client is doing"
       onclick={() => (diagnostics = !diagnostics)}
     >
       <Activity />Diagnostics
@@ -313,7 +313,7 @@
       {/if}
     {/if}
     {#if status}
-      <StatusBar {status} {diagnostics} />
+      <StatusBar {status} />
     {/if}
   </footer>
 </div>

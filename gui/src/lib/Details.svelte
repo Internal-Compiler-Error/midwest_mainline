@@ -1,8 +1,8 @@
 <script lang="ts">
-  // The selected torrent. What someone waiting for a download wants comes first: what it
-  // is, how far along, how fast, how long still, where it's going and which files. What
-  // someone looking into the swarm wants (pieces, waste, peers, trackers) is shown only
-  // with diagnostics on.
+  // The selected torrent, for someone who knows what a swarm is and still wants the answer
+  // first: what it is, how far along, how fast, how long still; then what it has shared and
+  // the swarm, where it's going, its files, and its peers and trackers. What's only of use
+  // for looking into the client itself (piece and waste counts) shows with diagnostics on.
   import FolderOpen from '@lucide/svelte/icons/folder-open'
   import LoaderCircle from '@lucide/svelte/icons/loader-circle'
   import { Button } from '$lib/components/ui/button'
@@ -43,6 +43,7 @@
     onpeer?: (addr: string) => void
   } = $props()
 
+  const count = (n: number) => Math.round(n).toLocaleString('en-US')
   let name = $derived(torrent.kind === 'resolving' || torrent.kind === 'failed' ? (sourceName(torrent.source) ?? torrent.source) : torrent.name)
 
   /** the biggest swarm any tracker reports; trackers see overlapping slices of it */
@@ -143,10 +144,18 @@
           {#if torrent.kind === 'downloading'}<span class="text-muted-foreground">at <Num value={torrent.upload_bps} format={rate} /></span>{/if}
         </dd>
       </div>
-      {#if torrent.kind === 'downloading'}
-        <div>
-          {@render figure('Connected to')}
-          <dd><Num value={torrent.peers.length} /> {torrent.peers.length === 1 ? 'peer' : 'peers'}</dd>
+      <div title="shared, over the torrent's size">
+        {@render figure('Ratio')}
+        <dd><Num value={torrent.total_size ? torrent.uploaded / torrent.total_size : 0} format={(n) => n.toFixed(2)} /></dd>
+      </div>
+      {#if swarm}
+        <!-- two columns' worth: it's two figures, and breaking between them reads badly -->
+        <div
+          class="col-span-2 whitespace-nowrap"
+          title="the largest counts any tracker reports{swarm.downloaded === null ? '' : `; downloaded ${count(swarm.downloaded)} times`}"
+        >
+          {@render figure('Swarm')}
+          <dd><Num value={swarm.seeders} format={count} /> seeds, <Num value={swarm.leechers} format={count} /> leechers</dd>
         </div>
       {/if}
     </dl>
@@ -174,59 +183,49 @@
           {/each}
         </ul>
       </div>
-      <div class="flex items-center gap-2">
-        <Switch id="sequential" checked={sequential.value} onCheckedChange={(on) => sequential.ask(on, onsequential)} />
-        <Label for="sequential">Download in order</Label>
-        <span class="text-muted-foreground">so a video can be watched while it arrives</span>
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <div class="flex items-center gap-2" title="pieces are fetched in order, so a video can be watched while it arrives">
+          <Switch id="sequential" checked={sequential.value} onCheckedChange={(on) => sequential.ask(on, onsequential)} />
+          <Label for="sequential">Download in order</Label>
+        </div>
+        <div class="flex items-center gap-2" title="once complete: a piece at a time to each peer, for the first seeder of a new torrent">
+          <Switch id="super-seed" checked={superSeed.value} onCheckedChange={(on) => superSeed.ask(on, onsuperseed)} />
+          <Label for="super-seed">Super-seeding</Label>
+        </div>
       </div>
     </section>
 
-    {#if diagnostics}
-      <section class="flex flex-col gap-3 border-t pt-4" aria-label="Diagnostics">
-        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 select-text">
-          <dt class="font-medium">Pieces</dt>
-          <dd class="tabular-nums"><Num value={torrent.verified_pieces} /> / {torrent.total_pieces} verified</dd>
-          <dt class="font-medium">Downloaded</dt>
-          <dd class="tabular-nums"><Num value={torrent.downloaded} format={humanBytes} /></dd>
-          <dt class="font-medium">Wasted</dt>
-          <dd class="tabular-nums"><Num value={torrent.wasted} format={humanBytes} /></dd>
-          <dt class="font-medium">Ratio</dt>
-          <dd class="tabular-nums"><Num value={torrent.total_size ? torrent.uploaded / torrent.total_size : 0} format={(n) => n.toFixed(2)} /></dd>
-          {#if torrent.feed}
-            <dt class="font-medium">Updates</dt>
-            <dd class="tabular-nums" title="BEP 46: the torrent named by this ed25519 key's DHT item, polled hourly; key {torrent.feed.key}{torrent.feed.salt ? `, salt ` + torrent.feed.salt : ''}">
-              via DHT key {torrent.feed.key.slice(0, 8)}…{#if torrent.feed.seq !== null}, seq {torrent.feed.seq}{/if}{#if torrent.feed.superseded !== null}
-                · <span class="text-muted-foreground">superseded by seq {torrent.feed.superseded}, seeding until removed</span>{/if}
-            </dd>
-          {/if}
-          {#if swarm}
-            <dt class="font-medium">Swarm</dt>
-            <dd class="tabular-nums" title="the largest count any tracker reports">
-              <Num value={swarm.seeders} /> seeds · <Num value={swarm.leechers} /> leechers{#if swarm.downloaded !== null}{' '}· <Num value={swarm.downloaded} /> downloads{/if}
-            </dd>
-          {/if}
-        </dl>
-        <div class="flex items-center gap-2">
-          <Switch id="super-seed" checked={superSeed.value} onCheckedChange={(on) => superSeed.ask(on, onsuperseed)} />
-          <Label for="super-seed">Super-seeding</Label>
-          <span class="text-muted-foreground">(once complete: a piece at a time per peer, for the first seeder)</span>
-        </div>
+    {#if torrent.kind === 'downloading'}
+      <Tabs.Root bind:value={tab}>
+        <Tabs.List>
+          <Tabs.Trigger value="peers">Peers ({torrent.peers.length})</Tabs.Trigger>
+          <Tabs.Trigger value="trackers">Trackers ({torrent.trackers.length})</Tabs.Trigger>
+        </Tabs.List>
+        <Tabs.Content value="trackers" class="max-h-64 overflow-auto rounded-md border">
+          <TrackerTable trackers={torrent.trackers} />
+        </Tabs.Content>
+        <Tabs.Content value="peers" class="max-h-64 overflow-auto rounded-md border">
+          <PeerTable peers={torrent.peers} {onpeer} />
+        </Tabs.Content>
+      </Tabs.Root>
+    {/if}
 
-        {#if torrent.kind === 'downloading'}
-          <Tabs.Root bind:value={tab}>
-            <Tabs.List>
-              <Tabs.Trigger value="peers">Peers ({torrent.peers.length})</Tabs.Trigger>
-              <Tabs.Trigger value="trackers">Trackers ({torrent.trackers.length})</Tabs.Trigger>
-            </Tabs.List>
-            <Tabs.Content value="trackers" class="max-h-64 overflow-auto rounded-md border">
-              <TrackerTable trackers={torrent.trackers} />
-            </Tabs.Content>
-            <Tabs.Content value="peers" class="max-h-64 overflow-auto rounded-md border">
-              <PeerTable peers={torrent.peers} {onpeer} />
-            </Tabs.Content>
-          </Tabs.Root>
+    {#if diagnostics}
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 border-t pt-4 select-text" aria-label="Diagnostics">
+        <dt class="font-medium">Pieces</dt>
+        <dd class="tabular-nums"><Num value={torrent.verified_pieces} /> / {torrent.total_pieces} verified</dd>
+        <dt class="font-medium">Received</dt>
+        <dd class="tabular-nums"><Num value={torrent.downloaded} format={humanBytes} /></dd>
+        <dt class="font-medium">Wasted</dt>
+        <dd class="tabular-nums"><Num value={torrent.wasted} format={humanBytes} /></dd>
+        {#if torrent.feed}
+          <dt class="font-medium">Updates</dt>
+          <dd class="tabular-nums" title="BEP 46: the torrent named by this ed25519 key's DHT item, polled hourly; key {torrent.feed.key}{torrent.feed.salt ? `, salt ` + torrent.feed.salt : ''}">
+            via DHT key {torrent.feed.key.slice(0, 8)}…{#if torrent.feed.seq !== null}, seq {torrent.feed.seq}{/if}{#if torrent.feed.superseded !== null}
+              · <span class="text-muted-foreground">superseded by seq {torrent.feed.superseded}, seeding until removed</span>{/if}
+          </dd>
         {/if}
-      </section>
+      </dl>
     {/if}
   {/if}
 </div>

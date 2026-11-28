@@ -1,12 +1,13 @@
-// What someone who only wants a download to finish sees, and what they don't until they ask:
-// the charts, traces and log, a torrent's pieces, peers and trackers (MID-20).
+// The window a power user opens: a torrent's essentials first, its peers, trackers and swarm
+// below, and the client's own diagnostics (charts, traces, log, piece counts) only when asked
+// for (MID-20).
 import { SIZES, layoutProblems } from '../e2e/app'
 import type { TorrentRow } from '../src/lib/api'
 import { open, trouble, viewport } from './backend'
 import { downloading, peer, state, status, tracker } from './fixtures'
 
-/// words that belong to someone looking into the swarm
-const JARGON = ['Insights', 'Console', 'Traces', 'DHT', 'Pieces', 'Wasted', 'Trackers', 'Super-seeding', 'Swarm', 'port 6881', 'Flags']
+/// what belongs to someone looking into the client itself
+const JARGON = ['Insights', 'Console', 'Traces', 'Pieces', 'Wasted']
 
 const TORRENTS: TorrentRow[] = [
   downloading(1, 'film.mkv', {
@@ -20,7 +21,8 @@ const TORRENTS: TorrentRow[] = [
 ]
 
 const text = () => browser.execute(() => document.body.innerText)
-const names = () => $$('main tbody tr td:first-child').map((cell) => cell.getText())
+// the torrents' table is the first in the window; the peers' and trackers' come after
+const names = () => $$('(//main//table)[1]//tbody/tr/td[1]').map((cell) => cell.getText())
 const heading = () => $('main h2').getText()
 
 describe('the default view', () => {
@@ -33,7 +35,7 @@ describe('the default view', () => {
     expect(await $$('canvas').length).toBe(0)
     // the first torrent is selected: what it is, how far, how fast, how long, and where
     expect(await heading()).toBe('film.mkv')
-    for (const said of ['Downloading', '858.3 MiB of 1.4 GiB', '1.91 MiB/s', '5 min', 'Connected to', '2 peers', 'Saved in', '/Users/someone/Downloads']) {
+    for (const said of ['Downloading', '858.3 MiB of 1.4 GiB', '1.91 MiB/s', '5 min', 'Ratio', 'Swarm', 'Peers (2)', 'Trackers (2)', 'Super-seeding', 'DHT 412 nodes', 'Saved in', '/Users/someone/Downloads']) {
       expect(page).toContain(said)
     }
 

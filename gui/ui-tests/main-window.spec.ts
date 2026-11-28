@@ -45,7 +45,6 @@ describe('the main window', () => {
     await open(
       state({
         torrents: EVERY_STATE.slice(0, 1),
-        shown: ['diagnostics'],
         status: {
           ...status,
           interface: { name: 'utun12', up: false },
