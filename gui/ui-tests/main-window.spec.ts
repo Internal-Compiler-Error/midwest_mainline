@@ -78,7 +78,56 @@ describe('the main window', () => {
     ]
     await open(state({ torrents: [downloading(1, 'a.iso', { trackers })], shown: ['trackers'] }))
     const panel = '[role="tabpanel"][data-state="active"]'
-    await expect($(panel)).toHaveText(expect.stringContaining('4293887 done'))
+    await expect($(panel)).toHaveText(expect.stringContaining('4,293,887'))
+    // the DHT's counts are estimates and say so; a wait is said to the minute until the last one
+    await expect($(panel)).toHaveText(expect.stringContaining('~486'))
+    await expect($(panel)).toHaveText(expect.stringContaining('28 min'))
+    await expect($(panel)).toHaveText(expect.stringContaining('55 s'))
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(panel)).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('sorts the trackers by the column clicked, and resizes a column by its edge', async () => {
+    const trackers = [
+      tracker('udp://b.example.org:1337/announce', { seeders: 40, next_announce_secs: 900 }),
+      tracker('DHT', { seeders: 486, next_announce_secs: 30 }),
+      tracker('udp://c.example.org:1337/announce', { state: 'pending', seeders: null, next_announce_secs: null }),
+      tracker('udp://a.example.org:1337/announce', { seeders: 73_215, next_announce_secs: 1700 }),
+    ]
+    await open(state({ torrents: [downloading(1, 'a.iso', { trackers })], shown: ['trackers'] }))
+    const panel = '[role="tabpanel"][data-state="active"]'
+    const header = (label: string) => $(panel).$(`button*=${label}`)
+    const sources = () => $$(`${panel} tbody tr td:first-child`).map((cell) => cell.getText())
+    const hosts = (...letters: string[]) => letters.map((l) => (l === 'DHT' ? l : `udp://${l}.example.org:1337/announce`))
+
+    // as the torrent lists them, until a header is clicked
+    expect(await sources()).toEqual(hosts('b', 'DHT', 'c', 'a'))
+
+    // a number from the top first, and what isn't known last whichever way it goes
+    await header('Seeds').click()
+    expect(await sources()).toEqual(hosts('a', 'DHT', 'b', 'c'))
+    await expect(header('Seeds').parentElement()).toHaveAttribute('aria-sort', 'descending')
+    await header('Seeds').click()
+    expect(await sources()).toEqual(hosts('b', 'DHT', 'a', 'c'))
+
+    // a name from A first
+    await header('Source').click()
+    expect(await sources()).toEqual(hosts('DHT', 'a', 'b', 'c'))
+
+    // the column's edge follows the pointer, and the arrow keys
+    const column = header('Source').parentElement()
+    const edge = column.$('[role="separator"]')
+    const width = async () => Math.round((await column.getSize()).width)
+    const before = await width()
+    await edge.dragAndDrop({ x: -120, y: 0 })
+    expect(await width()).toBe(before - 120)
+    await edge.click()
+    await browser.keys(['ArrowRight', 'ArrowRight'])
+    expect(await width()).toBe(before - 100)
 
     for (const size of SIZES) {
       await viewport(size)

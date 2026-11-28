@@ -43,8 +43,9 @@ describe('the trackers tab', () => {
     await $(`//td[normalize-space()="${torrent.name}"]`).click()
     await $('//button[@role="tab"][starts-with(normalize-space(), "Trackers")]').click()
     const panel = '[role="tabpanel"][data-state="active"]'
-    await expect($(panel)).toHaveText(expect.stringContaining(`${COUNTS.complete} seeds`), { wait: 15_000 })
-    await expect($(panel)).toHaveText(expect.stringContaining(`${COUNTS.downloaded} done`), { wait: 15_000 })
+    for (const count of [COUNTS.complete, COUNTS.incomplete, COUNTS.downloaded]) {
+      await expect($(panel)).toHaveText(expect.stringContaining(count.toLocaleString('en-US')), { wait: 15_000 })
+    }
 
     for (const size of SIZES) {
       await resize(size)

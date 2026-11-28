@@ -16,10 +16,10 @@ describe('the peer table', () => {
 
     const cells = await browser.execute((addresses) => {
       return [...document.querySelectorAll(addresses)].map((cell) => {
-        const ip = cell.querySelector('span')
+        const ip = cell.querySelector('span span')
         return {
           text: cell.textContent?.trim() ?? '',
-          title: cell.getAttribute('title'),
+          title: cell.querySelector('span')?.getAttribute('title'),
           // the right edge of the address proper, which is where its colon starts
           colon: ip ? Math.round(ip.getBoundingClientRect().right) : null,
         }
