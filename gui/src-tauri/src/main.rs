@@ -45,7 +45,11 @@ struct TorrentRow {
     state: TorrentState,
 }
 
-#[tauri::command]
+// Every command here is `(async)`, which runs it on Tauri's thread pool. Without it a command
+// runs on the main thread, the one that draws the window and puts up native dialogs: the
+// page polls `status` and `torrents` four times a second, each waiting on the session's
+// lock, and a file chooser asked for meanwhile waits its turn behind them.
+#[tauri::command(async)]
 fn status(app: State<App>) -> SessionStatus {
     app.session().status()
 }
@@ -56,7 +60,7 @@ struct LogChunk {
     lines: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn torrents(app: State<App>) -> Vec<TorrentRow> {
     app.session()
         .torrents()
@@ -65,20 +69,20 @@ fn torrents(app: State<App>) -> Vec<TorrentRow> {
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn add_torrent(app: State<App>, source: String, root: String) -> TorrentId {
     app.session().add(source, root)
 }
 
 /// Adds a torrent that waits, once it's known, for `start_torrent`: the add dialog shows its
 /// files in between. `root` is the folder the dialog suggests.
-#[tauri::command]
+#[tauri::command(async)]
 fn add_torrent_asking(app: State<App>, source: String, root: String) -> TorrentId {
     app.session().add_asking(source, root)
 }
 
 /// The add dialog's answer: where the torrent goes and which files are wanted.
-#[tauri::command]
+#[tauri::command(async)]
 fn start_torrent(app: State<App>, id: TorrentId, root: String, selected: Vec<bool>) {
     app.session().start(id, root, selected);
 }
@@ -88,37 +92,37 @@ fn resume_torrent(app: State<App>, path: String) -> TorrentId {
     app.session().resume(path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_torrent(app: State<App>, id: TorrentId, delete_files: bool) {
     app.session().remove(id, delete_files);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn select_files(app: State<App>, id: TorrentId, selected: Vec<bool>) {
     app.session().select_files(id, selected);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pause_torrent(app: State<App>, id: TorrentId) {
     app.session().pause(id);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn unpause_torrent(app: State<App>, id: TorrentId) {
     app.session().unpause(id);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn recheck_torrent(app: State<App>, id: TorrentId) {
     app.session().recheck(id);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_sequential(app: State<App>, id: TorrentId, on: bool) {
     app.session().set_sequential(id, on);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_super_seed(app: State<App>, id: TorrentId, on: bool) {
     app.session().set_super_seed(id, on);
 }
@@ -128,31 +132,31 @@ fn resumable(app: State<App>) -> Vec<ResumeSummary> {
     app.session().resumable()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn logs_since(app: State<App>, seen: u64) -> LogChunk {
     let (seen, lines) = app.logs.lines_since(seen);
     LogChunk { seen, lines }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clear_logs(app: State<App>) {
     app.logs.clear();
 }
 
 /// A front-end exception, logged where they can be seen (see `gui/src/main.ts`).
-#[tauri::command]
+#[tauri::command(async)]
 fn report_error(message: String) {
     tracing::error!("front end: {message}");
 }
 
 /// The page is listening on the `events` channel; what happened since startup can flow.
-#[tauri::command]
+#[tauri::command(async)]
 fn events_ready(app: State<App>) {
     app.page_ready.notify_one();
 }
 
 /// The links and files handed to the app since the page last asked (see `opened`).
-#[tauri::command]
+#[tauri::command(async)]
 fn take_opened(opened: State<Opened>) -> Vec<String> {
     opened.take()
 }
@@ -160,7 +164,7 @@ fn take_opened(opened: State<Opened>) -> Vec<String> {
 /// What the run driver wants on screen from the start, so its screenshot shows something a
 /// click would otherwise have to open: `settings` (the dialog), `trackers` (that tab of the
 /// details panel). From `DOWNLOADER_SHOW`, comma separated.
-#[tauri::command]
+#[tauri::command(async)]
 fn shown_at_start() -> Vec<String> {
     std::env::var("DOWNLOADER_SHOW")
         .map(|show| show.split(',').map(str::to_string).collect())
@@ -173,7 +177,7 @@ fn interfaces() -> Vec<downloader::net::InterfaceInfo> {
     downloader::net::interfaces()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn settings(app: State<App>) -> Settings {
     app.session().settings()
 }
