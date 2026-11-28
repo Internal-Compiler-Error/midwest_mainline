@@ -310,6 +310,33 @@ async fn a_torrent_is_added_watched_to_completion_and_removed() {
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
+    // a tracker put on shows in the torrent's list, and taken off is gone from it
+    let tracker = "http://127.0.0.1:1/announce";
+    let listed = |row: &serde_json::Value| {
+        row["trackers"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|t| t["tracker"] == tracker))
+    };
+    let trackers = format!("/torrents/{id}/trackers");
+    let no_tracker = daemon
+        .call(Method::POST, &trackers, Some(json!({"url": "/etc/passwd"})))
+        .await;
+    assert_eq!(no_tracker.status(), StatusCode::BAD_REQUEST);
+    let added = daemon
+        .call(Method::POST, &trackers, Some(json!({"url": tracker})))
+        .await;
+    assert_eq!(added.status(), StatusCode::NO_CONTENT);
+    daemon.wait_for(id, "the tracker listed", listed).await;
+    let twice = daemon
+        .call(Method::POST, &trackers, Some(json!({"url": tracker})))
+        .await;
+    assert_eq!(twice.status(), StatusCode::CONFLICT);
+    let removed = daemon
+        .call(Method::DELETE, &trackers, Some(json!({"url": tracker})))
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    daemon.wait_for(id, "the tracker gone", |row| !listed(row)).await;
+
     let typo = daemon
         .call(
             Method::PATCH,

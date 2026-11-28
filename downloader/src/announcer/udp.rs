@@ -360,6 +360,7 @@ fn parse_announce(reply: &[u8], is_v6: bool) -> anyhow::Result<Announced> {
     Ok(Announced {
         peers: compact_peers(peers, peer_size).collect(),
         interval: announce_interval(header.interval_secs.get().into(), None),
+        min_interval: None,
         counts: SwarmCounts {
             seeders: count(header.seeders),
             leechers: count(header.leechers),

@@ -523,19 +523,27 @@ struct Saved {
     modes: Modes,
     uploaded: u64,
     feed: Option<Feed>,
+    trackers: Vec<String>,
 }
 
 impl Saved {
     /// Worth a write straight away, rather than only with the next round of counters.
     fn differs_beyond_counters(&self, other: &Saved) -> bool {
-        (&self.verified, &self.selected, &self.priorities, self.modes, &self.feed)
-            != (
-                &other.verified,
-                &other.selected,
-                &other.priorities,
-                other.modes,
-                &other.feed,
-            )
+        (
+            &self.verified,
+            &self.selected,
+            &self.priorities,
+            self.modes,
+            &self.feed,
+            &self.trackers,
+        ) != (
+            &other.verified,
+            &other.selected,
+            &other.priorities,
+            other.modes,
+            &other.feed,
+            &other.trackers,
+        )
     }
 
     fn to_data(&self, torrent: &Torrent, root: &Path) -> ResumeData {
@@ -545,6 +553,7 @@ impl Saved {
             modes: self.modes,
             uploaded: self.uploaded,
             feed: self.feed.clone(),
+            trackers: self.trackers.clone(),
             ..ResumeData::from_torrent(torrent, root, &self.verified)
         }
     }
@@ -596,9 +605,11 @@ async fn save_every(
             changed = stats.changed() => if changed.is_err() { break },
             changed = inputs.selected.changed() => if changed.is_err() { break },
             changed = inputs.modes.changed() => if changed.is_err() { break },
-            // priorities or a feed nobody can change any more are just ones that stay put
+            // priorities, a feed or a tracker list nobody can change any more are just ones
+            // that stay put
             Ok(()) = inputs.priorities.changed() => {}
             Ok(()) = inputs.feed.changed() => {}
+            Ok(()) = inputs.trackers.changed() => {}
             _ = tokio::time::sleep_until(counters_due.unwrap_or_else(tokio::time::Instant::now)),
                 if counters_due.is_some() => {}
             _ = shutdown.cancelled() => break,
@@ -612,6 +623,7 @@ async fn save_every(
         inputs.selected.mark_unchanged();
         inputs.priorities.mark_unchanged();
         inputs.modes.mark_unchanged();
+        inputs.trackers.mark_unchanged();
         inputs.feed.mark_unchanged();
         now = snapshot(&stats, &inputs);
     }
@@ -636,6 +648,8 @@ pub(crate) struct ResumeInputs {
     pub persisted: BitBox<u8, Msb0>,
     /// BEP 46, see `ResumeData::feed`
     pub feed: watch::Receiver<Option<Feed>>,
+    /// the tracker list as the user has edited it
+    pub trackers: watch::Receiver<Vec<String>>,
 }
 
 impl ResumeInputs {
@@ -648,6 +662,7 @@ impl ResumeInputs {
             modes: *self.modes.borrow(),
             uploaded: self.uploaded_before + uploaded,
             feed: self.feed.borrow().clone(),
+            trackers: self.trackers.borrow().clone(),
         }
     }
 }
@@ -1136,6 +1151,7 @@ mod test {
                 uploaded_before: 1000,
                 persisted: bitvec![u8, Msb0; 0; 7].into_boxed_bitslice(),
                 feed: watch::channel(None).1,
+                trackers: watch::channel(torrent.all_trackers()).1,
             },
             dir.clone(),
             shutdown.clone(),
@@ -1196,6 +1212,7 @@ mod test {
                 persisted: bitvec![u8, Msb0; 0; 7].into_boxed_bitslice(),
                 feed: watch::channel(None).1,
                 priorities: watch::channel(vec![]).1,
+                trackers: watch::channel(torrent.all_trackers()).1,
             },
             resume_dir.clone(),
             shutdown.clone(),
@@ -1264,6 +1281,7 @@ mod test {
                 persisted: bitvec![u8, Msb0; 0; 7].into_boxed_bitslice(),
                 feed: watch::channel(None).1,
                 priorities: watch::channel(vec![]).1,
+                trackers: watch::channel(torrent.all_trackers()).1,
             },
             dir.join("nested"),
             shutdown.clone(),

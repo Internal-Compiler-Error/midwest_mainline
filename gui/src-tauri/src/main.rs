@@ -112,6 +112,27 @@ fn set_super_seed(app: State<App>, id: TorrentId, on: bool) {
     app.control.set_super_seed(id, on);
 }
 
+/// Refused with the sentence to show: a private torrent, a URL that isn't a tracker, one
+/// already listed.
+#[tauri::command(async)]
+fn add_tracker(app: State<App>, id: TorrentId, url: String) -> Result<(), String> {
+    app.control.add_tracker(id, &url).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn remove_tracker(app: State<App>, id: TorrentId, url: String) {
+    app.control.remove_tracker(id, &url);
+}
+
+/// One tracker, or with none every one; refused with the sentence to show, which for a
+/// tracker asked too soon says when it can be.
+#[tauri::command(async)]
+fn reannounce(app: State<App>, id: TorrentId, tracker: Option<String>) -> Result<(), String> {
+    app.control
+        .reannounce(id, tracker.as_deref())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 fn resumable(app: State<App>) -> Vec<ResumeSummary> {
     app.control.resumable()
@@ -303,6 +324,9 @@ fn main() {
             set_super_seed,
             select_files,
             set_file_priorities,
+            add_tracker,
+            remove_tracker,
+            reannounce,
             resumable,
             logs_since,
             clear_logs,

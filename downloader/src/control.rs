@@ -2,7 +2,9 @@
 //! desktop app's commands and the daemon's HTTP API (`api`) are both thin wrappers over
 //! [`Control`], and the shapes they hand out ([`TorrentRow`], [`LogChunk`]) are the same.
 
-use crate::{FilePriority, LogBuffer, ResumeSummary, Session, SessionStatus, Settings, TorrentId, TorrentState};
+use crate::{
+    FilePriority, LogBuffer, ResumeSummary, Session, SessionStatus, Settings, TorrentId, TorrentState, TrackerRefusal,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -116,6 +118,19 @@ impl Control {
 
     pub fn set_file_priorities(&self, id: TorrentId, priorities: Vec<FilePriority>) {
         self.session().set_file_priorities(id, priorities);
+    }
+
+    pub fn add_tracker(&self, id: TorrentId, url: &str) -> Result<(), TrackerRefusal> {
+        self.session().add_tracker(id, url)
+    }
+
+    pub fn remove_tracker(&self, id: TorrentId, url: &str) {
+        self.session().remove_tracker(id, url);
+    }
+
+    /// One tracker, or with none every one.
+    pub fn reannounce(&self, id: TorrentId, tracker: Option<&str>) -> Result<(), TrackerRefusal> {
+        self.session().reannounce(id, tracker)
     }
 
     pub fn set_sequential(&self, id: TorrentId, on: bool) {

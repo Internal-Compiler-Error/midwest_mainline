@@ -1,4 +1,4 @@
-use crate::announcer::{Announcing, TrackerStatus, spawn_announcers};
+use crate::announcer::{Announcers, Announcing, Refused, TrackerStatus, spawn_announcers};
 use crate::config::SettingsWatch;
 use crate::defs::Identity;
 use crate::dht::DhtWatch;
@@ -130,6 +130,7 @@ pub struct TorrentSwarmHandle {
     stats: watch::Receiver<TorrentSwarmStats>,
     peers: watch::Receiver<Vec<PeerSnapshot>>,
     trackers: watch::Receiver<Vec<TrackerStatus>>,
+    announcers: Arc<std::sync::Mutex<Announcers>>,
     /// what handshakes for this torrent say about BEP 52, for the inbound listener's answer
     pub(crate) v2: V2Support,
     /// BEP 27: kept out of local service discovery
@@ -163,6 +164,16 @@ impl TorrentSwarmHandle {
     /// What each tracker (and the DHT) has done for this torrent lately.
     pub fn trackers(&self) -> watch::Receiver<Vec<TrackerStatus>> {
         self.trackers.clone()
+    }
+
+    /// Announces to exactly these trackers from now on, see `Announcers::set_trackers`.
+    pub(crate) fn set_trackers(&self, trackers: &[String]) {
+        self.announcers.lock().unwrap().set_trackers(trackers);
+    }
+
+    /// Asks one tracker, or all of them, for an announce now; see `Announcers::reannounce`.
+    pub(crate) fn reannounce(&self, tracker: Option<&url::Url>) -> Result<(), Refused> {
+        self.announcers.lock().unwrap().reannounce(tracker)
     }
 
     /// Addresses worth dialing, from wherever the caller got them.
@@ -348,7 +359,7 @@ impl TorrentSwarm {
         let (peers_tx, peers_rx) = watch::channel(vec![]);
         let events_tx_weak = events_tx.downgrade();
         let announcers = shared.shutdown.child_token();
-        let trackers = spawn_announcers(Announcing {
+        let announcing = spawn_announcers(Announcing {
             trackers: torrent.all_trackers(),
             private: torrent.private,
             info_hash: torrent.info_hash,
@@ -370,7 +381,8 @@ impl TorrentSwarm {
             tx: events_tx,
             stats: stat_rx,
             peers: peers_rx,
-            trackers,
+            trackers: announcing.statuses(),
+            announcers: Arc::new(std::sync::Mutex::new(announcing)),
             v2: torrent.v2_support(),
             private: torrent.private,
         };

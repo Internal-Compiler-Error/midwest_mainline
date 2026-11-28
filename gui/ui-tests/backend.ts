@@ -66,6 +66,44 @@ export function install(initial: string, opening: string) {
     set_file_priorities: () => null,
     set_sequential: () => null,
     set_super_seed: () => null,
+    // as the session does: refused with the sentence the page shows
+    add_tracker: ({ id, url }) => {
+      const torrent = state.torrents.find((t: { id: number }) => t.id === id)
+      if (torrent.private) throw 'This torrent is private: its peers come from the trackers it came with, and no other tracker can be added.'
+      if (!/^(https?|udp):\/\//.test(url)) throw `That isn't a tracker this app can announce to: unsupported scheme.`
+      if (torrent.trackers.some((t: { tracker: string | null }) => t.tracker === url)) throw 'That tracker is already in the list.'
+      torrent.trackers.push({
+        url,
+        tracker: url,
+        reannounce: { kind: 'allowed' },
+        state: 'pending',
+        error: null,
+        peers: 0,
+        next_announce_secs: null,
+        seeders: null,
+        leechers: null,
+        downloaded: null,
+      })
+      return null
+    },
+    remove_tracker: ({ id, url }) => {
+      const torrent = state.torrents.find((t: { id: number }) => t.id === id)
+      torrent.trackers = torrent.trackers.filter((t: { tracker: string | null }) => t.tracker !== url)
+      return null
+    },
+    reannounce: ({ id, tracker }) => {
+      const torrent = state.torrents.find((t: { id: number }) => t.id === id)
+      type Row = { tracker: string | null; reannounce: { kind: string; secs?: number } }
+      const asked = torrent.trackers.filter((t: Row) => t.tracker !== null && (tracker === null || t.tracker === tracker))
+      const allowed = asked.filter((t: Row) => t.reannounce.kind === 'allowed')
+      if (allowed.length === 0) {
+        const soonest = Math.min(...asked.map((t: Row) => t.reannounce.secs ?? Infinity))
+        if (soonest === Infinity) throw "There's no tracker to announce to."
+        throw `Announced to too recently; it can be asked again in ${soonest} s.`
+      }
+      for (const t of allowed) t.reannounce = { kind: 'after', secs: 60 }
+      return null
+    },
     'plugin:event|listen': ({ handler }) => handler,
     'plugin:event|unlisten': () => null,
     choose: () => state.picked,

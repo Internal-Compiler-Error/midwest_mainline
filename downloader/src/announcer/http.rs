@@ -1,7 +1,9 @@
 //! HTTP(S) trackers: BEP 3 announces (with BEP 23's compact peers, BEP 7's `peers6` and BEP
 //! 24's `external ip`) and BEP 48 scrapes.
 
-use super::tracker::{AnnounceEvent, Announced, NUMWANT, Progress, Tracker, announce_interval, preview};
+use super::tracker::{
+    AnnounceEvent, Announced, NUMWANT, Progress, Tracker, announce_interval, asked_min_interval, preview,
+};
 use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::net::{Http, Net};
 use crate::settings::{HTTP_TRACKER_TIMEOUT, TRACKER_RESPONSE_MAX};
@@ -258,6 +260,7 @@ fn parse_response(body: &[u8]) -> anyhow::Result<Response> {
         announced: Announced {
             peers,
             interval: announce_interval(interval, min_interval),
+            min_interval: asked_min_interval(min_interval),
             counts: counts(&mut dict),
         },
         warning,
@@ -357,6 +360,7 @@ mod test {
                 announced: Announced {
                     peers: vec!["10.0.0.1:6881".parse().unwrap(), "[::1]:6882".parse().unwrap()],
                     interval: Duration::from_secs(900),
+                    min_interval: Some(Duration::from_secs(900)),
                     counts: SwarmCounts {
                         seeders: Some(513),
                         leechers: Some(30),

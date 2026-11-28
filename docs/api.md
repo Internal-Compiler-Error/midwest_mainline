@@ -160,6 +160,20 @@ playing a file while it downloads. `super_seed` is BEP 16, for the first seeder 
 Pause stops its connections, keeping its files and progress; unpause starts it again. Recheck
 hashes its files again and carries on from what's really on disk. `204`.
 
+### `POST /torrents/{id}/trackers`, `DELETE /torrents/{id}/trackers`
+
+Adds a tracker to a torrent, or takes one off; the body is `{"url": "https://tracker.example/announce"}`.
+An added tracker is announced to at once, a removed one is told we've stopped, and the list as
+edited is kept across restarts. `204`. `400` for a URL that's no tracker's, `409` when it's
+already listed or the torrent is private (BEP 27: its peers come from the trackers it came
+with).
+
+### `POST /torrents/{id}/reannounce`
+
+Asks for peers now: one tracker with `{"tracker": "<its url>"}`, every tracker with no body.
+`204`. `429` when the tracker was announced to too recently (the error says when it can be
+asked again), `409` when the torrent isn't running.
+
 ### `DELETE /torrents/{id}`
 
 Removes it. Its files stay unless `?delete_files=true`. `204`; the torrent is gone from the

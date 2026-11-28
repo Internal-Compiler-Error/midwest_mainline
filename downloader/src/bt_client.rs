@@ -1,4 +1,4 @@
-use crate::announcer::TrackerStatus;
+use crate::announcer::{Refused, TrackerStatus};
 use crate::config::{Settings, SettingsWatch};
 use crate::defs::Identity;
 use crate::dht::DhtWatch;
@@ -224,6 +224,26 @@ impl BtClient {
     pub fn set_super_seed(&self, info_hash: &InfoHash, on: bool) {
         if let Some(handle) = self.swarm(info_hash) {
             tokio::spawn(async move { handle.set_super_seed(on).await });
+        }
+    }
+
+    /// Announces a torrent to exactly these trackers from now on: a new one is announced to
+    /// at once, and one no longer listed is told `stopped` and left alone. Unknown torrents
+    /// are ignored.
+    pub(crate) fn set_trackers(&self, info_hash: &InfoHash, trackers: &[String]) {
+        if let Some(handle) = self.swarm(info_hash) {
+            handle.set_trackers(trackers);
+        }
+    }
+
+    /// Asks one of a torrent's trackers (by its URL), or with `None` all of them, for an
+    /// announce now. One announced to too recently (`settings::REANNOUNCE_MIN`, or its own
+    /// `min interval`) isn't asked; if that leaves none, the answer says when the soonest
+    /// may be.
+    pub(crate) fn reannounce(&self, info_hash: &InfoHash, tracker: Option<&url::Url>) -> Result<(), Refused> {
+        match self.swarm(info_hash) {
+            Some(handle) => handle.reannounce(tracker),
+            None => Err(Refused::NoSuchTracker),
         }
     }
 

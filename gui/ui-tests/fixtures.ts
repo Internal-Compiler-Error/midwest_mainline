@@ -72,6 +72,8 @@ export function peer(addr: string, over: Partial<Peer> = {}): Peer {
 export function tracker(url: string, over: Partial<Tracker> = {}): Tracker {
   return {
     url,
+    tracker: url.startsWith('DHT') ? null : url,
+    reannounce: url.startsWith('DHT') ? { kind: 'never' } : { kind: 'allowed' },
     state: 'working',
     error: null,
     peers: 50,
@@ -104,6 +106,7 @@ export function downloading(id: number, name: string, over: Partial<Running> = {
     peers: [],
     sequential: false,
     super_seed: false,
+    private: false,
     trackers: [],
     feed: null,
     ...over,

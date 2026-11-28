@@ -173,11 +173,17 @@ describe('the main window', () => {
     /// how far each column is drawn from where it lies
     const drawn = () =>
       browser.execute(
-        (panel) => [...document.querySelectorAll(`${panel} th`)].map((th) => Math.round(parseFloat(getComputedStyle(th).translate) || 0)),
+        // the columns, not the one at the end that holds each row's buttons
+        (panel) => [...document.querySelectorAll(`${panel} th:not([aria-hidden])`)].map((th) => Math.round(parseFloat(getComputedStyle(th).translate) || 0)),
         panel,
       )
-    const widthOf = async (label: string) => Math.round((await header(label).parentElement().getSize()).width)
-    const [seedsWidth, passed] = [await widthOf('Seeds'), (await widthOf('Status')) + (await widthOf('Peers'))]
+    // columns stretched to the room there is are fractions of a pixel wide, and two of them
+    // laid out can come to a pixel more or less than the offset that passes them
+    const widthOf = async (label: string) => {
+      const column = (await header(label).parentElement().getElement()) as unknown as HTMLElement
+      return browser.execute((el) => el.getBoundingClientRect().width, column)
+    }
+    const [seedsWidth, back] = [Math.round(await widthOf('Seeds')), Math.round(-((await widthOf('Status')) + (await widthOf('Peers'))))]
     /// the copy of the column in the user's hand: how far it has been carried, and what it shows
     const inHand = () =>
       browser.execute(() => {
@@ -191,7 +197,9 @@ describe('the main window', () => {
     // the right and Seeds itself in the gap. Nothing has changed places yet.
     await browser.action('pointer').move({ origin: header('Seeds') }).down().move({ origin: 'pointer', x: -20, y: 0 }).move({ origin: 'pointer', x: by + 20, y: -200 }).perform(true)
     await browser.waitUntil(async () => (await drawn())[1] === seedsWidth)
-    expect(await drawn()).toEqual([0, seedsWidth, seedsWidth, -passed, 0, 0, 0])
+    const shifted = await drawn()
+    expect(shifted.map((x, i) => (i === 3 ? 0 : x))).toEqual([0, seedsWidth, seedsWidth, 0, 0, 0, 0])
+    expect(Math.abs(shifted[3] - back)).toBeLessThanOrEqual(1)
     expect(await inHand()).toEqual({ x: by, y: -200, text: ['Seeds', '~486', '40'] })
     expect(await labels()).toEqual(original)
     // and the drag selects no text on its way
@@ -206,7 +214,7 @@ describe('the main window', () => {
     expect(await browser.execute(() => getComputedStyle(document.body).userSelect)).not.toBe('none')
     // a drag is not a click: nothing got sorted, and the cells went with their header
     expect(await header('Seeds').parentElement().getAttribute('aria-sort')).toBe(null)
-    const first = await $$(`${panel} tbody tr:first-child td`).map((cell) => cell.getText())
+    const first = await $$(`${panel} tbody tr:first-child td:not([data-actions])`).map((cell) => cell.getText())
     expect(first).toEqual(['DHT', '~486', 'working', '50', '~30', '4,000', '28 min'])
 
     // Alt with an arrow key moves the focused header's column a place
@@ -232,7 +240,7 @@ describe('the main window', () => {
     await browser.keys('Escape')
     const fewer = arranged.filter((label) => label !== 'Leechers' && label !== 'Completed')
     expect(await labels()).toEqual(fewer)
-    expect(await $$(`${panel} tbody tr:first-child td`).length).toBe(fewer.length)
+    expect(await $$(`${panel} tbody tr:first-child td:not([data-actions])`).length).toBe(fewer.length)
     await reload()
     await $$(`${panel} th`)[0].waitForDisplayed()
     expect(await labels()).toEqual(fewer)

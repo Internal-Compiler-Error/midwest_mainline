@@ -336,6 +336,9 @@
                 onpriorities={(priorities) => api.setFilePriorities(selectedTorrent.id, priorities)}
                 onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
                 onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
+                onaddtracker={(url) => api.addTracker(selectedTorrent.id, url)}
+                onremovetracker={(tracker) => api.removeTracker(selectedTorrent.id, tracker)}
+                onreannounce={(tracker) => api.reannounce(selectedTorrent.id, tracker)}
               />
             {/key}
           </div>

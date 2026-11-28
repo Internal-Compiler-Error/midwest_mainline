@@ -4,7 +4,9 @@
 use super::udp::UdpClient;
 use super::{Announcer, Row, SwarmCounts, TrackerState, http};
 use crate::events::{Event as BusEvent, PeerSource};
-use crate::settings::{ANNOUNCE_INTERVAL_MAX, ANNOUNCE_INTERVAL_MIN, ANNOUNCE_RETRY, ANNOUNCE_RETRY_MAX};
+use crate::settings::{
+    ANNOUNCE_INTERVAL_MAX, ANNOUNCE_INTERVAL_MIN, ANNOUNCE_RETRY, ANNOUNCE_RETRY_MAX, REANNOUNCE_MIN,
+};
 use crate::torrent_swarm::SwarmEvent;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -28,6 +30,8 @@ const STOPPED_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct Announced {
     pub peers: Vec<SocketAddr>,
     pub interval: Duration,
+    /// the tracker's `min interval`, which an announce the user asks for out of turn waits out
+    pub min_interval: Option<Duration>,
     pub counts: SwarmCounts,
 }
 
@@ -66,6 +70,12 @@ pub(super) fn announce_interval(interval: i64, min_interval: Option<i64>) -> Dur
         ANNOUNCE_INTERVAL_MAX.as_secs() as i64,
     );
     Duration::from_secs(secs as u64)
+}
+
+/// A tracker's `min interval`, if it sent a positive one, capped like the interval itself.
+pub(super) fn asked_min_interval(min_interval: Option<i64>) -> Option<Duration> {
+    let secs = min_interval.filter(|&secs| secs > 0)?;
+    Some(Duration::from_secs(secs as u64).min(ANNOUNCE_INTERVAL_MAX))
 }
 
 /// Tracker-supplied text, made safe to log and show: lossy UTF-8, cut at 200 characters.
@@ -129,6 +139,7 @@ pub(super) async fn run(mut tracker: Tracker, mut client: Client) {
     while tracker.due().await {
         let event = tracker.next_event();
         announced_once = true;
+        tracker.sending();
         let span = tracker.announce_span(event);
         let announced = tokio::select! {
             announced = client.announce(&tracker, event).instrument(span.clone()) => announced,
@@ -166,6 +177,10 @@ pub(super) struct Tracker {
     failures: u32,
     /// what the last successful announce said about the swarm, before any scrape filled in
     announced_counts: SwarmCounts,
+    /// the last successful announce's `min interval`
+    min_interval: Option<Duration>,
+    /// when the last announce went out
+    sent: Instant,
     last_scrape: Option<Instant>,
 }
 
@@ -183,6 +198,8 @@ impl Tracker {
             sent_completed,
             failures: 0,
             announced_counts: SwarmCounts::default(),
+            min_interval: None,
+            sent: Instant::now(),
             last_scrape: None,
         }
     }
@@ -196,13 +213,15 @@ impl Tracker {
         }
     }
 
-    /// Waits until the next announce is due; false on shutdown. BEP 3: a single announce
-    /// reporting event=completed should follow the download finishing, so that transition
-    /// pulls the next announce forward unless we're backing off from a failure.
+    /// Waits until the next announce is due, or the user asks for one (`Announcers::reannounce`
+    /// sees that it isn't too soon); false on shutdown. BEP 3: a single announce reporting
+    /// event=completed should follow the download finishing, so that transition pulls the next
+    /// announce forward unless we're backing off from a failure.
     async fn due(&mut self) -> bool {
         loop {
             tokio::select! {
                 _ = sleep_until(self.next_ready) => return true,
+                _ = self.row.asked.notified() => self.next_ready = Instant::now(),
                 Ok(()) = self.announcer.stats.changed(), if !self.sent_completed => {
                     if self.announcer.stats.borrow().completed && self.failures == 0 {
                         self.next_ready = Instant::now();
@@ -223,6 +242,20 @@ impl Tracker {
         } else {
             AnnounceEvent::Regular
         }
+    }
+
+    /// An announce is going out, see `allow_reannounce`.
+    fn sending(&mut self) {
+        self.sent = Instant::now();
+        self.allow_reannounce();
+    }
+
+    /// The next announce the user asks for waits `REANNOUNCE_MIN` from the last one sent, or
+    /// the tracker's `min interval` if that's longer.
+    fn allow_reannounce(&self) {
+        let wait = self.min_interval.map_or(REANNOUNCE_MIN, |min| min.max(REANNOUNCE_MIN));
+        let from = self.sent + wait;
+        self.row.update(|row| row.reannounce_from = Some(from));
     }
 
     /// Whether to scrape after an announce: it succeeded but didn't say how many have
@@ -288,6 +321,7 @@ impl Tracker {
             Ok(Announced {
                 peers,
                 interval,
+                min_interval,
                 counts,
             }) => {
                 span.record("peers", peers.len());
@@ -302,6 +336,10 @@ impl Tracker {
                 self.sent_completed |= event == AnnounceEvent::Completed;
                 self.failures = 0;
                 self.announced_counts = counts;
+                if self.min_interval != min_interval {
+                    self.min_interval = min_interval;
+                    self.allow_reannounce();
+                }
                 self.next_ready = Instant::now() + interval;
                 let (count, next) = (peers.len(), self.next_ready);
                 info!(
@@ -403,6 +441,7 @@ mod test {
             Ok(Announced {
                 peers: vec![],
                 interval: Duration::from_secs(1800),
+                min_interval: None,
                 counts: SwarmCounts::default(),
             })
         };
@@ -437,6 +476,7 @@ mod test {
         let announced = || Announced {
             peers: vec![],
             interval: Duration::from_secs(1800),
+            min_interval: None,
             counts: SwarmCounts {
                 seeders: Some(3),
                 leechers: Some(4),

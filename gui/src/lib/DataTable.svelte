@@ -464,7 +464,7 @@
                 style="{sized(col.width * stretch)}; {placed(col)}">{@render cell(row, col)}</Table.Cell
               >
             {/each}
-            {#if actions}<Table.Cell class="pr-1 text-right whitespace-nowrap" style={sized(actionsWidth)}>{@render actions(row)}</Table.Cell>{/if}
+            {#if actions}<Table.Cell data-actions class="pr-1 text-right whitespace-nowrap" style={sized(actionsWidth)}>{@render actions(row)}</Table.Cell>{/if}
           </tr>
         {/each}
       </Table.Body>

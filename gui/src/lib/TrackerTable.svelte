@@ -1,16 +1,81 @@
 <script lang="ts">
   // Where a torrent's peers come from: its trackers and the DHT, how each is doing, and the
-  // swarm as each counts it. Sortable and resizable (see DataTable).
+  // swarm as each counts it. Sortable and resizable (see DataTable). Trackers can be added
+  // (not to a private torrent), taken off, and asked for peers out of turn, which a tracker
+  // announced to a moment ago refuses with when it can be asked again; the DHT is no tracker.
+  import Plus from '@lucide/svelte/icons/plus'
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw'
+  import X from '@lucide/svelte/icons/x'
+  import { Button } from '$lib/components/ui/button'
+  import { Input } from '$lib/components/ui/input'
   import type { Tracker } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
   import { wait } from './format'
+  import { tuck } from './motion'
 
-  let { trackers }: { trackers: Tracker[] } = $props()
+  let {
+    trackers,
+    private: closed,
+    onadd,
+    onremove,
+    onreannounce,
+  }: {
+    trackers: Tracker[]
+    /** BEP 27: no tracker can be added */
+    private: boolean
+    /** rejects with the sentence to show */
+    onadd: (url: string) => Promise<void>
+    onremove: (tracker: string) => Promise<void>
+    /** one tracker, or with null every one; rejects with the sentence to show */
+    onreannounce: (tracker: string | null) => Promise<void>
+  } = $props()
 
   const isDht = (t: Tracker) => t.url.startsWith('DHT')
   const status = (t: Tracker) => (t.state === 'failed' ? (t.error ?? 'failed') : t.state === 'working' ? 'working' : 'waiting')
   const count = (n: number | null) => (n === null ? '' : n.toLocaleString('en-US'))
+  /** a tracker by its host, which is what tells trackers apart at a glance */
+  const host = (tracker: string) => {
+    try {
+      return new URL(tracker).host || tracker
+    } catch {
+      return tracker
+    }
+  }
 
+  let url = $state('')
+  /// what came of the last thing asked of a tracker, until the next or a little while
+  let note = $state<{ text: string; refused: boolean } | null>(null)
+  let clearing: ReturnType<typeof setTimeout> | undefined
+  function tell(text: string, refused: boolean) {
+    note = { text, refused }
+    clearTimeout(clearing)
+    clearing = setTimeout(() => (note = null), 8000)
+  }
+  const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+  async function add(e: SubmitEvent) {
+    e.preventDefault()
+    const asked = url.trim()
+    if (!asked) return
+    try {
+      await onadd(asked)
+      url = ''
+      tell(`Added ${host(asked)}; asking it for peers.`, false)
+    } catch (e) {
+      tell(reason(e), true)
+    }
+  }
+
+  async function announce(tracker: string | null) {
+    try {
+      await onreannounce(tracker)
+      tell(tracker === null ? 'Asking every tracker for peers.' : `Asking ${host(tracker)} for peers.`, false)
+    } catch (e) {
+      tell(tracker === null ? reason(e) : `${host(tracker)}: ${reason(e)}`, true)
+    }
+  }
+
+  let anyTracker = $derived(trackers.some((t) => t.reannounce.kind !== 'never'))
 
   const columns: Column<Tracker>[] = [
     { key: 'url', label: 'Source', width: 340, class: 'truncate select-text', value: (t) => t.url },
@@ -30,30 +95,81 @@
   ]
 </script>
 
-<DataTable name="trackers" rows={trackers} rowKey={(t) => t.url} {columns} class="text-xs">
-  {#snippet cell(tracker, col)}
-    {#if col.key === 'url'}
-      <span title={tracker.url}>{tracker.url}</span>
-    {:else if col.key === 'status'}
-      <span
-        class={[tracker.state === 'pending' && 'text-muted-foreground', tracker.state === 'failed' && 'text-destructive']}
-        title={status(tracker)}>{status(tracker)}</span
-      >
-    {:else if col.key === 'peers'}
-      {count(tracker.peers)}
-    {:else if col.key === 'seeds'}
-      <!-- the DHT's is an estimate, from the bloom filters of the nodes nearest the hash (BEP 33) -->
-      <span title={isDht(tracker) && tracker.seeders !== null ? 'an estimate' : undefined}>
-        {isDht(tracker) && tracker.seeders !== null ? '~' : ''}{count(tracker.seeders)}
-      </span>
-    {:else if col.key === 'leechers'}
-      <span title={isDht(tracker) && tracker.leechers !== null ? 'an estimate' : undefined}>
-        {isDht(tracker) && tracker.leechers !== null ? '~' : ''}{count(tracker.leechers)}
-      </span>
-    {:else if col.key === 'completed'}
-      {count(tracker.downloaded)}
+<div class="flex flex-col gap-2">
+  <div class="flex flex-wrap items-center gap-2">
+    {#if closed}
+      <p class="min-w-0 flex-1 text-xs text-muted-foreground">
+        Private torrent: its peers come only from the trackers it came with, so no other can be added.
+      </p>
     {:else}
-      <span class="text-muted-foreground">{tracker.next_announce_secs === null ? '' : wait(tracker.next_announce_secs)}</span>
+      <form class="flex min-w-48 flex-1 items-center gap-2" onsubmit={add}>
+        <Input
+          bind:value={url}
+          class="h-7 flex-1 font-mono text-xs md:text-xs"
+          placeholder="a tracker to add: udp://… or https://…"
+          aria-label="tracker to add"
+          autocomplete="off"
+          spellcheck={false}
+        />
+        <Button type="submit" variant="outline" size="xs" class="shrink-0" disabled={!url.trim()}><Plus />Add tracker</Button>
+      </form>
     {/if}
-  {/snippet}
-</DataTable>
+    <Button
+      variant="outline"
+      size="xs"
+      class="shrink-0"
+      disabled={!anyTracker}
+      title="ask every tracker for peers now, rather than at its next announce"
+      onclick={() => announce(null)}><RefreshCw />Announce to all</Button
+    >
+  </div>
+  {#if note}
+    <p class={['text-xs select-text', note.refused ? 'text-destructive' : 'text-muted-foreground']} role="status" transition:tuck>{note.text}</p>
+  {/if}
+
+  <DataTable name="trackers" rows={trackers} rowKey={(t) => t.url} {columns} class="text-xs" actionsWidth={60}>
+    {#snippet cell(tracker, col)}
+      {#if col.key === 'url'}
+        <span title={tracker.url}>{tracker.url}</span>
+      {:else if col.key === 'status'}
+        <span
+          class={[tracker.state === 'pending' && 'text-muted-foreground', tracker.state === 'failed' && 'text-destructive']}
+          title={status(tracker)}>{status(tracker)}</span
+        >
+      {:else if col.key === 'peers'}
+        {count(tracker.peers)}
+      {:else if col.key === 'seeds'}
+        <!-- the DHT's is an estimate, from the bloom filters of the nodes nearest the hash (BEP 33) -->
+        <span title={isDht(tracker) && tracker.seeders !== null ? 'an estimate' : undefined}>
+          {isDht(tracker) && tracker.seeders !== null ? '~' : ''}{count(tracker.seeders)}
+        </span>
+      {:else if col.key === 'leechers'}
+        <span title={isDht(tracker) && tracker.leechers !== null ? 'an estimate' : undefined}>
+          {isDht(tracker) && tracker.leechers !== null ? '~' : ''}{count(tracker.leechers)}
+        </span>
+      {:else if col.key === 'completed'}
+        {count(tracker.downloaded)}
+      {:else}
+        <span class="text-muted-foreground">{tracker.next_announce_secs === null ? '' : wait(tracker.next_announce_secs)}</span>
+      {/if}
+    {/snippet}
+    {#snippet actions(tracker)}
+      {#if tracker.tracker !== null}
+        {@const listed = tracker.tracker}
+        {#if tracker.reannounce.kind !== 'never'}
+          <!-- left clickable while it's too soon: the answer then says when it won't be -->
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            class={tracker.reannounce.kind === 'after' ? 'text-muted-foreground' : undefined}
+            title={tracker.reannounce.kind === 'after'
+              ? `announced to a moment ago; it can be asked again in ${wait(tracker.reannounce.secs)}`
+              : 'ask this tracker for peers now'}
+            onclick={() => announce(listed)}><RefreshCw /></Button
+          >
+        {/if}
+        <Button variant="ghost" size="icon-xs" title="remove this tracker" onclick={() => onremove(listed)}><X /></Button>
+      {/if}
+    {/snippet}
+  </DataTable>
+</div>

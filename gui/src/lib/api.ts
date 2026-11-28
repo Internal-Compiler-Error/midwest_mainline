@@ -24,6 +24,8 @@ export interface Progress {
   /** pieces are fetched in order, for playing a file while it downloads */
   sequential: boolean
   super_seed: boolean
+  /** BEP 27: its peers come from its own trackers alone, and no tracker can be added to it */
+  private: boolean
   /** the trackers and the DHT; empty while paused */
   trackers: Tracker[]
   /** BEP 46: the DHT key it updates through */
@@ -42,8 +44,12 @@ export interface Feed {
 }
 
 export interface Tracker {
-  /** the announce URL, or "DHT" */
+  /** the announce URL, or "DHT"; a hybrid's second row for a source says "(v2 hash)" */
   url: string
+  /** the tracker as `removeTracker` and `reannounce` take it; null for the DHT, which is no tracker */
+  tracker: string | null
+  /** whether it can be asked for an announce now; `after` it was announced to too recently */
+  reannounce: { kind: 'allowed' } | { kind: 'after'; secs: number } | { kind: 'never' }
   state: 'pending' | 'working' | 'failed'
   /** what went wrong, for "failed" */
   error: string | null
@@ -183,6 +189,11 @@ export const unpauseTorrent = (id: TorrentId) => invoke<void>('unpause_torrent',
 export const recheckTorrent = (id: TorrentId) => invoke<void>('recheck_torrent', { id })
 export const setSequential = (id: TorrentId, on: boolean) => invoke<void>('set_sequential', { id, on })
 export const setSuperSeed = (id: TorrentId, on: boolean) => invoke<void>('set_super_seed', { id, on })
+/** rejects with the sentence to show: a private torrent, a URL that isn't a tracker, one already listed */
+export const addTracker = (id: TorrentId, url: string) => invoke<void>('add_tracker', { id, url })
+export const removeTracker = (id: TorrentId, url: string) => invoke<void>('remove_tracker', { id, url })
+/** one tracker, or with null every one; rejects with the sentence to show, saying when for one asked too soon */
+export const reannounce = (id: TorrentId, tracker: string | null) => invoke<void>('reannounce', { id, tracker })
 export const resumable = () => invoke<Resumable[]>('resumable')
 export const logsSince = (seen: number) => invoke<LogChunk>('logs_since', { seen })
 export const clearLogs = () => invoke<void>('clear_logs')

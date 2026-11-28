@@ -161,6 +161,10 @@ pub const ANNOUNCE_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 pub const ANNOUNCE_INTERVAL_MIN: Duration = Duration::from_secs(60);
 pub const ANNOUNCE_INTERVAL_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 
+/// The least time from one announce to a tracker to the next one the user asks for out of
+/// turn; a tracker's own `min interval`, where it sends one, is kept to as well.
+pub const REANNOUNCE_MIN: Duration = Duration::from_secs(60);
+
 /// Bound on a whole HTTP announce, from connecting to the last byte of the response.
 pub const HTTP_TRACKER_TIMEOUT: Duration = Duration::from_secs(30);
 

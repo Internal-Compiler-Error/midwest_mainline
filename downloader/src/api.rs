@@ -7,7 +7,7 @@
 //! its info hash among the session's own.
 
 use crate::control::{Control, TorrentRow};
-use crate::{FileInfo, FilePriority, Settings, TorrentId, TorrentState, is_magnet_uri};
+use crate::{FileInfo, FilePriority, Settings, TorrentId, TorrentState, TrackerRefusal, is_magnet_uri};
 use anyhow::Context;
 use axum::Router;
 use axum::body::Bytes;
@@ -90,6 +90,8 @@ pub fn router(control: Arc<Control>, token: &Token) -> Router {
         .route("/torrents/{id}/unpause", post(unpause))
         .route("/torrents/{id}/recheck", post(recheck))
         .route("/torrents/{id}/start", post(start))
+        .route("/torrents/{id}/trackers", post(add_tracker).delete(remove_tracker))
+        .route("/torrents/{id}/reannounce", post(reannounce))
         .route("/resumable", get(resumable))
         .route("/resumable/{info_hash}", post(resume))
         .route("/settings", get(settings).put(replace_settings).patch(patch_settings))
@@ -402,6 +404,65 @@ async fn unpause(control: Ctl, Path(id): Path<TorrentId>) -> Reply<Response> {
 
 async fn recheck(control: Ctl, Path(id): Path<TorrentId>) -> Reply<Response> {
     act(control, id, Control::recheck).await
+}
+
+/// A refusal is the caller's doing when the URL is no tracker's, and otherwise the state the
+/// torrent is in.
+fn refused(refusal: TrackerRefusal) -> ApiError {
+    let status = match refusal {
+        TrackerRefusal::NotATracker(_) => StatusCode::BAD_REQUEST,
+        TrackerRefusal::TooSoon(_) => StatusCode::TOO_MANY_REQUESTS,
+        _ => StatusCode::CONFLICT,
+    };
+    ApiError::new(status, refusal.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tracker {
+    url: String,
+}
+
+async fn add_tracker(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<Response> {
+    let tracker: Tracker = json(&body)?;
+    with(control, move |c| {
+        c.torrent(id).ok_or_else(|| ApiError::no_torrent(id))?;
+        c.add_tracker(id, &tracker.url).map_err(refused)
+    })
+    .await??;
+    Ok(done())
+}
+
+async fn remove_tracker(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<Response> {
+    let tracker: Tracker = json(&body)?;
+    with(control, move |c| {
+        c.torrent(id).ok_or_else(|| ApiError::no_torrent(id))?;
+        c.remove_tracker(id, &tracker.url);
+        Ok(())
+    })
+    .await??;
+    Ok(done())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Reannounce {
+    /// one tracker's URL; every tracker when not given
+    tracker: Option<String>,
+}
+
+async fn reannounce(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<Response> {
+    let asked: Reannounce = if body.is_empty() {
+        Reannounce::default()
+    } else {
+        json(&body)?
+    };
+    with(control, move |c| {
+        c.torrent(id).ok_or_else(|| ApiError::no_torrent(id))?;
+        c.reannounce(id, asked.tracker.as_deref()).map_err(refused)
+    })
+    .await??;
+    Ok(done())
 }
 
 async fn remove(control: Ctl, Path(id): Path<TorrentId>, RawQuery(query): RawQuery) -> Reply<Response> {

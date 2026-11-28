@@ -30,6 +30,9 @@
     onpriorities,
     onsequential,
     onsuperseed,
+    onaddtracker,
+    onremovetracker,
+    onreannounce,
     onreveal,
     onclose,
     tab = $bindable('peers'),
@@ -41,6 +44,9 @@
     onpriorities: (priorities: FilePriority[]) => Promise<void>
     onsequential: (on: boolean) => Promise<void>
     onsuperseed: (on: boolean) => Promise<void>
+    onaddtracker: (url: string) => Promise<void>
+    onremovetracker: (tracker: string) => Promise<void>
+    onreannounce: (tracker: string | null) => Promise<void>
     onreveal: () => void
     onclose: () => void
   } = $props()
@@ -253,7 +259,13 @@
             {/if}
           {:else if torrent.kind === 'downloading'}
             <Tabs.Content value="trackers">
-              <TrackerTable trackers={torrent.trackers} />
+              <TrackerTable
+                trackers={torrent.trackers}
+                private={torrent.private}
+                onadd={onaddtracker}
+                onremove={onremovetracker}
+                {onreannounce}
+              />
             </Tabs.Content>
             <Tabs.Content value="peers">
               <PeerTable peers={torrent.peers} />

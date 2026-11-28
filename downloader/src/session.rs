@@ -143,6 +143,9 @@ pub struct Progress {
     pub sequential: bool,
     /// BEP 16, see `Session::set_super_seed`
     pub super_seed: bool,
+    /// BEP 27: its peers come from its own trackers alone, and no tracker can be added to it
+    /// (see `Session::add_tracker`)
+    pub private: bool,
     /// the trackers and the DHT; empty while paused
     pub trackers: Vec<TrackerInfo>,
     /// BEP 46: the DHT key it updates through, if it does
@@ -151,8 +154,12 @@ pub struct Progress {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TrackerInfo {
-    /// the announce URL, or "DHT"
+    /// the announce URL, or "DHT"; a hybrid's second row for a source says "(v2 hash)"
     pub url: String,
+    /// the tracker as `Session::remove_tracker` and `Session::reannounce` take it; `None` for
+    /// the DHT, which is no tracker
+    pub tracker: Option<String>,
+    pub reannounce: Reannounce,
     /// as `state` ("pending", "working" or "failed") and, when failed, `error`
     #[serde(flatten, serialize_with = "json::tracker_state")]
     pub state: TrackerState,
@@ -165,6 +172,64 @@ pub struct TrackerInfo {
     /// times the torrent has been downloaded to completion
     pub downloaded: Option<u32>,
 }
+
+/// Whether a source can be asked for an announce now, see `Session::reannounce`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reannounce {
+    Allowed,
+    /// it was announced to too recently; allowed in `secs`
+    After {
+        secs: u64,
+    },
+    /// the DHT, and a URL nothing here can announce to
+    Never,
+}
+
+/// Why `Session::add_tracker` or `Session::reannounce` did nothing. Displays as a sentence
+/// for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackerRefusal {
+    /// no such torrent, or it isn't known yet (a magnet still fetching its metadata)
+    NotKnown,
+    /// what's wrong with the URL
+    NotATracker(String),
+    /// BEP 27: a private torrent's peers are to come from the trackers it names alone, and
+    /// adding one would tell a tracker its owner never chose that we're in its swarm
+    Private,
+    AlreadyListed,
+    /// it's paused, queued or being checked, so nothing announces it
+    NotRunning,
+    NoSuchTracker,
+    /// every tracker asked was announced to too recently; the soonest can be asked after this
+    TooSoon(Duration),
+}
+
+impl std::fmt::Display for TrackerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TrackerRefusal::NotKnown => write!(f, "The torrent isn't known yet."),
+            TrackerRefusal::NotATracker(why) => write!(f, "That isn't a tracker this app can announce to: {why}."),
+            TrackerRefusal::Private => write!(
+                f,
+                "This torrent is private: its peers come from the trackers it came with, and no other tracker can be added."
+            ),
+            TrackerRefusal::AlreadyListed => write!(f, "That tracker is already in the list."),
+            TrackerRefusal::NotRunning => write!(f, "The torrent isn't running, so it isn't being announced."),
+            TrackerRefusal::NoSuchTracker => write!(f, "There's no tracker to announce to."),
+            TrackerRefusal::TooSoon(wait) => {
+                let secs = wait.as_secs_f64().ceil() as u64;
+                let wait = match secs {
+                    0..60 => format!("{secs} s"),
+                    _ => format!("{} min {} s", secs / 60, secs % 60),
+                };
+                write!(f, "Announced to too recently; it can be asked again in {wait}.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TrackerRefusal {}
 
 impl Progress {
     /// Uploaded over the torrent's whole life as a share of its size, what the seeding
@@ -296,6 +361,12 @@ impl Resolved {
             }
             Switch::Sequential(on) => self.modes.sequential = on,
             Switch::SuperSeed(on) => self.modes.super_seed = on,
+            Switch::AddTracker(_) | Switch::RemoveTracker(_) => {
+                let mut trackers = self.torrent.all_trackers();
+                if switch.edit(&mut trackers) {
+                    self.torrent.announce_tiers = trackers.into_iter().map(|t| vec![t]).collect();
+                }
+            }
         }
     }
 
@@ -373,6 +444,9 @@ enum Switch {
     Priorities(Vec<FilePriority>),
     Sequential(bool),
     SuperSeed(bool),
+    AddTracker(String),
+    /// every listed URL that names this tracker
+    RemoveTracker(String),
 }
 
 /// What a front end can do to a torrent; the torrent's task carries it out.
@@ -390,6 +464,8 @@ struct Controls {
     selected: watch::Sender<Vec<bool>>,
     priorities: watch::Sender<Vec<FilePriority>>,
     modes: watch::Sender<Modes>,
+    /// the tracker list, read by the resume saver and the session's entry
+    trackers: watch::Sender<Vec<String>>,
 }
 
 impl Controls {
@@ -420,6 +496,7 @@ impl Controls {
                 Switch::Priorities(priorities) => client.set_file_priorities(info_hash, priorities.clone()),
                 Switch::Sequential(on) => client.set_sequential(info_hash, *on),
                 Switch::SuperSeed(on) => client.set_super_seed(info_hash, *on),
+                Switch::AddTracker(_) | Switch::RemoveTracker(_) => {}
             }
         }
         match switch {
@@ -431,7 +508,41 @@ impl Controls {
             }
             Switch::Sequential(on) => self.modes.send_modify(|m| m.sequential = on),
             Switch::SuperSeed(on) => self.modes.send_modify(|m| m.super_seed = on),
+            Switch::AddTracker(_) | Switch::RemoveTracker(_) => {
+                if self.trackers.send_if_modified(|trackers| switch.edit(trackers))
+                    && let Some((client, info_hash)) = running
+                {
+                    client.set_trackers(info_hash, &self.trackers.borrow());
+                }
+            }
         }
+    }
+}
+
+impl Switch {
+    /// Applies a tracker edit to `trackers`; whether that changed anything. Other switches
+    /// change nothing there.
+    fn edit(&self, trackers: &mut Vec<String>) -> bool {
+        match self {
+            Switch::AddTracker(url) if !trackers.iter().any(|t| same_tracker(t, url)) => {
+                trackers.push(url.clone());
+                true
+            }
+            Switch::RemoveTracker(url) => {
+                let before = trackers.len();
+                trackers.retain(|t| !same_tracker(t, url));
+                trackers.len() != before
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether two tracker URLs name the same tracker, as the announcers tell them apart.
+fn same_tracker(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 
@@ -802,6 +913,7 @@ impl TorrentTask {
         self.controls.selected.send_replace(selected);
         self.controls.priorities.send_replace(priorities);
         self.controls.modes.send_replace(modes);
+        self.controls.trackers.send_replace(torrent.all_trackers());
         self.uploaded_before = uploaded;
 
         // the counters of the last running stretch, for the paused snapshot
@@ -891,6 +1003,7 @@ impl TorrentTask {
             uploaded_before: self.uploaded_before,
             persisted: self.persisted.clone(),
             feed: self.feed.subscribe(),
+            trackers: self.controls.trackers.subscribe(),
         }
     }
 
@@ -1056,7 +1169,11 @@ impl TorrentTask {
         // what's missing measured: either is laid down like a new torrent, provided its root is
         // there (and not on a drive that isn't mounted)
         let adding = {
-            let (client, torrent, root) = (self.client.clone(), (**torrent).clone(), root.to_path_buf());
+            let (client, mut torrent, root) = (self.client.clone(), (**torrent).clone(), root.to_path_buf());
+            let trackers = self.controls.trackers.borrow().clone();
+            if trackers != torrent.all_trackers() {
+                torrent.announce_tiers = trackers.into_iter().map(|t| vec![t]).collect();
+            }
             let (resumed, checked, verified) = (*resumed, *checked, verified.clone());
             tokio::task::spawn_blocking(move || {
                 let nothing_to_pick_up = (checked || verified.not_any()) && root.is_dir();
@@ -1405,6 +1522,7 @@ impl Shown {
             peers: vec![],
             sequential: modes.sequential,
             super_seed: modes.super_seed,
+            private: torrent.private,
             trackers: vec![],
             feed: self.feed.borrow().clone(),
         }
@@ -1501,6 +1619,8 @@ struct Entry {
     /// running torrents out; see `Entry::info_hash` for the rest
     info_hash: Option<InfoHash>,
     phase: watch::Receiver<Phase>,
+    /// the torrent's tracker list, once it's known
+    trackers: watch::Receiver<Vec<String>>,
     commands: mpsc::UnboundedSender<Command>,
     rates: Rates,
     /// per-peer rate samples, dropped for peers that went away
@@ -2032,6 +2152,55 @@ impl Session {
         self.command(id, Command::Set(Switch::SuperSeed(on)));
     }
 
+    /// Adds a tracker to a torrent's list. A running torrent announces to it at once, and
+    /// the list is kept in the resume file. Refused for a private torrent (BEP 27, see
+    /// `TrackerRefusal::Private`), one not known yet, a URL that isn't an HTTP(S) or UDP
+    /// tracker, and one already listed.
+    pub fn add_tracker(&mut self, id: TorrentId, url: &str) -> Result<(), TrackerRefusal> {
+        let entry = self.torrents.get(&id).ok_or(TrackerRefusal::NotKnown)?;
+        let url = crate::announcer::tracker_url(url).map_err(TrackerRefusal::NotATracker)?;
+        if entry.phase.borrow().torrent().ok_or(TrackerRefusal::NotKnown)?.private {
+            return Err(TrackerRefusal::Private);
+        }
+        if entry.trackers.borrow().iter().any(|t| same_tracker(t, url.as_str())) {
+            return Err(TrackerRefusal::AlreadyListed);
+        }
+        self.command(id, Command::Set(Switch::AddTracker(url.to_string())));
+        Ok(())
+    }
+
+    /// Takes a tracker off a torrent's list, however many times it's listed. A running
+    /// torrent stops announcing to it, with a `stopped` announce if it had told it we'd
+    /// started. Unknown ids and URLs are ignored.
+    pub fn remove_tracker(&mut self, id: TorrentId, url: &str) {
+        self.command(id, Command::Set(Switch::RemoveTracker(url.to_string())));
+    }
+
+    /// Asks a running torrent's tracker `tracker`, or with `None` every one of its trackers,
+    /// for an announce now. A tracker announced to less than `settings::REANNOUNCE_MIN` ago,
+    /// or than its own `min interval`, isn't asked (`TrackerInfo::reannounce` says when it
+    /// can be); refused if that leaves none.
+    pub fn reannounce(&mut self, id: TorrentId, tracker: Option<&str>) -> Result<(), TrackerRefusal> {
+        let entry = self.torrents.get(&id).ok_or(TrackerRefusal::NotKnown)?;
+        let info_hash = match &*entry.phase.borrow() {
+            Phase::Downloading { shown, .. } => shown.torrent.info_hash,
+            phase if phase.torrent().is_some() => return Err(TrackerRefusal::NotRunning),
+            _ => return Err(TrackerRefusal::NotKnown),
+        };
+        let tracker = match tracker {
+            Some(url) => Some(url::Url::parse(url).map_err(|_| TrackerRefusal::NoSuchTracker)?),
+            None => None,
+        };
+        self.client
+            .reannounce(&info_hash, tracker.as_ref())
+            .map_err(|refused| match refused {
+                crate::announcer::Refused::TooSoon(at) => {
+                    TrackerRefusal::TooSoon(at.saturating_duration_since(tokio::time::Instant::now()))
+                }
+                crate::announcer::Refused::NoSuchTracker => TrackerRefusal::NoSuchTracker,
+            })
+    }
+
     /// Removes a torrent: its connections close and its resume file is deleted, and with
     /// `delete_files` so is everything it downloaded. The entry is gone from
     /// [`Session::torrents`] immediately; the deletion itself finishes in the background.
@@ -2117,12 +2286,14 @@ impl Session {
             info_hash,
         });
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
+        let (trackers_tx, trackers_rx) = watch::channel(vec![]);
         self.torrents.insert(
             id,
             Entry {
                 source: source.clone(),
                 info_hash,
                 phase: phase_rx,
+                trackers: trackers_rx,
                 commands: commands_tx,
                 rates: Rates::new(),
                 peer_rates: HashMap::new(),
@@ -2142,6 +2313,7 @@ impl Session {
                 selected: watch::channel(vec![]).0,
                 priorities: watch::channel(vec![]).0,
                 modes: watch::channel(Modes::default()).0,
+                trackers: trackers_tx,
             },
             slots: self.slots.clone(),
             info_hash,
@@ -2425,8 +2597,17 @@ fn place_update(previous: &Torrent, root: &Path, torrent: &Torrent, seq: i64) ->
 }
 
 fn tracker_info(status: &TrackerStatus) -> TrackerInfo {
+    let now = tokio::time::Instant::now();
     TrackerInfo {
         url: status.url.clone(),
+        tracker: status.tracker.clone(),
+        reannounce: match status.reannounce_from {
+            None => Reannounce::Never,
+            Some(at) if at <= now => Reannounce::Allowed,
+            Some(at) => Reannounce::After {
+                secs: (at - now).as_secs_f64().ceil() as u64,
+            },
+        },
         state: status.state.clone(),
         peers: status.peers,
         next_announce_secs: status
@@ -2648,6 +2829,7 @@ mod test {
             peers: vec![],
             sequential: false,
             super_seed: false,
+            private: false,
             trackers: vec![],
             feed: None,
         }
@@ -2695,6 +2877,8 @@ mod test {
         assert_eq!(json(&PauseReason::User), "user");
         let tracker = TrackerInfo {
             url: "udp://t".into(),
+            tracker: Some("udp://t".into()),
+            reannounce: Reannounce::After { secs: 42 },
             state: TrackerState::Failed("timed out".into()),
             peers: 0,
             next_announce_secs: None,
@@ -2707,6 +2891,11 @@ mod test {
             (&t["state"], &t["error"], &t["seeders"]),
             (&"failed".into(), &"timed out".into(), &3.into())
         );
+        assert_eq!(
+            (&t["tracker"], &t["reannounce"]),
+            (&"udp://t".into(), &serde_json::json!({"kind": "after", "secs": 42}))
+        );
+        assert_eq!(json(&Reannounce::Allowed), serde_json::json!({"kind": "allowed"}));
         let working = json(&TrackerInfo {
             state: TrackerState::Working,
             ..tracker
@@ -3675,6 +3864,110 @@ mod test {
             ids[0],
             |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.sequential && p.super_seed && p.files[0].priority == FilePriority::High),
         );
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The trackers of the torrent `id`, as its progress shows them, once `pred` holds.
+    fn trackers_once(session: &mut Session, id: TorrentId, pred: impl Fn(&[TrackerInfo]) -> bool) -> Vec<TrackerInfo> {
+        wait_for(
+            session,
+            id,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if pred(&p.trackers)),
+        );
+        match session.torrents().into_iter().find(|(i, _)| *i == id) {
+            Some((_, TorrentState::Downloading(p))) => p.trackers,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A tracker added to a running torrent gets a row and is announced to, a removed one
+    /// goes, and the edited list is what the resume file holds and what a restart announces
+    /// to. Asking again too soon is refused with how long to wait.
+    #[test]
+    fn edited_trackers_survive_a_restart() {
+        const ADDED: &str = "http://127.0.0.1:1/announce";
+        const LISTED: &str = "wss://unused.test/announce";
+        let dir = scratch("trackers");
+        let torrent_file = write_torrent_file(&dir);
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
+
+        session.add_tracker(id, ADDED).unwrap();
+        // announced to (and refused by) the closed port, which takes it out of pending
+        let has = |trackers: &[TrackerInfo], url: &str| trackers.iter().any(|t| t.tracker.as_deref() == Some(url));
+        let trackers = trackers_once(&mut session, id, |t| {
+            t.iter()
+                .any(|t| t.tracker.as_deref() == Some(ADDED) && t.state != TrackerState::Pending)
+        });
+        assert!(has(&trackers, LISTED));
+        assert_eq!(session.add_tracker(id, ADDED), Err(TrackerRefusal::AlreadyListed));
+        assert!(matches!(
+            session.add_tracker(id, "wss://other.test/announce"),
+            Err(TrackerRefusal::NotATracker(_))
+        ));
+        assert!(matches!(
+            session.reannounce(id, Some(ADDED)),
+            Err(TrackerRefusal::TooSoon(wait)) if wait > Duration::from_secs(50)
+        ));
+        let added = trackers.iter().find(|t| t.tracker.as_deref() == Some(ADDED)).unwrap();
+        assert!(matches!(added.reannounce, Reannounce::After { secs } if secs > 50));
+
+        session.remove_tracker(id, LISTED);
+        trackers_once(&mut session, id, |t| !has(t, LISTED));
+        let Some((_, TorrentState::Downloading(progress))) = session.torrents().into_iter().find(|(i, _)| *i == id)
+        else {
+            panic!()
+        };
+        let path = dir.join("resume").join(format!("{}.resume", progress.info_hash));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ResumeData::read(&path).is_ok_and(|d| d.trackers == [ADDED]) {
+            assert!(
+                Instant::now() < deadline,
+                "{:?}",
+                ResumeData::read(&path).map(|d| d.trackers)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        session.shutdown();
+
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let ids = session.resume_all();
+        let trackers = trackers_once(&mut session, ids[0], |t| has(t, ADDED));
+        assert!(!has(&trackers, LISTED));
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// BEP 27: no tracker can be added to a private torrent, though one it has can be taken
+    /// off.
+    #[test]
+    fn a_private_torrent_takes_no_new_trackers() {
+        use sha1::Digest;
+        let dir = scratch("private-trackers");
+        let content = [3u8; 16];
+        let mut info = b"d6:lengthi16e4:name11:private.bin12:piece lengthi16e6:pieces20:".to_vec();
+        info.extend_from_slice(&sha1::Sha1::digest(content));
+        info.extend_from_slice(b"7:privatei1ee");
+        let tracker = "http://127.0.0.1:1/announce".to_string();
+        let file = crate::metadata::build_torrent_file(&info, std::slice::from_ref(&tracker));
+        let torrent_file = dir.join("private.torrent");
+        std::fs::write(&torrent_file, file).unwrap();
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
+        wait_for(
+            &mut session,
+            id,
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.private),
+        );
+
+        assert_eq!(
+            session.add_tracker(id, "http://127.0.0.2:1/announce"),
+            Err(TrackerRefusal::Private)
+        );
+        session.remove_tracker(id, &tracker);
+        trackers_once(&mut session, id, |t| t.is_empty());
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }
