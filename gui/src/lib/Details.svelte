@@ -3,10 +3,12 @@
   // first: what it is, how far along, how fast, how long still; then what it has shared and
   // the swarm, where it's going, its files, and its peers and trackers.
   import FolderOpen from '@lucide/svelte/icons/folder-open'
+  import LayoutList from '@lucide/svelte/icons/layout-list'
   import LoaderCircle from '@lucide/svelte/icons/loader-circle'
   import X from '@lucide/svelte/icons/x'
   import { Button } from '$lib/components/ui/button'
   import { Checkbox } from '$lib/components/ui/checkbox'
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
   import { Switch } from '$lib/components/ui/switch'
   import { Label } from '$lib/components/ui/label'
   import * as Tabs from '$lib/components/ui/tabs'
@@ -40,6 +42,9 @@
     onreveal: () => void
     onclose: () => void
   } = $props()
+
+  /// the stack of sections, once there is one (a torrent that's still being looked up has none)
+  let stack = $state<Panes>()
 
   const count = (n: number) => Math.round(n).toLocaleString('en-US')
   let name = $derived(torrent.kind === 'resolving' || torrent.kind === 'failed' ? (sourceName(torrent.source) ?? torrent.source) : torrent.name)
@@ -87,7 +92,28 @@
   <header class="flex min-w-0 items-baseline gap-3">
     <h2 class="min-w-0 truncate text-base font-semibold select-text" title={name}>{name}</h2>
     <span class={['shrink-0', torrent.kind === 'failed' ? 'text-destructive' : 'text-muted-foreground']}><Flip text={stateOf(torrent)} /></span>
-    <Button variant="ghost" size="icon-xs" class="ml-auto shrink-0 self-center" title="close the details" onclick={onclose}><X /></Button>
+    <div class="ml-auto flex shrink-0 items-center gap-1 self-center">
+      {#if stack}
+        <!-- here and not under the sections, which keep all the room below for themselves -->
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger>
+            {#snippet child({ props })}
+              <Button {...props} variant="ghost" size="icon-xs" title="sections: which show, and back to how they came"><LayoutList /></Button>
+            {/snippet}
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end" class="min-w-52">
+            {#each stack.sections() as { key, label, shown } (key)}
+              <DropdownMenu.CheckboxItem closeOnSelect={false} checked={shown} onCheckedChange={(on) => stack?.show(key, on)}>{label}</DropdownMenu.CheckboxItem>
+            {/each}
+            <DropdownMenu.Separator />
+            <!-- a moment later: done at once it disables this item under the click, and a
+                 click on a disabled item doesn't close the menu -->
+            <DropdownMenu.Item disabled={stack.untouched()} onclick={() => setTimeout(() => stack?.reset())}>Reset sections</DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      {/if}
+      <Button variant="ghost" size="icon-xs" title="close the details" onclick={onclose}><X /></Button>
+    </div>
   </header>
 
   {#if torrent.kind === 'resolving'}
@@ -195,6 +221,7 @@
     <!-- the tabs wrap the stack whole: their list is one pane's heading and their panels its body -->
     <Tabs.Root bind:value={tab} class="flex flex-1 flex-col">
       <Panes
+        bind:this={stack}
         name="details"
         panes={[
           { key: 'files', label: 'Files', height: 160 },

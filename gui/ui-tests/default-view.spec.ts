@@ -185,19 +185,19 @@ describe('the default view', () => {
     await browser.refresh()
     await $('main h2').waitForDisplayed()
     expect(await order()).toEqual(['Peers and trackers'])
-    // the Sections menu, which is there whatever is hidden, brings it back where it was
-    await $('main').$('button*=Sections').click()
+    // the sections menu in the details' header, there whatever is hidden, brings it back where it was
+    await $('main button[title^="sections"]').click()
     await $('[role="menuitemcheckbox"]*=Files').click()
     await browser.keys('Escape')
     await $('[role="menu"]').waitForExist({ reverse: true })
     expect(await order()).toEqual(['Peers and trackers', 'Files'])
     // and puts everything as it came: the order, the heights, nothing hidden
-    await $('main').$('button*=Sections').click()
+    await $('main button[title^="sections"]').click()
     await $('[role="menuitem"]*=Reset sections').click()
     await $('[role="menu"]').waitForExist({ reverse: true })
     expect(await order()).toEqual(['Files', 'Peers and trackers'])
     expect(Math.abs((await boxHeight('Files')) - before)).toBeLessThan(3)
-    await $('main').$('button*=Sections').click()
+    await $('main button[title^="sections"]').click()
     await expect($('[role="menuitem"]*=Reset sections')).toHaveAttribute('aria-disabled', 'true')
     await browser.keys('Escape')
 
@@ -217,9 +217,9 @@ describe('the default view', () => {
     const room = await browser.execute(() => document.querySelector('main [role="separator"][aria-label="details height"]')!.nextElementSibling!.getBoundingClientRect().bottom)
 
     // two peers don't need the room, and have it anyway: the section reaches down to the
-    // Sections button at the foot of the details, with nothing left empty under it
+    // foot of the details, with nothing left empty under it
     const filled = await box()
-    expect(room - filled.bottom).toBeLessThan(70)
+    expect(room - filled.bottom).toBeLessThan(24)
     // (a header and two rows come to about a hundred pixels)
     expect(filled.height).toBeGreaterThan(200)
 

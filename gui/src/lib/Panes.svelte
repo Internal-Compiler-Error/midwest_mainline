@@ -15,13 +15,14 @@
   // put the whole pane somewhere else in the stack (Alt with the arrow keys does too), the
   // way a table's column goes: a copy is lifted off the page and follows the pointer while
   // the others slide aside to show where letting go would leave it. The order and the heights
-  // are remembered under `name`. A pane can be put away by the button on its heading; the
-  // Sections menu under the stack brings it back, and puts everything as it came.
+  // are remembered under `name`. A pane can be put away by the button on its heading. Bringing
+  // one back, and putting everything as it came, is for a menu the stack's owner draws where
+  // it has room for one (the stack keeps every pixel it's given for its panes): `sections`,
+  // `show`, `untouched` and `reset` are what that menu needs.
   import GripVertical from '@lucide/svelte/icons/grip-vertical'
   import X from '@lucide/svelte/icons/x'
   import { untrack, type Snippet } from 'svelte'
   import { Button } from '$lib/components/ui/button'
-  import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
 
   let {
     name,
@@ -91,6 +92,13 @@
     ;[order, heights, hidden] = [given.map((p) => p.key), {}, []]
   }
   const put = (key: string, away: boolean) => (hidden = away ? [...hidden, key] : hidden.filter((k) => k !== key))
+
+  /** every pane there is now, and whether it's showing */
+  export const sections = () => given.map(({ key, label }) => ({ key, label, shown: !hidden.includes(key) }))
+  export const show = (key: string, shown: boolean) => put(key, !shown)
+  /** whether there's nothing for `reset` to put back */
+  export const untouched = () => asGiven
+  export const reset = restore
 
   /// Moves the pane `by` places among the ones showing, as far as there are places.
   function shift(key: string, by: number) {
@@ -259,7 +267,7 @@
           variant="ghost"
           size="icon-xs"
           class="ml-auto shrink-0 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
-          title="hide this section (Sections brings it back)"
+          title="hide this section (the sections menu brings it back)"
           onpointerdown={(e: PointerEvent) => e.stopPropagation()}
           onclick={() => put(pane.key, true)}><X /></Button
         >
@@ -285,25 +293,4 @@
       ></div>
     </section>
   {/each}
-  <!-- always there, whatever has been put away: it's the way back -->
-  <DropdownMenu.Root>
-    <DropdownMenu.Trigger>
-      {#snippet child({ props })}
-        <Button {...props} variant="ghost" size="xs" class="self-start text-muted-foreground">
-          Sections{#if hidden.length}<span class="tabular-nums">({panes.length} of {given.length})</span>{/if}
-        </Button>
-      {/snippet}
-    </DropdownMenu.Trigger>
-    <DropdownMenu.Content align="start" class="min-w-52">
-      {#each given as { key, label } (key)}
-        <DropdownMenu.CheckboxItem closeOnSelect={false} checked={!hidden.includes(key)} onCheckedChange={(show) => put(key, !show)}
-          >{label}</DropdownMenu.CheckboxItem
-        >
-      {/each}
-      <DropdownMenu.Separator />
-      <!-- a moment later: done at once it disables this item under the click, and a click on
-           a disabled item doesn't close the menu -->
-      <DropdownMenu.Item disabled={asGiven} onclick={() => setTimeout(restore)}>Reset sections</DropdownMenu.Item>
-    </DropdownMenu.Content>
-  </DropdownMenu.Root>
 </div>
