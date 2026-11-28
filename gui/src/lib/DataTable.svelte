@@ -16,7 +16,8 @@
 </script>
 
 <script lang="ts" generics="T">
-  // A table of live rows: click a header to sort by it (again to flip, once more for no sort), drag a header's right
+  // A table of live rows: click a header to sort by it (again to flip, once more for no sort;
+  // several can be sorted by at once, the leftmost deciding first), drag a header's right
   // edge to resize the column (the arrow keys move it too), drag the header itself to put the
   // column somewhere else (Alt with the arrow keys does too), right-click the headers to
   // choose which columns show, or to have them all back as they came. A table with a `name` keeps its columns' order and
@@ -73,7 +74,15 @@
 
   /// the narrowest a column is drawn, in pixels on screen
   const MIN_WIDTH = 40
-  type Layout = { columns?: { key: string; width: number; hidden?: boolean }[]; sortKey?: string | null; descending?: boolean }
+  type Way = 'ascending' | 'descending'
+  type Layout = {
+    columns?: { key: string; width: number; hidden?: boolean }[]
+    /** which way each sorted column goes, by key */
+    sorts?: Record<string, Way>
+    /** the one sorted column a layout kept before there could be several */
+    sortKey?: string | null
+    descending?: boolean
+  }
   type Kept = Column<T> & { hidden?: boolean }
   function remembered(): Layout {
     try {
@@ -115,11 +124,20 @@
     every = initial.map((c) => ({ ...c }))
   }
 
-  let sortKey = $state<string | null>(untrack(() => remembered().sortKey ?? null))
-  let descending = $state(untrack(() => remembered().descending ?? true))
+  /// The columns sorted by, and which way each goes. Any number can be: the rows are put in
+  /// the order of the leftmost, rows alike in that by the next one to its right, and so on,
+  /// so the order of the columns is the order they count in, and moving a column changes it.
+  /// One that's hidden doesn't count, and does again when it's back.
+  let sorts = $state<Record<string, Way>>(
+    untrack(() => {
+      const was = remembered()
+      if (was.sorts) return { ...was.sorts }
+      return was.sortKey ? { [was.sortKey]: was.descending === false ? 'ascending' : 'descending' } : {}
+    }),
+  )
 
   $effect(() => {
-    const layout = JSON.stringify({ columns: every.map(({ key, width, hidden }) => ({ key, width, hidden })), sortKey, descending } satisfies Layout)
+    const layout = JSON.stringify({ columns: every.map(({ key, width, hidden }) => ({ key, width, hidden })), sorts } satisfies Layout)
     if (!name) return
     try {
       localStorage.setItem(`table:${name}`, layout)
@@ -130,29 +148,35 @@
 
   function sortBy(col: Column<T>) {
     // numbers are more interesting from the top, names from A
-    const first = rows.some((row) => typeof col.value(row) === 'number')
-    // a header's clicks go round: that way, the other way, then back to the order given
-    if (sortKey !== col.key) [sortKey, descending] = [col.key, first]
-    else if (descending === first) descending = !first
-    else sortKey = null
+    const first: Way = rows.some((row) => typeof col.value(row) === 'number') ? 'descending' : 'ascending'
+    // a header's clicks go round: that way, the other way, then out of the sort again
+    const now = sorts[col.key]
+    if (!now) sorts[col.key] = first
+    else if (now === first) sorts[col.key] = first === 'descending' ? 'ascending' : 'descending'
+    else delete sorts[col.key]
   }
 
   /// row order by key, re-sorted on the beat or when the sort changes
   let order = $state<string[]>([])
   $effect(() => {
     clock.tick
-    const col = columns.find((c) => c.key === sortKey)
+    // the columns that show, as they stand from the left
+    const by = columns.filter((c) => sorts[c.key]).map((c) => ({ value: c.value, flip: sorts[c.key] === 'descending' ? -1 : 1 }))
     const current = untrack(() => rows)
-    if (!col) {
+    if (by.length === 0) {
       order = current.map(rowKey)
       return
     }
-    const flip = descending ? -1 : 1
     const sorted = [...current].sort((a, b) => {
-      const x = col.value(a)
-      const y = col.value(b)
-      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1
-      return flip * (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y)))
+      for (const { value, flip } of by) {
+        const x = value(a)
+        const y = value(b)
+        let way: number
+        if (x === null || y === null) way = x === y ? 0 : x === null ? 1 : -1
+        else way = flip * (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y)))
+        if (way !== 0) return way
+      }
+      return 0
     })
     order = sorted.map(rowKey)
   })
@@ -493,7 +517,7 @@
                   class={['relative select-none', col.right && 'text-right', moving === col.key && 'bg-muted/60 *:opacity-30']}
                   style="width: {drawn(col)}px; {placed(col)}"
                   title={col.title}
-                  aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
+                  aria-sort={sorts[col.key]}
                   onpointerdown={(e: PointerEvent) => grab(e, col)}
                 >
                   <!-- room on the right for the divider, so a right-aligned label doesn't sit under it -->
@@ -504,7 +528,7 @@
                     onkeydown={(e) => headerKey(e, col)}
                   >
                     {col.label}
-                    {#if sortKey === col.key}<span class="text-muted-foreground">{descending ? '▼' : '▲'}</span>{/if}
+                    {#if sorts[col.key]}<span class="text-muted-foreground">{sorts[col.key] === 'descending' ? '▼' : '▲'}</span>{/if}
                   </button>
                   <!-- a visible divider, wider than it looks so it's easy to grab; the arrow keys
                        move it too. A focusable separator is a widget (ARIA's window splitter),
