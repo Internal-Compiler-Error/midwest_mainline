@@ -443,8 +443,15 @@ mod test {
         let outside = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 80));
         let dial = tokio::time::timeout(Duration::from_secs(2), net.connect(outside)).await;
         assert!(!matches!(dial, Ok(Ok(_))));
+
+        // UDP has no connection to refuse: macOS fails the send, Linux takes the datagram
+        // and drops it on the loopback device. What holds on both is that loopback works.
+        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let udp = net.udp((Ipv4Addr::UNSPECIFIED, 0).into()).unwrap();
-        assert!(udp.send_to(b"x", outside).await.is_err());
+        udp.send_to(b"x", receiver.local_addr().unwrap()).await.unwrap();
+        let mut datagram = [0; 1];
+        let received = tokio::time::timeout(Duration::from_secs(2), receiver.recv_from(&mut datagram)).await;
+        assert!(matches!(received, Ok(Ok((1, _)))));
     }
 
     #[test]
