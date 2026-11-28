@@ -478,7 +478,9 @@
      size because of what its own measurement set off is a loop to the browser. -->
 <div bind:clientWidth={room} class="h-0"></div>
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
-<div style={carried}>
+<!-- Room under the last row, in the box that scrolls the table sideways: where scrollbars are
+     drawn over the page, that one lies along the foot of the box, and was over the last row. -->
+<div style={carried} class="[&_[data-slot=table-container]]:pb-3">
   <ContextMenu.Root>
     <Table.Root class={['table-fixed', className]} style="width: {drawnWidth}px">
       <!-- a right click on the headers offers the columns back as they came -->
