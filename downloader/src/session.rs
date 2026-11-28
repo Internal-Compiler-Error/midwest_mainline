@@ -1486,6 +1486,13 @@ impl TorrentTask {
         // the torrent leaves the client; the saver gets its final write in before anything
         // is deleted, or the deletion would race it
         self.client.remove_torrent(info_hash);
+        // its connections are closed by now; it goes once the pieces that had fully arrived
+        // are checked, and they're part of what's saved
+        let mut running = stats.clone();
+        let _ = tokio::time::timeout(Duration::from_secs(15), async {
+            while running.changed().await.is_ok() {}
+        })
+        .await;
         stop_saving.cancel();
         if let Ok(persisted) = saver.await {
             self.persisted = persisted;

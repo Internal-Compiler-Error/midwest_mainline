@@ -10,6 +10,7 @@ pub(crate) use crate::peer::ConnectedPeer;
 use crate::peer::{Inbox, Incoming, Peer, PeerSnapshot};
 use crate::settings::{
     BLOCK_REQUEST_TIMEOUT, CHOKING_ROUND_INTERVAL, KEEPALIVE_INTERVAL, PEER_TIMEOUT, PEX_INTERVAL, SWARM_INBOX,
+    WIND_DOWN,
 };
 use crate::storage::TorrentStorage;
 use crate::torrent::{FilePriority, Torrent};
@@ -138,7 +139,7 @@ pub struct TorrentSwarmHandle {
     /// BEP 27: kept out of local service discovery
     pub(crate) private: bool,
     /// see `stop`
-    stop: CancellationToken,
+    stop: watch::Sender<Option<mpsc::Sender<SwarmEvent>>>,
 }
 
 impl TorrentSwarmHandle {
@@ -149,12 +150,15 @@ impl TorrentSwarmHandle {
         self.stats.clone()
     }
 
-    /// Ends the swarm now, closing every connection to its peers. Dropping the last handle
-    /// ends it too, but only once nothing is on its way to it, and a busy swarm's own tasks
-    /// (a block written, a dial answered) can keep something on its way for as long as the
-    /// peers keep sending.
+    /// Ends the swarm: every connection to its peers closes at once, and it's gone (its stats
+    /// closing is how to tell) once the pieces that had fully arrived are checked, see
+    /// `TorrentSwarm::wind_down`. Dropping the last handle ends it too, but only once nothing
+    /// is on its way to it, and a busy swarm's own tasks (a block written, a dial answered)
+    /// can keep something on its way for as long as the peers keep sending.
     pub(crate) fn stop(&self) {
-        self.stop.cancel();
+        // with a way back to the swarm for those checks' outcomes, which the handles, about
+        // to go, would otherwise take with them
+        self.stop.send_replace(Some(self.tx.clone()));
     }
 
     /// Whether both handles are to one swarm (a hybrid is registered under two hashes).
@@ -312,7 +316,7 @@ pub struct TorrentSwarm {
     /// back on; weak so they can't keep the swarm alive, only a `TorrentSwarmHandle` can
     events_tx: mpsc::WeakSender<SwarmEvent>,
     /// see `TorrentSwarmHandle::stop`
-    stop: CancellationToken,
+    stop: watch::Receiver<Option<mpsc::Sender<SwarmEvent>>>,
 
     /// which pieces are still to be assigned, and to whom
     picker: Picker,
@@ -397,7 +401,7 @@ impl TorrentSwarm {
             info_hash: torrent.info_hash,
             bitfield: hex::encode(stat.verified.as_raw_slice()),
         });
-        let stop = CancellationToken::new();
+        let (stop_tx, stop) = watch::channel(None);
         let handle = TorrentSwarmHandle {
             tx: events_tx,
             stats: stat_rx,
@@ -406,7 +410,7 @@ impl TorrentSwarm {
             announcers: Arc::new(std::sync::Mutex::new(announcing)),
             v2: torrent.v2_support(),
             private: torrent.private,
-            stop: stop.clone(),
+            stop: stop_tx,
         };
         let events_tx = events_tx_weak;
 
@@ -487,6 +491,27 @@ impl TorrentSwarm {
         });
     }
 
+    /// Stopped: the peers are hung up on, and nothing more is asked of anyone. What's left is
+    /// the pieces whose every block had arrived, on their way through the disk and the hash:
+    /// they're waited for, a while, so that stopping doesn't throw away what was downloaded.
+    /// Pieces only part there aren't kept (MID-25).
+    async fn wind_down(&mut self) {
+        let _way_back = self.stop.borrow().clone();
+        self.peers.clear();
+        let patience = tokio::time::sleep(WIND_DOWN);
+        tokio::pin!(patience);
+        while !self.hashing.is_empty() {
+            tokio::select! {
+                event = self.events_rx.recv() => match event {
+                    Some(SwarmEvent::PieceDone { piece, senders, outcome }) => self.piece_done(piece, senders, outcome),
+                    Some(_) => {}
+                    None => break,
+                },
+                _ = &mut patience => break,
+            }
+        }
+    }
+
     /// The one event loop for this torrent. Every peer's messages arrive here through the
     /// inbox, and every piece of per-torrent state is mutated from here, so nothing needs a
     /// lock to reach it. Sends to peers only queue (see `Peer`), so nothing here waits on a
@@ -503,7 +528,12 @@ impl TorrentSwarm {
             let pass_due = self.picker.pass_due;
             let pass = tokio::time::sleep_until(pass_due.unwrap_or_else(Instant::now).into());
             tokio::select! {
-                _ = self.stop.cancelled() => break,
+                stopped = self.stop.changed() => {
+                    if stopped.is_ok() {
+                        self.wind_down().await;
+                    }
+                    break;
+                }
                 _ = pass, if pass_due.is_some() => self.schedule(),
                 Some(Incoming { addr, conn, msg }) = self.incoming.recv() => {
                     // a message from a connection that's already been dropped (possibly

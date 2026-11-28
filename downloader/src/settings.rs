@@ -131,6 +131,10 @@ pub const RATE_WINDOW: Duration = Duration::from_secs(10);
 /// BEP 3: "it is common to send a message every two minutes to keep the connection alive".
 pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(100);
 
+/// How long a stopped swarm waits for the pieces that had fully arrived to be written and
+/// hashed. Pausing waits on it, so not long; a disk that slow keeps what it got through.
+pub const WIND_DOWN: Duration = Duration::from_secs(10);
+
 /// A peer that sends nothing at all -- not even a keep-alive -- for this long is treated as
 /// dead. Comfortably more than KEEPALIVE_INTERVAL so a single delayed tick doesn't trip it.
 pub const PEER_TIMEOUT: Duration = Duration::from_secs(220);
