@@ -29,6 +29,20 @@
   let torrents = $state<TorrentRow[]>([])
   let selected = $state<TorrentId | null>(null)
   let selectedTorrent = $derived(torrents.find((t) => t.id === selected))
+  /// The details were closed, and stay closed (from one run to the next, too) until a torrent
+  /// is asked for by a click or arrives by being added. While they aren't, a torrent is
+  /// always selected: the first, when nothing else says which.
+  let detailsClosed = $state(remembered('details') === 'closed')
+
+  function show(id: TorrentId) {
+    selected = id
+    detailsClosed = false
+  }
+
+  function closeDetails() {
+    selected = null
+    detailsClosed = true
+  }
   /// where the next torrent goes; the folder picker starts here and updates it
   let downloadDir = $state('')
   let resumable = $state<Resumable[]>([])
@@ -54,6 +68,7 @@
     try {
       localStorage.setItem('diagnostics', diagnostics ? 'on' : 'off')
       localStorage.setItem('pane', pane)
+      localStorage.setItem('details', detailsClosed ? 'closed' : 'open')
     } catch {}
   })
   const insights = new Insights()
@@ -105,7 +120,7 @@
     notifyCompletions()
     // torrents that were there at startup (resumed, or given on the command line) get the
     // details panel too, without a click, and so does the next one when the selected one goes
-    if (!torrents.some((t) => t.id === selected)) selected = torrents[0]?.id ?? null
+    if (!torrents.some((t) => t.id === selected)) selected = detailsClosed ? null : (torrents[0]?.id ?? null)
     if (diagnostics && pane === 'console') await logs.poll()
   }
 
@@ -159,7 +174,7 @@
   /// .torrent file, after the metadata fetch for a magnet, which shows in the list meanwhile)
   /// the dialog asks which files and where. Several at once are asked about in turn.
   async function add(source: string) {
-    selected = await api.addTorrentAsking(source, downloadDir)
+    show(await api.addTorrentAsking(source, downloadDir))
     changes++
   }
 
@@ -172,7 +187,7 @@
   async function start(torrent: Choosing, root: string, files: boolean[]) {
     answered = new Set(answered).add(torrent.id)
     downloadDir = root
-    selected = torrent.id
+    show(torrent.id)
     await api.startTorrent(torrent.id, root, files)
     changes++
   }
@@ -186,12 +201,12 @@
     await api.removeTorrent(id, deleteFiles)
     changes++
     torrents = torrents.filter((t) => t.id !== id)
-    if (selected === id) selected = torrents[0]?.id ?? null
+    if (selected === id) selected = detailsClosed ? null : (torrents[0]?.id ?? null)
     rescanSoon()
   }
 
   async function resume(path: string) {
-    selected = await api.resumeTorrent(path)
+    show(await api.resumeTorrent(path))
     changes++
     rescanSoon()
   }
@@ -227,7 +242,10 @@
       </div>
     </section>
   {:else}
-    <main class="min-h-0 flex-1 overflow-auto p-3">
+    <!-- Escape closes the details; a dialog's own Escape never gets here, dialogs being
+         drawn outside of this -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <main class="min-h-0 flex-1 overflow-auto p-3" onkeydown={(e) => e.key === 'Escape' && selected !== null && closeDetails()}>
       {#if torrents.length === 0}
         <div class="flex flex-col items-center gap-1 py-12 text-center">
           <p class="text-base font-medium">Nothing downloading yet</p>
@@ -237,7 +255,7 @@
         <TorrentList
           {torrents}
           {selected}
-          onselect={(id) => (selected = id)}
+          onselect={(id) => (id === selected ? closeDetails() : show(id))}
           onpause={api.pauseTorrent}
           onunpause={api.unpauseTorrent}
           onrecheck={api.recheckTorrent}
@@ -252,7 +270,8 @@
         {#key selectedTorrent.id}
           <Details
             torrent={selectedTorrent}
-                bind:tab={detailsTab}
+            bind:tab={detailsTab}
+            onclose={closeDetails}
             onreveal={() => reveal(selectedTorrent.id)}
             onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
             onsequential={(on) => api.setSequential(selectedTorrent.id, on)}

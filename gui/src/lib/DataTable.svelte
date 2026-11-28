@@ -183,6 +183,8 @@
     if (!step) return
     e.preventDefault()
     const to = Math.max(0, Math.min(shown.length - 1, step(at)))
+    // at either end there's nowhere to go, which isn't the same as asking for this row again
+    if (to === at) return
     onrow?.(shown[to])
     ;(e.currentTarget.parentElement?.children[to] as HTMLElement | undefined)?.focus()
   }

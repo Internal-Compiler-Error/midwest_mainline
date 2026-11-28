@@ -4,6 +4,7 @@
   // the swarm, where it's going, its files, and its peers and trackers.
   import FolderOpen from '@lucide/svelte/icons/folder-open'
   import LoaderCircle from '@lucide/svelte/icons/loader-circle'
+  import X from '@lucide/svelte/icons/x'
   import { Button } from '$lib/components/ui/button'
   import { Checkbox } from '$lib/components/ui/checkbox'
   import { Switch } from '$lib/components/ui/switch'
@@ -26,6 +27,7 @@
     onsequential,
     onsuperseed,
     onreveal,
+    onclose,
     tab = $bindable('peers'),
   }: {
     torrent: TorrentRow
@@ -35,6 +37,7 @@
     onsequential: (on: boolean) => Promise<void>
     onsuperseed: (on: boolean) => Promise<void>
     onreveal: () => void
+    onclose: () => void
   } = $props()
 
   const count = (n: number) => Math.round(n).toLocaleString('en-US')
@@ -82,6 +85,7 @@
   <header class="flex min-w-0 items-baseline gap-3">
     <h2 class="min-w-0 truncate text-base font-semibold select-text" title={name}>{name}</h2>
     <span class={['shrink-0', torrent.kind === 'failed' ? 'text-destructive' : 'text-muted-foreground']}><Flip text={stateOf(torrent)} /></span>
+    <Button variant="ghost" size="icon-xs" class="ml-auto shrink-0 self-center" title="close the details (Esc)" onclick={onclose}><X /></Button>
   </header>
 
   {#if torrent.kind === 'resolving'}

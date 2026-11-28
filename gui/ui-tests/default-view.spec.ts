@@ -71,6 +71,41 @@ describe('the default view', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('closes the details, and keeps them closed until a torrent is asked for', async () => {
+    await open(state({ torrents: TORRENTS }))
+    await $('main h2').waitForDisplayed()
+    const details = $('main h2')
+    const row = (name: string) => $(`//main//td[normalize-space()="${name}"]`)
+    const selectedRows = () => $$('main tr[data-state="selected"]').length
+
+    // by its own button: the list stays, with nothing in it selected
+    await $('button[title^="close the details"]').click()
+    await expect(details).not.toExist()
+    expect(await names()).toEqual(['film.mkv', 'ubuntu.iso', 'paused.iso'])
+    expect(await selectedRows()).toBe(0)
+    // still closed after a poll or two, and after a restart
+    await browser.pause(700)
+    await expect(details).not.toExist()
+    await browser.refresh()
+    await row('film.mkv').waitForDisplayed()
+    await browser.pause(700)
+    await expect(details).not.toExist()
+
+    // a click on a torrent brings its details; a second click on it takes them away
+    await row('ubuntu.iso').click()
+    expect(await heading()).toBe('ubuntu.iso')
+    await row('ubuntu.iso').click()
+    await expect(details).not.toExist()
+
+    // and so does Escape; at the end of the list an arrow key has nowhere to go and closes nothing
+    await row('paused.iso').click()
+    await browser.keys('ArrowDown')
+    expect(await heading()).toBe('paused.iso')
+    await browser.keys('Escape')
+    await expect(details).not.toExist()
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('says so when there is nothing yet', async () => {
     await open(state({ torrents: [] }))
     await expect($('main')).toHaveText(expect.stringContaining('Nothing downloading yet'))

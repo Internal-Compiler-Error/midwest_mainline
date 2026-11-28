@@ -40,7 +40,7 @@ describe('the trackers tab', () => {
     await invoke('add_torrent', { source: torrent.path, root: downloads() })
     await browser.waitUntil(async () => (await torrents()).some((t) => t.kind === 'downloading'))
 
-    await $(`//td[normalize-space()="${torrent.name}"]`).click()
+    // the only torrent: its details open by themselves
     await $('//button[@role="tab"][starts-with(normalize-space(), "Trackers")]').click()
     const panel = '[role="tabpanel"][data-state="active"]'
     for (const count of [COUNTS.complete, COUNTS.incomplete, COUNTS.downloaded]) {
