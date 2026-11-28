@@ -5,10 +5,10 @@
   // shows by a dash when only some of it is wanted. Folders fold away, their contents closing up
   // under them.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
-  import type { TransitionConfig } from 'svelte/transition'
   import type { TorrentFile } from './api'
   import { humanBytes } from './format'
   import MiddleTruncate, { distinct } from './MiddleTruncate.svelte'
+  import { tuck } from './motion'
 
   let {
     name,
@@ -69,46 +69,6 @@
     const next = new Set(folded)
     if (!next.delete(folder.path)) next.add(folder.path)
     folded = next
-  }
-
-  /// How long a folder's contents take to open or shut, and on what curve. The two were
-  /// found by trying: a symmetric ease in and out feels late, however short; one that starts
-  /// at a rush (the quint and expo outs) puts most of the move in the first few frames and
-  /// reads as a jump, however long; a plain cubic out is prompt but starts a touch abruptly.
-  /// What's left is CSS's cubic-bezier(0.3, 0, 0.2, 1): a short lead-in, under way within a
-  /// frame or two, and most of its time spent slowing down.
-  const SLIDE = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280
-  const CURVE = bezier(0.3, 0, 0.2, 1)
-
-  /// CSS's `cubic-bezier(x1, y1, x2, y2)` as a function of time, which is what a Svelte
-  /// transition takes: the curve's x is time, so y at a given time is found by bisecting for
-  /// the parameter whose x it is.
-  function bezier(x1: number, y1: number, x2: number, y2: number): (time: number) => number {
-    const at = (a: number, b: number, s: number) => 3 * a * s * (1 - s) ** 2 + 3 * b * s ** 2 * (1 - s) + s ** 3
-    return (time) => {
-      let [low, high] = [0, 1]
-      for (let i = 0; i < 20; i++) {
-        const mid = (low + high) / 2
-        if (at(x1, x2, mid) < time) low = mid
-        else high = mid
-      }
-      return at(y1, y2, (low + high) / 2)
-    }
-  }
-
-  /// A folder's contents opening (or, run backwards, shutting) as the one block they are:
-  /// the block's lower edge travels, and the rows stay the size they are and go under it
-  /// from the last one up, each meeting the one above. Every row shrinking in place at once,
-  /// which is what a transition per row gives, is busier and says less about where they've
-  /// gone. They fade a little as they go.
-  function tuck(node: HTMLElement, { rows }: { rows: number }): TransitionConfig {
-    const height = node.getBoundingClientRect().height
-    return {
-      // not for hundreds of rows, a block so tall that its edge would have to race
-      duration: rows > 200 ? 0 : SLIDE,
-      easing: CURVE,
-      css: (t) => `overflow: hidden; height: ${t * height}px; opacity: ${0.35 + 0.65 * t}`,
-    }
   }
 
   const wanted = (folder: Folder) => folder.under.filter((i) => selected[i]).length

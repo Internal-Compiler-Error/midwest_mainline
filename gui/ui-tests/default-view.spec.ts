@@ -3,7 +3,7 @@
 // of the torrents when asked for and never over them (MID-20).
 import { SIZES, layoutProblems } from '../e2e/app'
 import type { TorrentRow } from '../src/lib/api'
-import { calls, open, trouble, viewport } from './backend'
+import { calls, open, reload, settled, trouble, viewport } from './backend'
 import { downloading, peer, state, status, tracker } from './fixtures'
 
 /// what the diagnostics view is made of
@@ -23,7 +23,11 @@ const TORRENTS: TorrentRow[] = [
 const text = () => browser.execute(() => document.body.innerText)
 // the torrents' table is the first in the window; the peers' and trackers' come after
 const names = () => $$('(//main//table)[1]//tbody/tr/td[1]').map((cell) => cell.getText())
-const heading = () => $('main h2').getText()
+/// whose details are showing, once they've come to rest (on their way up they aren't read)
+const heading = async () => {
+  await settled()
+  return $('main h2').getText()
+}
 
 describe('the default view', () => {
   it("shows a download's essentials and none of the diagnostics, at every window size", async () => {
@@ -78,15 +82,33 @@ describe('the default view', () => {
     const row = (name: string) => $(`//main//td[normalize-space()="${name}"]`)
     const selectedRows = () => $$('main tr[data-state="selected"]').length
 
-    // by its own button: the list stays, with nothing in it selected
-    await $('button[title^="close the details"]').click()
+    // By its own button. They sink as the sheet they are: watched frame by frame from the
+    // click, they're caught part way down, still their full size.
+    const sinking = await browser.execute(
+      () =>
+        new Promise<boolean>((done) => {
+          const sheet = document.querySelector('main [role="separator"][aria-label="details height"]')!.nextElementSibling!
+          const rest = sheet.getBoundingClientRect()
+          const start = performance.now()
+          ;(document.querySelector('button[title^="close the details"]') as HTMLElement).click()
+          const watch = () => {
+            const now = sheet.getBoundingClientRect()
+            if (now.top > rest.top + 2 && Math.abs(now.height - rest.height) < 1) done(true)
+            else if (performance.now() - start > 1000) done(false)
+            else requestAnimationFrame(watch)
+          }
+          requestAnimationFrame(watch)
+        }),
+    )
+    expect(sinking).toBe(true)
+    // the list stays, with nothing in it selected
     await expect(details).not.toExist()
     expect(await names()).toEqual(['film.mkv', 'ubuntu.iso', 'paused.iso'])
     expect(await selectedRows()).toBe(0)
     // still closed after a poll or two, and after a restart
     await browser.pause(700)
     await expect(details).not.toExist()
-    await browser.refresh()
+    await reload()
     await row('film.mkv').waitForDisplayed()
     await browser.pause(700)
     await expect(details).not.toExist()
@@ -125,7 +147,7 @@ describe('the default view', () => {
     await browser.keys(['ArrowDown', 'ArrowDown'])
     expect(Math.abs((await height()) - (before + 120 - 0.04 * whole))).toBeLessThan(3)
 
-    await browser.refresh()
+    await reload()
     await $('main h2').waitForDisplayed()
     expect(Math.abs((await height()) - (before + 120 - 0.04 * whole))).toBeLessThan(3)
 
@@ -174,7 +196,7 @@ describe('the default view', () => {
     await browser.waitUntil(async () => (await order()).join() === 'Peers and trackers,Files')
     expect(await drawn()).toEqual([0, 0])
     expect(await $$('[data-carried]').length).toBe(0)
-    await browser.refresh()
+    await reload()
     await $('main h2').waitForDisplayed()
     expect(await order()).toEqual(['Peers and trackers', 'Files'])
     expect(Math.abs((await boxHeight('Files')) - (before + 90))).toBeLessThan(3)
@@ -182,7 +204,7 @@ describe('the default view', () => {
     // a section is put away by the button on its heading, and stays away over a restart
     await section('Files').$('button[title^="hide this section"]').click()
     expect(await order()).toEqual(['Peers and trackers'])
-    await browser.refresh()
+    await reload()
     await $('main h2').waitForDisplayed()
     expect(await order()).toEqual(['Peers and trackers'])
     // the sections menu in the details' header, there whatever is hidden, brings it back where it was
@@ -330,7 +352,7 @@ describe('diagnostics', () => {
     await expect($(VIEW)).toHaveText(expect.stringContaining('lines'))
 
     // still up, and on the log, after a restart
-    await browser.refresh()
+    await reload()
     await $(VIEW).waitForDisplayed()
     await expect($(VIEW).$('button=Console')).toHaveAttribute('aria-pressed', 'true')
 

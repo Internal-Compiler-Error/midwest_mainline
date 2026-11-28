@@ -1,7 +1,7 @@
 // The main window: the torrent list in every state a torrent can be in, the tracker table
 // at its widest, and the footer, at every window size.
 import { SIZES, layoutProblems } from '../e2e/app'
-import { open, trouble, viewport } from './backend'
+import { open, reload, trouble, viewport } from './backend'
 import { downloading, state, status, tracker } from './fixtures'
 import type { TorrentRow } from '../src/lib/api'
 
@@ -218,7 +218,7 @@ describe('the main window', () => {
     expect(await labels()).toEqual(arranged)
 
     // order and sort are still there after a restart
-    await browser.refresh()
+    await reload()
     await $$(`${panel} th`)[0].waitForDisplayed()
     expect(await labels()).toEqual(arranged)
 
@@ -233,7 +233,7 @@ describe('the main window', () => {
     const fewer = arranged.filter((label) => label !== 'Leechers' && label !== 'Completed')
     expect(await labels()).toEqual(fewer)
     expect(await $$(`${panel} tbody tr:first-child td`).length).toBe(fewer.length)
-    await browser.refresh()
+    await reload()
     await $$(`${panel} th`)[0].waitForDisplayed()
     expect(await labels()).toEqual(fewer)
 

@@ -112,15 +112,32 @@ export async function open(state: State, [width, height]: [number, number] = [12
   await browser.url('/')
   // the first load of a run waits for Vite to compile the page
   await $('button[title="settings"]').waitForDisplayed({ timeout: 30_000 })
+  // the first poll's torrents, and the details rising for the one that gets selected
+  await browser.pause(350)
+  await settled()
+}
+
+/** Loads the page again, as a restart of the app would, and waits for it to come to rest. */
+export async function reload() {
+  await browser.refresh()
+  await $('button[title="settings"]').waitForDisplayed({ timeout: 30_000 })
+  await browser.pause(350)
+  await settled()
 }
 
 /** A window of `size`, as the page sees it. */
 export async function viewport([width, height]: [number, number]) {
   await browser.setViewport({ width, height })
   await browser.pause(100)
-  // a dialog glides to its new size; measured on the way, it's neither one nor the other
+  await settled()
+}
+
+/** Waits until nothing is on its way anywhere: a dialog glides to a new size, the details
+ * rise into place, and measured on the way they're neither where they were nor where they're
+ * going. (What turns for ever, a spinner, isn't waited for.) */
+export async function settled() {
   await browser.waitUntil(() =>
-    browser.execute(() => document.getAnimations().every((a) => !(a instanceof CSSTransition) || a.playState !== 'running')),
+    browser.execute(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)),
   )
 }
 

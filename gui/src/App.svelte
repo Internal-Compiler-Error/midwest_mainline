@@ -15,6 +15,7 @@
   import { Insights } from './lib/bus.svelte'
   import { subscribe as subscribeEvents } from './lib/events'
   import { Logs } from './lib/logs.svelte'
+  import { rise } from './lib/motion'
   import { every } from './lib/poll'
   import AddDialog from './lib/AddDialog.svelte'
   import ConsolePane from './lib/Console.svelte'
@@ -274,7 +275,8 @@
       </div>
     </section>
   {:else}
-    <main bind:this={main} class="flex min-h-0 flex-1 flex-col">
+    <!-- clipped, so the details on their way up or down aren't drawn over the footer -->
+    <main bind:this={main} class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <!-- the list and the details each scroll by themselves, either side of a divider -->
       <div class="min-h-16 flex-1 overflow-auto p-3">
         {#if torrents.length === 0}
@@ -318,7 +320,8 @@
           onpointerdown={dragDivider}
           onkeydown={nudgeDivider}
         ></div>
-        <div class="min-h-24 shrink-0 overflow-auto p-3" style="height: {detailsShare * 100}%">
+        <!-- it rises from the foot of the window as the sheet it is, and sinks back the same way -->
+        <div class="min-h-24 shrink-0 overflow-auto p-3" style="height: {detailsShare * 100}%" transition:rise>
           <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
           {#key selectedTorrent.id}
             <Details
