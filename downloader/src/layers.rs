@@ -750,6 +750,7 @@ mod test {
             dht: false,
             encryption: crate::config::Encryption::Disabled,
             net: crate::net::Net::any(),
+            blocklist: Default::default(),
         };
         let seed_port = free_port();
         let seeder = BtClient::new(identity(seed_port, b"-DL0100-v2-seeder..."), crate::dht::Dht::none());
@@ -889,6 +890,7 @@ mod test {
             dht: false,
             encryption: crate::config::Encryption::Disabled,
             net: crate::net::Net::any(),
+            blocklist: Default::default(),
         };
         crate::wire::shake_hands(&mut tcp, &full.info_hash, &us, V2Support::Only)
             .await

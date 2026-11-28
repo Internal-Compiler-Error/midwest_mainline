@@ -637,6 +637,7 @@ mod test {
             dht,
             encryption: crate::config::Encryption::Disabled,
             net: crate::net::Net::any(),
+            blocklist: Default::default(),
         };
 
         let server = tokio::spawn(async move {
@@ -674,6 +675,7 @@ mod test {
             dht: false,
             encryption: crate::config::Encryption::Disabled,
             net: crate::net::Net::any(),
+            blocklist: Default::default(),
         };
         // the acceptor's view, as `bt_client::welcome` has it, and what the dialler ends up with
         async fn open(

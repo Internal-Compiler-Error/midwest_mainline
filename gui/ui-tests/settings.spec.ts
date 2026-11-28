@@ -93,6 +93,87 @@ describe('the licences, from settings', () => {
   })
 })
 
+describe('the blocklist in settings', () => {
+  const LIST = '/Users/someone/Library/Application Support/blocklists/level1-from-iblocklist-2026-11.p2p'
+  const read = () => $('[data-testid="blocklist-read"]')
+  /// what the session reports for `path` once it has read it
+  const loaded = (path: string) =>
+    browser.execute((path) => {
+      window.__backend.state.status = {
+        ...window.__backend.state.status,
+        blocklist: { file: { path, state: 'loaded', ranges: 412_345, skipped: 12 }, addresses: 2 },
+      }
+    }, path)
+
+  it('is a switch and a file, says what was read, and saves with the addresses typed in', async () => {
+    await open(state({ shown: ['settings'], picked: LIST }))
+    await $('#blocklist').waitForDisplayed()
+    // off is the switch, not an empty path
+    await expect($('#blocklist')).toHaveAttribute('aria-checked', 'false')
+    await expect($('#blocklist').parentElement()).toHaveText('None')
+
+    // switched on for the first time, it asks for the file
+    await $('#blocklist').click()
+    await expect($('#blocklist')).toHaveAttribute('aria-checked', 'true')
+    expect((await calls<{ kind: string }>('choose')).map((c) => c.kind)).toEqual(['blocklist'])
+    await expect(read()).toHaveText('Read when saved')
+
+    // an address is checked as it's added, and leading zeros are dropped
+    await $('#blocked-address').setValue('not an address')
+    await $(`//*[@id="blocked-address"]/following-sibling::button`).click()
+    await expect($(DIALOG)).toHaveText(expect.stringContaining("isn't an IP address"))
+    await $('#blocked-address').setValue('203.0.113.007')
+    await browser.keys('Enter')
+    await expect($('ul[aria-label="blocked addresses"]')).toHaveText('203.0.113.7')
+    // one typed and not added yet is saved too
+    await $('#blocked-address').setValue('2001:DB8::0:7')
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+
+    await $('button=Save').click()
+    const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
+    expect(saved).toMatchObject({ blocklist: LIST, blocked_addresses: ['203.0.113.7', '2001:db8::7'] })
+
+    // once the session has read it, the counts, in the dialog and in the status bar
+    await loaded(LIST)
+    await $(DIALOG).waitForDisplayed({ reverse: true })
+    await $('button[title="settings"]').click()
+    await expect(read()).toHaveText('412,345 ranges · 12 lines skipped')
+    await expect($('footer')).toHaveText(expect.stringContaining('blocking 412,000 ranges'))
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('keeps the file while switched off, and says when it can not be read', async () => {
+    const status = { ...state().status, blocklist: { file: { path: LIST, state: 'failed' as const, error: 'No such file or directory (os error 2)' }, addresses: 0 } }
+    await open(state({ shown: ['settings'], settings: { ...settings, blocklist: LIST, blocked_addresses: ['198.51.100.23'] }, status }))
+    await $('#blocklist').waitForDisplayed()
+    await expect(read()).toHaveText(expect.stringContaining("Can't be read"))
+    await expect($('footer')).toHaveText(expect.stringContaining('blocklist unreadable'))
+
+    // a click on the file chooses another, starting where it is
+    await $('button[aria-label^="blocklist file"]').click()
+    expect(await calls('choose')).toEqual([{ kind: 'blocklist', start: LIST }])
+
+    // off and on again, it's the same file, and nobody is asked
+    await $('#blocklist').click()
+    await expect($('#blocklist').parentElement()).toHaveText('None')
+    await $('#blocklist').click()
+    await expect($('button[aria-label^="blocklist file"]')).toHaveText(expect.stringContaining('.p2p'))
+    expect(await calls('choose')).toHaveLength(1)
+
+    // an address comes off the list by its own button
+    await $('button[aria-label="unblock 198.51.100.23"]').click()
+    await $('#blocklist').click()
+    await $('button=Save').click()
+    const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
+    expect(saved).toMatchObject({ blocklist: null, blocked_addresses: [] })
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
+
 describe('the colour scheme in settings', () => {
   /// a scheme file's colour for a base16 slot, as the file has it
   function slot(scheme: string, name: string): string {

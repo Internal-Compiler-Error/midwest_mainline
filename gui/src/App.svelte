@@ -249,7 +249,7 @@
 
 <div class="flex h-screen flex-col text-sm select-none">
   <Toolbar onadd={add} onsettings={() => (showSettings = true)} onpauseall={pauseAll} onresumeall={resumeAll} />
-  <SettingsDialog bind:open={showSettings} onsaved={(s) => (downloadDir = s.download_dir)} />
+  <SettingsDialog bind:open={showSettings} {status} onsaved={(s) => (downloadDir = s.download_dir)} />
   <AddDialog torrent={choosing} onstart={start} oncancel={turnDown} />
 
   {#if diagnostics}

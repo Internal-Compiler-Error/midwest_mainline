@@ -304,6 +304,7 @@ mod test {
                 dht: false,
                 encryption: crate::config::Encryption::Disabled,
                 net: crate::net::Net::any(),
+                blocklist: Default::default(),
             }),
             stats: stats(false).1,
             events: events.downgrade(),

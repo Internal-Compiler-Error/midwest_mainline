@@ -16,6 +16,8 @@ pub enum Kind {
     Torrent,
     /// a folder, which may be made in the chooser
     Folder,
+    /// a blocklist, a file of any name (lists come as `.p2p`, `.txt`, `.cidr`, or nothing)
+    Blocklist,
 }
 
 impl Kind {
@@ -23,8 +25,20 @@ impl Kind {
         match self {
             Kind::Torrent => "Open a .torrent file",
             Kind::Folder => "Download into…",
+            Kind::Blocklist => "Choose a blocklist",
         }
     }
+}
+
+/// Where a chooser opens: `start` if it's a folder, else the folder of the file it names.
+fn start_folder(start: Option<String>) -> Option<String> {
+    let path = std::path::PathBuf::from(start?);
+    if path.is_dir() {
+        return Some(path.to_string_lossy().into_owned());
+    }
+    path.parent()
+        .filter(|parent| parent.is_dir())
+        .map(|parent| parent.to_string_lossy().into_owned())
 }
 
 /// Asks for a file or a folder in a chooser on `window`, starting in `start` where that's a
@@ -100,7 +114,7 @@ mod platform {
             let panel = panel(main);
             #[allow(unused_unsafe, deprecated)]
             unsafe {
-                panel.setCanChooseFiles(kind == Kind::Torrent);
+                panel.setCanChooseFiles(kind != Kind::Folder);
                 panel.setCanChooseDirectories(kind == Kind::Folder);
                 panel.setCanCreateDirectories(kind == Kind::Folder);
                 panel.setAllowsMultipleSelection(false);
@@ -109,7 +123,7 @@ mod platform {
                 // nothing has told it what a .torrent is
                 let torrents = NSArray::from_retained_slice(&[NSString::from_str("torrent")]);
                 panel.setAllowedFileTypes((kind == Kind::Torrent).then_some(&*torrents));
-                if let Some(start) = start.filter(|s| std::path::Path::new(s).is_dir()) {
+                if let Some(start) = super::start_folder(start) {
                     let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&start), true);
                     panel.setDirectoryURL(Some(&url));
                 }
@@ -149,7 +163,7 @@ mod platform {
 
     pub fn show(window: &WebviewWindow, kind: Kind, start: Option<String>, chosen: Sender<Option<String>>) {
         let mut dialog = window.dialog().file().set_parent(window).set_title(kind.message());
-        if let Some(start) = start.filter(|s| std::path::Path::new(s).is_dir()) {
+        if let Some(start) = super::start_folder(start) {
             dialog = dialog.set_directory(start);
         }
         let answered = move |picked: Option<tauri_plugin_dialog::FilePath>| {
@@ -158,6 +172,7 @@ mod platform {
         };
         match kind {
             Kind::Torrent => dialog.add_filter("torrent", &["torrent"]).pick_file(answered),
+            Kind::Blocklist => dialog.pick_file(answered),
             Kind::Folder => dialog.set_can_create_directories(true).pick_folder(answered),
         }
     }

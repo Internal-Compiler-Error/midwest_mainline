@@ -3,6 +3,7 @@
   // port mapping switches, and the encryption policy only take effect after a restart, which
   // the dialog says when they changed.
   import Palette from '@lucide/svelte/icons/palette'
+  import X from '@lucide/svelte/icons/x'
   import { Button } from '$lib/components/ui/button'
   import * as Dialog from '$lib/components/ui/dialog'
   import { Input } from '$lib/components/ui/input'
@@ -14,13 +15,23 @@
   import { countries } from './countries.svelte'
   import Licences from './Licences.svelte'
   import Limit from './Limit.svelte'
+  import MiddleTruncate from './MiddleTruncate.svelte'
   import { MODES, THEMES, theme } from './theme.svelte'
   import ThemePicker from './ThemePicker.svelte'
-  import type { NetworkInterface, Proxy, Settings } from './api'
+  import type { NetworkInterface, Proxy, Settings, Status } from './api'
 
   const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
 
-  let { open: isOpen = $bindable(), onsaved }: { open: boolean; onsaved: (settings: Settings) => void } = $props()
+  let {
+    open: isOpen = $bindable(),
+    status,
+    onsaved,
+  }: {
+    open: boolean
+    /** the session's, for how the blocklist in use was read */
+    status: Status | null
+    onsaved: (settings: Settings) => void
+  } = $props()
   let draft = $state<Settings | null>(null)
   let downloadKib = $state(0)
   let uploadKib = $state(0)
@@ -42,6 +53,30 @@
   let proxy = $state<Proxy>({ kind: 'socks5', host: '', port: 1080, username: '', password: '', trackers: true, peers: true })
   const describe = (i: NetworkInterface) => (i.addresses.length ? `${i.name} · ${i.addresses[0]}` : `${i.name} · down`)
 
+  /// whether there's a blocklist; its file is kept while there isn't, so switching back
+  /// doesn't ask for it again
+  let blocking = $state(false)
+  let blocklistPath = $state('')
+  /// the file the session has read, which is what `status` describes
+  let savedBlocklist = $state<string | null>(null)
+  let blocked = $state<string[]>([])
+  let newAddress = $state('')
+  let addressError = $state('')
+  let readOf = $derived.by(() => {
+    const file = status?.blocklist.file
+    if (!blocking || !blocklistPath) return null
+    if (blocklistPath !== savedBlocklist || !file || file.path !== blocklistPath) return { text: 'Read when saved', failed: false }
+    const n = (count: number, one: string) => `${count.toLocaleString()} ${one}${count === 1 ? '' : 's'}`
+    switch (file.state) {
+      case 'loading':
+        return { text: 'Reading…', failed: false }
+      case 'loaded':
+        return { text: n(file.ranges, 'range') + (file.skipped ? ` · ${n(file.skipped, 'line')} skipped` : ''), failed: false }
+      case 'failed':
+        return { text: `Can't be read, so it blocks nothing: ${file.error}`, failed: true }
+    }
+  })
+
   $effect(() => {
     if (isOpen) {
       error = ''
@@ -52,6 +87,12 @@
         boundTo = s.interface ?? ''
         proxyKind = s.proxy?.kind ?? ''
         if (s.proxy) proxy = { ...s.proxy }
+        blocking = s.blocklist !== null
+        if (s.blocklist) blocklistPath = s.blocklist
+        savedBlocklist = s.blocklist
+        blocked = [...s.blocked_addresses]
+        newAddress = ''
+        addressError = ''
         downloadKib = Math.round(s.download_limit / 1024)
         uploadKib = Math.round(s.upload_limit / 1024)
       })
@@ -64,21 +105,52 @@
     if (dir !== null && draft) draft.download_dir = dir
   }
 
+  async function pickBlocklist() {
+    const file = await api.choose('blocklist', blocklistPath || undefined)
+    if (file !== null) blocklistPath = file
+    return file !== null
+  }
+
+  /// switched on for the first time, it asks for the file, and stays off if none is chosen
+  async function toggleBlocklist(on: boolean) {
+    blocking = on
+    if (on && !blocklistPath && !(await pickBlocklist())) blocking = false
+  }
+
+  /// Adds what's typed to the blocked addresses; false if it isn't an address.
+  function addAddress(): boolean {
+    if (!newAddress.trim()) return true
+    const address = ipAddress(newAddress)
+    if (address === null) {
+      addressError = `${newAddress.trim()} isn't an IP address.`
+      return false
+    }
+    if (!blocked.includes(address)) blocked = [...blocked, address]
+    newAddress = ''
+    addressError = ''
+    return true
+  }
+
   async function save() {
     if (!draft) return
     if (proxyKind && !proxy.host.trim()) {
       error = 'The proxy needs a host.'
       return
     }
+    // an address typed and not yet added is meant to be in the list
+    if (!addAddress()) return
     const settings: Settings = {
       ...draft,
       download_limit: Math.max(0, downloadKib) * 1024,
       upload_limit: Math.max(0, uploadKib) * 1024,
       interface: boundTo || null,
       proxy: proxyKind ? { ...proxy, kind: proxyKind, host: proxy.host.trim() } : null,
+      blocklist: blocking && blocklistPath ? blocklistPath : null,
+      blocked_addresses: [...blocked],
     }
     try {
       const restart = await api.updateSettings(settings)
+      savedBlocklist = settings.blocklist
       onsaved(settings)
       if (restart) {
         notice = 'Some of these changes take effect after a restart.'
@@ -87,6 +159,24 @@
       }
     } catch (e) {
       error = String(e)
+    }
+  }
+</script>
+
+<script lang="ts" module>
+  /** `text` as the address the session will take, or null if it isn't one: IPv4 in four
+   * decimal octets (leading zeros dropped), or IPv6 in any form the URL parser accepts. */
+  export function ipAddress(text: string): string | null {
+    const s = text.trim()
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+      const octets = s.split('.').map(Number)
+      return octets.every((o) => o <= 255) ? octets.join('.') : null
+    }
+    if (!s.includes(':') || /[[\]/%]/.test(s)) return null
+    try {
+      return new URL(`http://[${s}]/`).hostname.slice(1, -1)
+    } catch {
+      return null
     }
   }
 </script>
@@ -170,6 +260,76 @@
           >
           <Switch id="proxy-peers" bind:checked={proxy.peers} />
         {/if}
+
+        <Label
+          for="blocklist"
+          class="self-start pt-1.5"
+          title="Address ranges never dialled or accepted: a file of P2P lines (name:first-last) or CIDR ones (1.2.3.0/24). Read again whenever it's chosen."
+          >Blocklist</Label
+        >
+        <div class="flex min-w-0 flex-col gap-1">
+          <div class="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <Switch id="blocklist" checked={blocking} onCheckedChange={toggleBlocklist} />
+            {#if blocking && blocklistPath}
+              <!-- the file is the button: a click chooses another -->
+              <Button
+                variant="outline"
+                size="sm"
+                class="min-w-0 flex-[1_1_9rem] shrink justify-start font-normal"
+                aria-label="blocklist file, click to choose another"
+                onclick={pickBlocklist}
+              >
+                <MiddleTruncate text={blocklistPath} tail={12} />
+              </Button>
+            {:else}
+              <span class="text-muted-foreground">None</span>
+            {/if}
+          </div>
+          {#if readOf}
+            <p data-testid="blocklist-read" class={['text-xs', readOf.failed ? 'text-destructive' : 'text-muted-foreground']}>{readOf.text}</p>
+          {/if}
+        </div>
+
+        <Label for="blocked-address" class="self-start pt-1.5" title="Single addresses never dialled or accepted, besides the blocklist's"
+          >Blocked addresses</Label
+        >
+        <div class="flex min-w-0 flex-col gap-2">
+          <div class="flex gap-2">
+            <Input
+              id="blocked-address"
+              bind:value={newAddress}
+              placeholder="203.0.113.7 or 2001:db8::7"
+              autocomplete="off"
+              spellcheck={false}
+              aria-invalid={addressError ? true : undefined}
+              oninput={() => (addressError = '')}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addAddress()
+                }
+              }}
+              class="h-8"
+            />
+            <Button variant="outline" size="sm" onclick={addAddress}>Add</Button>
+          </div>
+          {#if addressError}<p class="text-xs text-destructive">{addressError}</p>{/if}
+          {#if blocked.length}
+            <ul class="flex flex-wrap gap-1.5" aria-label="blocked addresses">
+              {#each blocked as address (address)}
+                <li class="flex h-6 max-w-full min-w-0 items-center gap-0.5 rounded-md border bg-muted/50 pl-2 text-xs tabular-nums">
+                  <span class="truncate" title={address}>{address}</span>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`unblock ${address}`}
+                    onclick={() => (blocked = blocked.filter((a) => a !== address))}><X /></Button
+                  >
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
 
         <Label for="dht">DHT</Label>
         <Switch id="dht" bind:checked={draft.dht} />

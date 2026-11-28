@@ -304,6 +304,8 @@ pub struct TorrentSwarm {
     stat: TorrentSwarmStats,
     stat_snapshot_tx: watch::Sender<TorrentSwarmStats>,
     peers_snapshot_tx: watch::Sender<Vec<PeerSnapshot>>,
+    /// tells when the blocklist changed, to drop the peers it now covers
+    blocklist: watch::Receiver<Arc<crate::blocklist::Ranges>>,
 
     /// cancels the announcers' token when the swarm goes away, so they get to say goodbye
     _stop_announcers: DropGuard,
@@ -380,6 +382,7 @@ impl TorrentSwarm {
             .enumerate()
             .map(|(i, url)| WebSeed::new(i, url.clone()))
             .collect();
+        let blocklist = shared.id.blocklist.subscribe();
         let swarm = TorrentSwarm {
             peers: vec![],
             directory: Directory::default(),
@@ -402,6 +405,7 @@ impl TorrentSwarm {
             stat,
             stat_snapshot_tx: stat_tx,
             peers_snapshot_tx: peers_tx,
+            blocklist,
             _stop_announcers: announcers.drop_guard(),
         };
         (swarm, handle)
@@ -564,6 +568,7 @@ impl TorrentSwarm {
     /// Once a second: time out stalled requests, drop silent peers, keep the request pipeline
     /// full, and publish progress.
     fn housekeeping(&mut self) {
+        self.drop_blocked_peers();
         self.time_out_peers();
         self.request_layers();
         self.schedule();

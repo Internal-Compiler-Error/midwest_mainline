@@ -58,6 +58,11 @@ impl TorrentSwarm {
             info!("{remote_addr} is banned, refusing it");
             return;
         }
+        // the list changed while it was being dialled or accepted
+        if self.blocked(remote_addr) {
+            info!("{remote_addr} is blocked, refusing it");
+            return;
+        }
         if self.peers.len() >= self.shared.settings.borrow().peer_cap() {
             match self.make_room_for(remote_addr) {
                 Some(idx) => self.drop_peer(idx, "replaced by a peer of higher BEP 40 priority"),
@@ -193,6 +198,9 @@ impl TorrentSwarm {
     /// that get dialled, so gossip about peers we never call doesn't pile up in `known`.
     pub(super) fn connect_to_peers(&mut self, mut peers: Vec<(SocketAddr, bool)>, via: Option<SocketAddr>) {
         let now = Instant::now();
+        // every source of addresses ends up here: what's blocked is neither dialled nor
+        // remembered
+        peers.retain(|&(addr, _)| !self.blocked(addr));
         let cap = self.shared.settings.borrow().peer_cap();
         // best BEP 40 rank first: what the cap cuts off, and what waits longest for a
         // half-open slot, is the end of the list
@@ -217,6 +225,26 @@ impl TorrentSwarm {
             }
             let hints = known.dial_hints();
             self.spawn_dial(addr, hints);
+        }
+    }
+
+    pub(super) fn blocked(&self, addr: SocketAddr) -> bool {
+        self.shared.id.blocklist.blocks(addr.ip())
+    }
+
+    /// Disconnects and forgets the peers a changed blocklist now covers.
+    pub(super) fn drop_blocked_peers(&mut self) {
+        if !self.blocklist.has_changed().unwrap_or(false) {
+            return;
+        }
+        self.blocklist.mark_unchanged();
+        for idx in (0..self.peers.len()).rev() {
+            let addr = self.peers[idx].remote_addr;
+            if self.blocked(addr) {
+                info!("{addr} is blocked now, disconnecting");
+                self.drop_peer(idx, "blocked");
+                self.directory.known.remove(&addr);
+            }
         }
     }
 
@@ -304,6 +332,72 @@ mod test {
                 .is_err(),
             "the dial was made"
         );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A blocked address handed out by discovery is neither dialled nor remembered; one that
+    /// gets connected anyway (its dial or accept was under way when the list changed) is
+    /// refused; and a connected peer the list grows to cover is dropped from the peer list.
+    #[tokio::test]
+    async fn a_blocked_peer_is_neither_dialled_nor_accepted() {
+        use crate::blocklist::{Blocklist, parse};
+        use std::net::{IpAddr, Ipv6Addr};
+        let (mut swarm, handle, path) = swarm("blocklist");
+        let blocklist = Blocklist::of(parse("127.0.0.1\n").ranges);
+        swarm.shared.id = Arc::new(Identity {
+            blocklist: blocklist.clone(),
+            ..(*swarm.shared.id).clone()
+        });
+        swarm.blocklist = blocklist.subscribe();
+
+        let blocked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let open = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        let (blocked_addr, open_addr) = (blocked.local_addr().unwrap(), open.local_addr().unwrap());
+        let mapped = SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), blocked_addr.port());
+        swarm.connect_to_peers(vec![(blocked_addr, false), (mapped, false), (open_addr, false)], None);
+        assert!(!swarm.directory.dialing.contains(&blocked_addr));
+        assert!(!swarm.directory.known.contains_key(&blocked_addr));
+        assert!(swarm.directory.dialing.contains(&open_addr));
+        tokio::spawn(swarm.work_loop());
+        tokio::time::timeout(Duration::from_secs(5), open.accept())
+            .await
+            .expect("an address that isn't blocked is dialled")
+            .unwrap();
+        let dialled = tokio::time::timeout(Duration::from_millis(300), blocked.accept()).await;
+        assert!(dialled.is_err(), "a blocked address was dialled");
+
+        async fn closed(peer: &mut Wire) -> bool {
+            let drained = async { while let Some(Ok(_)) = peer.next().await {} };
+            tokio::time::timeout(Duration::from_secs(5), drained).await.is_ok()
+        }
+        let mut refused = fake_peer(&handle, "127.0.0.1:7000").await;
+        assert!(
+            closed(&mut refused).await,
+            "a blocked peer handed over connected is refused"
+        );
+
+        let later: SocketAddr = "198.51.100.7:6881".parse().unwrap();
+        let mut peer = fake_peer(&handle, &later.to_string()).await;
+        let Some(Ok(BtMessage::BitField(_))) = peer.next().await else {
+            panic!("expected our opening");
+        };
+        let mut listed = handle.peers();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            listed.wait_for(|p| p.iter().any(|p| p.addr == later)),
+        )
+        .await
+        .expect("the peer is listed while it isn't blocked")
+        .unwrap();
+        blocklist.set(parse("127.0.0.1\n198.51.100.0/24\n").ranges);
+        assert!(closed(&mut peer).await, "a peer the list now covers is disconnected");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            listed.wait_for(|p| p.iter().all(|p| p.addr != later)),
+        )
+        .await
+        .expect("and leaves the peer list")
+        .unwrap();
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

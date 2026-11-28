@@ -521,13 +521,19 @@ fn make_symlink(torrent: &Torrent, root: &Path, relative: &Path, target: &Path) 
 static INBOUND_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_INBOUND_HANDSHAKES);
 
 /// Takes an inbound connection through its opening (see `stream::accept`), replies to the
-/// handshake if it names a torrent we serve, and hands the peer to that torrent's swarm.
+/// handshake if it names a torrent we serve, and hands the peer to that torrent's swarm. Every
+/// inbound connection, TCP and uTP, comes through here; one from a blocked address is closed
+/// before a byte is read.
 async fn welcome(
     stream: PeerStream,
     remote_addr: SocketAddr,
     id: Arc<Identity>,
     swarms: Weak<Mutex<HashMap<InfoHash, TorrentSwarmHandle>>>,
 ) {
+    if id.blocklist.blocks(remote_addr.ip()) {
+        tracing::debug!("{remote_addr} is blocked, closing its connection");
+        return;
+    }
     let Ok(_permit) = INBOUND_HANDSHAKES.try_acquire() else {
         tracing::debug!("{remote_addr} turned away, too many inbound handshakes in progress");
         return;
@@ -696,6 +702,7 @@ mod test {
                 dht: false,
                 encryption: crate::config::Encryption::Disabled,
                 net: crate::net::Net::any(),
+                blocklist: Default::default(),
             },
             crate::dht::Dht::none(),
         );
@@ -723,6 +730,46 @@ mod test {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
+    /// An inbound connection from a blocked address is closed before anything is read from it;
+    /// one from elsewhere is given the time a handshake takes.
+    #[tokio::test]
+    async fn a_blocked_address_is_closed_on_at_once() {
+        use tokio::io::AsyncReadExt;
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let _client = BtClient::with_events(
+            Identity {
+                peer_id: *b"-DL0100-blocked-test",
+                serving: SocketAddr::from(([0, 0, 0, 0], 0)),
+                dht: false,
+                encryption: crate::config::Encryption::Disabled,
+                net: crate::net::Net::any(),
+                blocklist: crate::blocklist::Blocklist::of(crate::blocklist::parse("127.0.0.1\n").ranges),
+            },
+            crate::dht::Dht::none(),
+            bus,
+        );
+        // both families' listeners, on the one port
+        let port = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let mut listening = vec![];
+            while listening.len() < 2 {
+                if let Event::Listening { transport: "tcp", port } = events.next().await.unwrap().event {
+                    listening.push(port);
+                }
+            }
+            listening[1]
+        })
+        .await
+        .unwrap();
+        let closed_at_once = async |addr: SocketAddr| {
+            let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let read = tokio::time::timeout(std::time::Duration::from_millis(500), tcp.read(&mut [0; 1])).await;
+            matches!(read, Ok(Ok(0) | Err(_)))
+        };
+        assert!(closed_at_once(SocketAddr::from(([127, 0, 0, 1], port))).await);
+        assert!(!closed_at_once(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await);
+    }
+
     /// One listener per address family on the one port, both up and accepting: the IPv6 one
     /// is v6-only, since one that's dual-stack (macOS's default for `[::]`) takes the IPv4
     /// port from the other.
@@ -743,6 +790,7 @@ mod test {
                 dht: false,
                 encryption: crate::config::Encryption::Disabled,
                 net: crate::net::Net::any(),
+                blocklist: Default::default(),
             },
             crate::dht::Dht::none(),
             bus,

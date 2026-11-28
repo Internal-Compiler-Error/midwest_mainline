@@ -16,6 +16,16 @@
     unavailable: ['not mapped', 'the router answers neither NAT-PMP nor UPnP; forward the port by hand for inbound peers'],
   }
 
+  let blocklist = $derived(status.blocklist.file)
+  let blockedTitle = $derived(
+    blocklist?.state === 'loaded'
+      ? `${blocklist.ranges.toLocaleString()} ranges from ${blocklist.path}${blocklist.skipped ? `, ${blocklist.skipped.toLocaleString()} lines skipped` : ''}` +
+          (status.blocklist.addresses ? `, and ${status.blocklist.addresses} addresses from the settings` : '')
+      : '',
+  )
+  /// three significant figures, like the rest of the bar; the exact count is in the tooltip
+  const count = (n: number) => Math.round(n).toLocaleString(undefined, { maximumSignificantDigits: 3 })
+
   let mapping = $derived(MAPPING[status.port_mapping])
   let mappingTitle = $derived(
     status.port_mapping === 'mapped' && status.external_ip ? `${mapping[1]}; external address ${status.external_ip}` : mapping[1],
@@ -42,6 +52,13 @@
     >
       proxied
     </span>
+  {/if}
+  {#if blocklist?.state === 'failed'}
+    <span class="font-medium text-destructive" title={`${blocklist.path} can't be read (${blocklist.error}); it blocks nothing`}>blocklist unreadable</span>
+  {:else if blocklist?.state === 'loaded'}
+    <span title={blockedTitle}>blocking <Num value={blocklist.ranges} format={count} /> ranges</span>
+  {:else if blocklist?.state === 'loading'}
+    <span title={`reading ${blocklist.path}`}>reading blocklist…</span>
   {/if}
   <span title="nodes in the DHT routing table">DHT {#if status.dht_nodes === null}off{:else}<Num value={status.dht_nodes} /> nodes{/if}</span>
   <span title={mappingTitle}>port {status.listen_port} · <Flip text={mapping[0]} /></span>

@@ -133,7 +133,12 @@ pub async fn fetch(
     // next announce, an interval (often 30 minutes) away. A magnet's own x.pe peers go first:
     // they need no tracker or DHT to find.
     let mut pending = VecDeque::new();
-    queue_new(magnet.peers.iter().copied(), &mut tried, &mut pending);
+    let blocklist = identity.blocklist.clone();
+    let unblocked = |peers: Vec<SocketAddr>| {
+        let blocklist = blocklist.clone();
+        peers.into_iter().filter(move |p| !blocklist.blocks(p.ip()))
+    };
+    queue_new(unblocked(magnet.peers.clone()), &mut tried, &mut pending);
 
     let (from, raw_info) = loop {
         while fetches.len() < MAX_CONCURRENT_FETCHES
@@ -157,7 +162,7 @@ pub async fn fetch(
                 let SwarmEvent::PeersDiscovered(peers, _) = event else {
                     continue;
                 };
-                if queue_new(peers, &mut tried, &mut pending) {
+                if queue_new(unblocked(peers), &mut tried, &mut pending) {
                     idle_deadline = Instant::now() + IDLE_TIMEOUT;
                 }
             }
@@ -513,6 +518,7 @@ mod test {
             dht: false,
             encryption: crate::config::Encryption::Disabled,
             net: crate::net::Net::any(),
+            blocklist: Default::default(),
         }
     }
 

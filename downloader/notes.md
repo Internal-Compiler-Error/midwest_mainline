@@ -779,3 +779,30 @@ add dialog (`Session::start`). The GUI's tree has a priority per wanted file and
 `a_seeder_is_asked_for_the_high_files_pieces_first`, `all_normal_is_plain_rarest_first`,
 `a_resumed_torrent_keeps_its_modes`; `ui-tests/priorities.spec.ts`. Not yet measured on a
 real swarm.
+
+# IP blocklist, 2026-11-28 (MID-7)
+
+`Settings::blocklist` is a file of ranges (P2P `name:first-last` lines, CIDR, or single
+addresses; `blocklist.rs` has the details) and `Settings::blocked_addresses` a list typed into
+the settings. Both apply live. `blocklist::maintain` follows the settings watch and, at each
+change, reads the file in `spawn_blocking` unless it's the one already read and unmodified
+since (so saving the settings again picks up an updated list, and retries one that failed),
+then publishes the merged ranges through `Blocklist`, a watch that rides in `Identity`.
+Ranges are kept sorted and merged per family; a lookup is a `partition_point`, and an
+IPv4-mapped IPv6 address is looked up as the IPv4 one. A malformed line is skipped and
+counted; a file that can't be read blocks nothing and says so in `SessionStatus::blocklist`.
+
+Where it's checked, so a new peer source can't forget it:
+
+- dialling: `stream::connect`, which every peer dial goes through (swarm, metadata fetch,
+  holepunch)
+- accepting: `bt_client::welcome`, TCP and uTP alike, before a byte is read
+- discovery: `TorrentSwarm::connect_to_peers` (trackers, DHT, LSD, PEX, the metadata fetch's
+  peers) and the metadata fetcher's own queue, so blocked addresses aren't dialled or
+  remembered in `known`
+- already connected: `add_peer` refuses one whose dial or accept was under way when the list
+  changed, and housekeeping drops the peers a changed list now covers
+
+The file isn't watched for edits between saves. Gzipped lists and eMule's `ipfilter.dat`
+(with its access levels) aren't read. The list loads in the background at startup, so a peer
+may connect in the first moments; housekeeping drops it once the list is in.

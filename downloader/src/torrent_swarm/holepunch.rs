@@ -79,6 +79,7 @@ impl TorrentSwarm {
                 if self.shared.utp.borrow().is_none()
                     || !self.room_to_dial(cap)
                     || banned
+                    || self.blocked(addr)
                     || addr.port() == 0
                     || self.peer_index(addr).is_some()
                     || self.directory.dialing.contains(&addr)

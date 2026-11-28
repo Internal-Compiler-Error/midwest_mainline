@@ -8,6 +8,7 @@
 //! back.
 
 use crate::announcer::{TrackerState, TrackerStatus};
+use crate::blocklist::{Blocklist, BlocklistStatus};
 use crate::config::{Settings, SettingsWatch};
 use crate::defs::Identity;
 use crate::dht::{Dht, DhtWatch};
@@ -1483,6 +1484,7 @@ pub struct SessionStatus {
     pub interface: Option<InterfaceStatus>,
     /// the proxy in use and what goes through it, as `host:port`; `None` without one
     pub proxy: Option<ProxyStatus>,
+    pub blocklist: BlocklistStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1529,6 +1531,7 @@ pub struct Session {
     events: EventBus,
     data_dir: PathBuf,
     settings: watch::Sender<Settings>,
+    blocklist: watch::Receiver<BlocklistStatus>,
     /// the exclusive lock on `<data dir>/lock`, held until shutdown
     lock: Option<File>,
     /// newer versions of torrents that follow a DHT key, added by `torrents`
@@ -1634,14 +1637,20 @@ impl Session {
         };
         // no DHT node behind a proxy: its datagrams can't go through one
         let run_dht = config.settings.dht && !net.hides_address();
+        let blocklist = Blocklist::default();
         let identity = Identity {
             peer_id: config.peer_id,
             serving: std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port).into(),
             dht: run_dht,
             encryption: config.settings.encryption,
             net: net.clone(),
+            blocklist: blocklist.clone(),
         };
         let (settings_tx, settings_rx) = watch::channel(config.settings.clone());
+        let blocklist_status = {
+            let _on_runtime = rt.enter();
+            crate::blocklist::maintain(blocklist, settings_rx.clone(), shutdown.clone())
+        };
         let events = EventBus::new();
         // the client and the DHT node start on whatever runtime is current
         let (client, dht) = {
@@ -1677,6 +1686,7 @@ impl Session {
             dht,
             data_dir: config.data_dir,
             settings: settings_tx,
+            blocklist: blocklist_status,
             lock,
             updates: mpsc::unbounded_channel(),
             readds: mpsc::unbounded_channel(),
@@ -2177,6 +2187,7 @@ impl Session {
                 trackers: proxy.trackers,
                 peers: proxy.peers,
             }),
+            blocklist: self.blocklist.borrow().clone(),
         }
     }
 
@@ -2725,11 +2736,25 @@ mod test {
             external_ip: Some("203.0.113.9".parse().unwrap()),
             interface: None,
             proxy: None,
+            blocklist: BlocklistStatus {
+                file: Some(crate::blocklist::FileStatus {
+                    path: "/lists/level1.p2p".into(),
+                    state: crate::blocklist::FileState::Loaded { ranges: 3, skipped: 1 },
+                }),
+                addresses: 2,
+            },
         };
         let s = json(&status);
         assert_eq!(
             (&s["port_mapping"], &s["external_ip"]),
             (&"mapped".into(), &"203.0.113.9".into())
+        );
+        assert_eq!(
+            s["blocklist"],
+            serde_json::json!({
+                "file": {"path": "/lists/level1.p2p", "state": "loaded", "ranges": 3, "skipped": 1},
+                "addresses": 2,
+            })
         );
     }
 

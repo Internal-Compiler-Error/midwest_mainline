@@ -140,7 +140,22 @@ export interface Status {
   interface: { name: string; up: boolean } | null
   /** the proxy in use (`host:port`) and what goes through it */
   proxy: { address: string; trackers: boolean; peers: boolean } | null
+  blocklist: BlocklistStatus
 }
+
+/** Where the blocklist stands: its file, and the addresses listed in the settings. */
+export interface BlocklistStatus {
+  file: BlocklistFile | null
+  addresses: number
+}
+
+export type BlocklistFile = { path: string } & (
+  | { state: 'loading' }
+  /** `ranges` lines gave a range; `skipped` were neither a range nor a comment */
+  | { state: 'loaded'; ranges: number; skipped: number }
+  /** it couldn't be read, and blocks nothing until it can */
+  | { state: 'failed'; error: string }
+)
 
 export interface LogChunk {
   seen: number
@@ -195,6 +210,10 @@ export interface Settings {
   /** the network interface all traffic is bound to (a VPN's, say); null leaves routing to the system */
   interface: string | null
   proxy: Proxy | null
+  /** a file of address ranges never connected to or accepted (P2P or CIDR lines); null for none */
+  blocklist: string | null
+  /** single addresses blocked besides the file's */
+  blocked_addresses: string[]
 }
 
 /** A proxy to send traffic through. With `peers` on, whatever would reveal our own address is off:
@@ -250,7 +269,7 @@ export function sourceName(source: string): string | null {
 /** a BEP 46 magnet, which names a DHT key the torrent updates through */
 export const isFeedUri = (s: string) => isMagnetUri(s) && /[?&]xs=urn(:|%3A)btpk(:|%3A)/i.test(s)
 
-/** Asks for a .torrent file, or for a folder (which can be made there), in the system's
+/** Asks for a .torrent file, a folder (which can be made there), or a blocklist file in the system's
  * chooser, starting in `start` when given; null when it's cancelled. The app's own command
  * and not the dialog plugin's, which is slow to put a chooser up on macOS (see chooser.rs). */
-export const choose = (kind: 'torrent' | 'folder', start?: string) => invoke<string | null>('choose', { kind, start: start ?? null })
+export const choose = (kind: 'torrent' | 'folder' | 'blocklist', start?: string) => invoke<string | null>('choose', { kind, start: start ?? null })

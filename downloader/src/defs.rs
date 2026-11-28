@@ -1,3 +1,4 @@
+use crate::blocklist::Blocklist;
 use crate::config::Encryption;
 use crate::net::Net;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -14,6 +15,8 @@ pub struct Identity {
     pub encryption: Encryption,
     /// the interface everything we send goes through (see `net`)
     pub net: Net,
+    /// addresses never dialled or accepted
+    pub blocklist: Blocklist,
 }
 
 impl Identity {

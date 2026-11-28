@@ -102,6 +102,7 @@ impl Transport {
 /// connection is spent once what we sent on it wasn't a handshake, and a peer remembered as
 /// having refused it before is dialled in plaintext from the start. `v2` is what the handshake
 /// says about BEP 52; a hybrid's peer may answer with its v2 hash instead of `info_hash`.
+/// Every peer we dial is dialled here, so this is where a blocked address is refused.
 pub(crate) async fn connect(
     addr: SocketAddr,
     info_hash: &InfoHash,
@@ -110,6 +111,9 @@ pub(crate) async fn connect(
     utp: Option<&Arc<UtpSocketUdp>>,
     hints: DialHints,
 ) -> io::Result<(PeerStream, Handshake)> {
+    if our_id.blocklist.blocks(addr.ip()) {
+        return Err(io::Error::new(ErrorKind::PermissionDenied, "the address is blocked"));
+    }
     let (first, transport) = if hints.utp_only {
         let utp = utp.ok_or_else(|| io::Error::other("holepunch without a uTP socket"))?;
         let transport = Transport::Utp(utp.clone());
@@ -306,6 +310,7 @@ mod test {
             dht: false,
             encryption,
             net: Net::any(),
+            blocklist: Default::default(),
         }
     }
 
@@ -336,6 +341,33 @@ mod test {
             outcomes
         });
         (addr, task)
+    }
+
+    /// Whoever asks to dial a blocked address, nothing is sent to it, in either of its forms.
+    #[tokio::test]
+    async fn a_blocked_address_is_not_dialled() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mapped = SocketAddr::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), addr.port());
+        let ranges = crate::blocklist::parse("127.0.0.0/8\n").ranges;
+        let us = Identity {
+            blocklist: crate::blocklist::Blocklist::of(ranges),
+            ..identity(1, Encryption::Disabled)
+        };
+        for addr in [addr, mapped] {
+            let dialed = connect(
+                addr,
+                &InfoHash::from_bytes(&[7; 20]),
+                V2Support::None,
+                &us,
+                None,
+                DialHints::default(),
+            )
+            .await;
+            assert_eq!(dialed.err().map(|e| e.kind()), Some(ErrorKind::PermissionDenied));
+        }
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "the address was dialled");
     }
 
     #[tokio::test]

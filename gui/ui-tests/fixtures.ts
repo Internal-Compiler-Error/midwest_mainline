@@ -19,6 +19,8 @@ export const settings: Settings = {
   max_active_downloads: 0,
   interface: null,
   proxy: null,
+  blocklist: null,
+  blocked_addresses: [],
 }
 
 export const status: Status = {
@@ -30,6 +32,7 @@ export const status: Status = {
   external_ip: '203.0.113.7',
   interface: null,
   proxy: null,
+  blocklist: { file: null, addresses: 0 },
 }
 
 export function state(over: Partial<State> = {}): State {

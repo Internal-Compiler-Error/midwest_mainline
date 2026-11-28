@@ -4,6 +4,7 @@
 use crate::paths::default_download_dir;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
@@ -112,6 +113,11 @@ pub struct Settings {
     pub interface: Option<String>,
     /// `None` for direct connections. The password is kept here as it's typed.
     pub proxy: Option<Proxy>,
+    /// a file of address ranges never to connect to or accept, `None` for none (see
+    /// `blocklist` for its formats); read again whenever this changes
+    pub blocklist: Option<PathBuf>,
+    /// addresses blocked besides the file's; applies live, like the file
+    pub blocked_addresses: Vec<IpAddr>,
 }
 
 impl Default for Settings {
@@ -131,6 +137,8 @@ impl Default for Settings {
             max_active_downloads: 0,
             interface: None,
             proxy: None,
+            blocklist: None,
+            blocked_addresses: vec![],
         }
     }
 }
