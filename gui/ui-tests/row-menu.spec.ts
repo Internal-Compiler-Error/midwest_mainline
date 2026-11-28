@@ -1,0 +1,46 @@
+// A right click on a torrent's row: the things that can be done with it, where the pointer is.
+import { calls, open, settled, trouble } from './backend'
+import { downloading, state } from './fixtures'
+
+// the torrents' table is the first in the window
+const row = (name: string) => $('(//main//table)[1]').$(`tr*=${name}`)
+const items = () => $$('[role="menu"] [role="menuitem"]').map((item) => item.getText())
+
+describe("a torrent's right-click menu", () => {
+  it('pauses, resumes, checks and removes the torrent whose row was clicked, and leaves the details as they were', async () => {
+    const torrents = [downloading(1, 'running.iso'), { ...downloading(2, 'stopped.iso'), kind: 'paused' as const, reason: 'user' as const }]
+    await open(state({ torrents }))
+    const shown = await $('main h2').getText()
+
+    await row('running.iso').click({ button: 'right' })
+    await $('[role="menu"]').waitForDisplayed()
+    const offered = await items()
+    expect(offered[0]).toBe('Pause')
+    expect(offered.slice(2)).toEqual(['Move to…', 'Check files again', 'Remove, keep files', 'Remove and delete files'])
+    await $('[role="menuitem"]*=Pause').click()
+    expect(await calls('pause_torrent')).toEqual([{ id: 1 }])
+
+    // the other row's menu is about the other torrent; whose details show is a click's business
+    await row('stopped.iso').click({ button: 'right' })
+    await $('[role="menu"]').waitForDisplayed()
+    expect((await items())[0]).toBe('Resume')
+    await settled()
+    await expect($('main h2')).toHaveText(shown)
+    await $('[role="menuitem"]*=Resume').click()
+    expect(await calls('unpause_torrent')).toEqual([{ id: 2 }])
+
+    await row('stopped.iso').click({ button: 'right' })
+    await $('[role="menuitem"]*=Check files again').click()
+    expect(await calls('recheck_torrent')).toEqual([{ id: 2 }])
+
+    await row('running.iso').click({ button: 'right' })
+    await $('[role="menuitem"]*=Remove, keep files').click()
+    await browser.waitUntil(async () => (await calls('remove_torrent')).length > 0)
+    expect(await calls('remove_torrent')).toEqual([{ id: 1, deleteFiles: false }])
+
+    // the headers keep their own menu, of columns
+    await $('(//main//table)[1]//thead//th[1]').click({ button: 'right' })
+    await $$('[role="menuitemcheckbox"]')[0].waitForDisplayed()
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})

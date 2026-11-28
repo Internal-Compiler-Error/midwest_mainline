@@ -41,6 +41,7 @@
     selected,
     actions,
     actionsWidth = 0,
+    menu,
     name,
     class: className = '',
   }: {
@@ -61,6 +62,8 @@
      * sort by, drag or hide */
     actions?: Snippet<[T]>
     actionsWidth?: number
+    /** the items of the menu a right click on a row opens, for a table whose rows have one */
+    menu?: Snippet<[T]>
     class?: string
   } = $props()
 
@@ -163,6 +166,9 @@
   })
 
   let resizing = $state<string | null>(null)
+  /// the row a right click was on, which is whose menu shows
+  let menuKey = $state<string | null>(null)
+  let menuRow = $derived(rows.find((row) => rowKey(row) === menuKey))
 
   /// the room there is for the table
   let room = $state(0)
@@ -409,6 +415,40 @@
   }
 </script>
 
+<!-- the rows, which a table with a menu for them wraps in that menu's trigger -->
+{#snippet lines(props: Record<string, unknown>)}
+<Table.Body {...props} bind:ref={body}>
+  {#each shown as row, at (rowKey(row))}
+    <!-- A row that turns up fades in and one that goes fades out, and the rows around
+         them glide to where that leaves them, as they do when the order changes: a
+         swarm's peers come and go all the time, and a table that jumps at each is hard
+         to read. A plain `tr`, which is what a transition can be put on. -->
+    <tr
+      data-slot="table-row"
+      class={['border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', onrow && 'cursor-pointer']}
+      animate:glide={{ duration: ROW_GLIDE, easing: cubicOut }}
+      in:fade={{ duration: ROW_GLIDE }}
+      out:fade={{ duration: ROW_GLIDE * 0.6 }}
+      title={onrow && rowTitle}
+      data-state={selected !== undefined && rowKey(row) === selected ? 'selected' : undefined}
+      tabindex={selected === undefined ? undefined : rowKey(row) === tabStop ? 0 : -1}
+      onclick={() => onrow?.(row)}
+      oncontextmenu={() => (menuKey = rowKey(row))}
+      onkeydown={(e: KeyboardEvent & { currentTarget: HTMLElement }) => rowKeydown(e, at)}
+    >
+      {#each columns as col (col.key)}
+        <!-- a carried column's own cells go faint: they mark where it would land -->
+        <Table.Cell
+          class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/60 text-foreground/30']}
+          style="{sized(col.width * stretch)}; {placed(col)}">{@render cell(row, col)}</Table.Cell
+        >
+      {/each}
+      {#if actions}<Table.Cell data-actions class="pr-1 text-right whitespace-nowrap" style={sized(actionsWidth)}>{@render actions(row)}</Table.Cell>{/if}
+    </tr>
+  {/each}
+</Table.Body>
+{/snippet}
+
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
 <div bind:clientWidth={room} style={carried}>
   <ContextMenu.Root>
@@ -461,35 +501,21 @@
           </Table.Header>
         {/snippet}
       </ContextMenu.Trigger>
-      <Table.Body bind:ref={body}>
-        {#each shown as row, at (rowKey(row))}
-          <!-- A row that turns up fades in and one that goes fades out, and the rows around
-               them glide to where that leaves them, as they do when the order changes: a
-               swarm's peers come and go all the time, and a table that jumps at each is hard
-               to read. A plain `tr`, which is what a transition can be put on. -->
-          <tr
-            data-slot="table-row"
-            class={['border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', onrow && 'cursor-pointer']}
-            animate:glide={{ duration: ROW_GLIDE, easing: cubicOut }}
-            in:fade={{ duration: ROW_GLIDE }}
-            out:fade={{ duration: ROW_GLIDE * 0.6 }}
-            title={onrow && rowTitle}
-            data-state={selected !== undefined && rowKey(row) === selected ? 'selected' : undefined}
-            tabindex={selected === undefined ? undefined : rowKey(row) === tabStop ? 0 : -1}
-            onclick={() => onrow?.(row)}
-            onkeydown={(e: KeyboardEvent & { currentTarget: HTMLElement }) => rowKeydown(e, at)}
-          >
-            {#each columns as col (col.key)}
-              <!-- a carried column's own cells go faint: they mark where it would land -->
-              <Table.Cell
-                class={[col.right && 'text-right tabular-nums', col.class, moving === col.key && 'bg-muted/60 text-foreground/30']}
-                style="{sized(col.width * stretch)}; {placed(col)}">{@render cell(row, col)}</Table.Cell
-              >
-            {/each}
-            {#if actions}<Table.Cell data-actions class="pr-1 text-right whitespace-nowrap" style={sized(actionsWidth)}>{@render actions(row)}</Table.Cell>{/if}
-          </tr>
-        {/each}
-      </Table.Body>
+      {#if menu}
+        <!-- a menu of its own, inside the headers': which opens is a matter of what was clicked -->
+        <ContextMenu.Root>
+          <ContextMenu.Trigger>
+            {#snippet child({ props })}
+              {@render lines(props)}
+            {/snippet}
+          </ContextMenu.Trigger>
+          <ContextMenu.Content class="w-max">
+            {#if menuRow}{@render menu(menuRow)}{/if}
+          </ContextMenu.Content>
+        </ContextMenu.Root>
+      {:else}
+        {@render lines({})}
+      {/if}
     </Table.Root>
     <ContextMenu.Content>
       <!-- in the order the table came with, so a column is found where it was last time

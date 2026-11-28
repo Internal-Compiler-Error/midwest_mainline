@@ -54,3 +54,6 @@ export function timeOfDay(ms: number, millis = false): string {
   const time = new Date(ms).toLocaleTimeString(undefined, { hour12: false })
   return millis ? `${time}.${String(Math.floor(ms % 1000)).padStart(3, '0')}` : time
 }
+
+/** What showing a torrent's files where they are is called: the Mac has a name for the place. */
+export const REVEAL = /Mac/.test(navigator.userAgent) ? 'Show in Finder' : 'Show in folder'
