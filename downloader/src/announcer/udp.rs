@@ -187,6 +187,7 @@ async fn resolve<I: Iterator<Item = SocketAddr>>(
 
 /// Resolves the tracker and connects to the first address that answers, IPv4 first.
 async fn open(url: &Url, net: &Net) -> anyhow::Result<(UdpSocket, Connection)> {
+    net.udp_tracker_allowed()?;
     net.require_up()?;
     let port = url.port().context("tracker URL has no port")?;
     let mut addresses: Vec<SocketAddr> = match url.host().context("tracker URL has no host")? {

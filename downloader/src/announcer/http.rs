@@ -84,7 +84,7 @@ async fn get(url: Url, what: &str, net: &Net) -> anyhow::Result<(StatusCode, Vec
         .send()
         .await
         .map_err(|e| e.without_url())
-        .with_context(|| format!("sending {what}"))?;
+        .with_context(|| format!("sending {what}{}", net.http_route()))?;
     let status = response.status();
     Ok((status, read_capped(response, TRACKER_RESPONSE_MAX).await?))
 }

@@ -757,7 +757,7 @@ impl Peer {
         metadata_size: u32,
         private: bool,
         upload_only: bool,
-        listen_port: u16,
+        listen_port: Option<u16>,
     ) -> io::Result<()> {
         let payload = build_extended_handshake(
             metadata_size,
@@ -1043,7 +1043,7 @@ fn build_extended_handshake(
     metadata_size: u32,
     private: bool,
     upload_only: bool,
-    listen_port: u16,
+    listen_port: Option<u16>,
     yourip: IpAddr,
 ) -> Vec<u8> {
     let m: String = Extension::ALL
@@ -1054,8 +1054,9 @@ fn build_extended_handshake(
     let m = format!("d{m}e");
     let upload_only = if upload_only { "11:upload_onlyi1e" } else { "" };
     let version = concat!("downloader ", env!("CARGO_PKG_VERSION"));
+    let port = listen_port.map(|port| format!("1:pi{port}e")).unwrap_or_default();
     let mut out = format!(
-        "d1:m{m}13:metadata_sizei{metadata_size}e1:pi{listen_port}e4:reqqi{MAX_QUEUED_UPLOADS}e{upload_only}1:v{}:{version}",
+        "d1:m{m}13:metadata_sizei{metadata_size}e{port}4:reqqi{MAX_QUEUED_UPLOADS}e{upload_only}1:v{}:{version}",
         version.len()
     )
     .into_bytes();
@@ -1398,7 +1399,7 @@ mod test {
 
     #[test]
     fn extended_handshake_is_valid_bencode_with_expected_fields() {
-        let payload = build_extended_handshake(12345, false, false, 6881, "203.0.113.9".parse().unwrap());
+        let payload = build_extended_handshake(12345, false, false, Some(6881), "203.0.113.9".parse().unwrap());
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(
             remaining.is_empty(),
@@ -1425,8 +1426,16 @@ mod test {
     }
 
     #[test]
+    fn extended_handshake_behind_a_proxy_names_no_port() {
+        let payload = build_extended_handshake(12345, false, false, None, "203.0.113.9".parse().unwrap());
+        let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
+        assert!(remaining.is_empty());
+        assert!(!dict.contains_key(b"p".as_slice()) && dict.contains_key(b"reqq".as_slice()));
+    }
+
+    #[test]
     fn private_torrent_extended_handshake_omits_ut_pex() {
-        let payload = build_extended_handshake(12345, true, true, 6881, "::1".parse().unwrap());
+        let payload = build_extended_handshake(12345, true, true, Some(6881), "::1".parse().unwrap());
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
 

@@ -13,13 +13,14 @@
 //! What this doesn't cover is name resolution: tracker and router host names go to the
 //! system's resolver, which talks to whatever DNS server the system uses.
 
+use crate::config::{Proxy, ProxyKind};
 use serde::Serialize;
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::net::{TcpSocket, TcpStream, UdpSocket};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket, lookup_host};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -72,6 +73,7 @@ impl std::fmt::Debug for Net {
 #[derive(Clone)]
 pub struct Net {
     link: watch::Receiver<Link>,
+    proxy: Option<Arc<Proxy>>,
     http: Arc<[OnceLock<reqwest::Client>; 2]>,
 }
 
@@ -132,7 +134,72 @@ impl Net {
     fn of(link: watch::Receiver<Link>) -> Net {
         Net {
             link,
+            proxy: None,
             http: Arc::default(),
+        }
+    }
+
+    /// The same, with `proxy` in the way of whatever it's set to carry.
+    pub fn through(mut self, proxy: Option<Proxy>) -> Net {
+        if let Some(proxy) = &proxy {
+            info!(
+                "{} proxy at {} for {}",
+                match proxy.kind {
+                    ProxyKind::Socks5 => "SOCKS5",
+                    ProxyKind::Http => "HTTP",
+                },
+                proxy.address(),
+                match (proxy.trackers, proxy.peers) {
+                    (true, true) => "trackers, web seeds and peers",
+                    (true, false) => "trackers and web seeds",
+                    (false, true) => "peers",
+                    (false, false) => "nothing",
+                }
+            );
+        }
+        self.proxy = proxy.map(Arc::new);
+        self
+    }
+
+    pub fn proxy(&self) -> Option<&Proxy> {
+        self.proxy.as_deref()
+    }
+
+    fn proxy_for(&self, carries: impl Fn(&Proxy) -> bool) -> Option<&Proxy> {
+        self.proxy().filter(|proxy| carries(proxy))
+    }
+
+    /// Peers are reached through a proxy, so they and the trackers see its address, not
+    /// ours. Whatever would give ours away, or that the proxy can't carry, has to stay off:
+    /// the listeners, uTP, the DHT, and the listen port in the extended handshake.
+    pub fn hides_address(&self) -> bool {
+        self.proxy_for(|proxy| proxy.peers).is_some()
+    }
+
+    /// Whether the client may speak on the local network (port mapping, local discovery):
+    /// not with an interface chosen, whose point is that nothing leaves by another, and not
+    /// while hiding behind a proxy.
+    pub fn speaks_on_the_lan(&self) -> bool {
+        self.link() == Link::Any && !self.hides_address()
+    }
+
+    /// " through the proxy at host:port" when HTTP requests go that way, for their errors:
+    /// a request that fails there is usually the proxy setting's doing.
+    pub(crate) fn http_route(&self) -> String {
+        self.proxy_for(|proxy| proxy.trackers)
+            .map(|proxy| format!(" through the proxy at {}", proxy.address()))
+            .unwrap_or_default()
+    }
+
+    /// An error for a UDP tracker when trackers go through the proxy: neither kind of proxy
+    /// carries its datagrams here, and going around it would show the tracker our address.
+    pub fn udp_tracker_allowed(&self) -> io::Result<()> {
+        match self.proxy_for(|proxy| proxy.trackers) {
+            Some(proxy) => Err(io::Error::other(format!(
+                "UDP trackers aren't used with the proxy ({}), which can't carry them",
+                proxy.address()
+            ))),
+            None => Ok(()),
         }
     }
 
@@ -175,8 +242,25 @@ impl Net {
         }
     }
 
-    /// A TCP connection to `addr` over the chosen interface.
+    /// A TCP connection to the peer at `addr`: through the proxy when peers go through one,
+    /// else straight to it, on the chosen interface either way.
     pub async fn connect(&self, addr: SocketAddr) -> io::Result<TcpStream> {
+        let Some(proxy) = self.proxy_for(|proxy| proxy.peers) else {
+            return self.connect_directly(addr).await;
+        };
+        // every failure names the proxy: it's the setting the user has to look at
+        let named = |e: io::Error| io::Error::new(e.kind(), format!("proxy {}: {e}", proxy.address()));
+        let mut last = io::Error::other("its name resolves to no address");
+        for at in lookup_host((proxy.host.as_str(), proxy.port)).await.map_err(named)? {
+            match self.connect_directly(at).await {
+                Ok(stream) => return crate::proxy::tunnel(stream, proxy, addr).await.map_err(named),
+                Err(e) => last = e,
+            }
+        }
+        Err(named(last))
+    }
+
+    async fn connect_directly(&self, addr: SocketAddr) -> io::Result<TcpStream> {
         let socket = match addr {
             SocketAddr::V4(_) => TcpSocket::new_v4()?,
             SocketAddr::V6(_) => TcpSocket::new_v6()?,
@@ -211,6 +295,10 @@ impl Net {
                 let builder = match self.link() {
                     Link::Any => builder,
                     Link::Up { name, .. } | Link::Down { name } => bind_http(builder, &name),
+                };
+                let builder = match self.proxy_for(|proxy| proxy.trackers) {
+                    Some(proxy) => builder.proxy(http_proxy(proxy)),
+                    None => builder,
                 };
                 builder.build().expect("the HTTP client's configuration is static")
             })
@@ -259,6 +347,29 @@ pub(crate) async fn supervise<Life>(
             }
         }
     }
+}
+
+/// The proxy as the HTTP client wants it. `socks5h` has the proxy resolve host names too, so
+/// a tracker's name isn't looked up from here.
+fn http_proxy(proxy: &Proxy) -> reqwest::Proxy {
+    let scheme = match proxy.kind {
+        ProxyKind::Socks5 => "socks5h",
+        ProxyKind::Http => "http",
+    };
+    let host = match proxy.host.parse::<std::net::Ipv6Addr>() {
+        Ok(v6) => format!("[{v6}]"),
+        Err(_) => proxy.host.clone(),
+    };
+    // a host that isn't one parses to nothing usable; requests then fail at that address,
+    // which is as visible as any other wrong proxy setting
+    let mut url = url::Url::parse(&format!("{scheme}://{host}:{}", proxy.port)).unwrap_or_else(|_| {
+        url::Url::parse(&format!("{scheme}://invalid.invalid:{}", proxy.port)).expect("a fixed URL")
+    });
+    if !proxy.username.is_empty() {
+        let _ = url.set_username(&proxy.username);
+        let _ = url.set_password(Some(&proxy.password));
+    }
+    reqwest::Proxy::all(url).expect("a URL is a proxy address")
 }
 
 fn down(name: &str) -> io::Error {
@@ -420,6 +531,78 @@ mod test {
         stop.cancel();
         supervisor.await.unwrap();
         assert_eq!(opened.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn peers_and_http_requests_go_through_the_proxy() {
+        use crate::proxy::test::{proxy, socks5};
+        use std::sync::atomic::Ordering;
+        let (at, tunnels) = socks5(None).await;
+        let net = Net::any().through(Some(proxy(ProxyKind::Socks5, at, None)));
+        assert!(net.hides_address() && !net.speaks_on_the_lan());
+        assert!(
+            net.udp_tracker_allowed()
+                .unwrap_err()
+                .to_string()
+                .contains(&at.to_string())
+        );
+
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let target = listener.local_addr().unwrap();
+        net.connect(target).await.unwrap();
+        let (_, from) = listener.accept().await.unwrap();
+        assert_eq!(tunnels.load(Ordering::Relaxed), 1);
+        assert!(from.ip().is_loopback());
+
+        // an HTTP request: answered by hand, since all that matters is the way it came
+        let request = net
+            .http(Http::Tracker, |builder| builder)
+            .get(format!("http://{target}/announce"))
+            .send();
+        let answer = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = [0; 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut head).await.unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut stream, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        };
+        let (response, ()) = tokio::join!(request, answer);
+        assert_eq!(response.unwrap().text().await.unwrap(), "ok");
+        assert_eq!(tunnels.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_is_not_there_fails_by_name_and_is_not_gone_around() {
+        use crate::proxy::test::proxy;
+        // bound and dropped: a port nothing listens on
+        let gone = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let net = Net::any().through(Some(proxy(ProxyKind::Http, gone, None)));
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let err = net.connect(listener.local_addr().unwrap()).await.unwrap_err();
+        assert!(err.to_string().starts_with(&format!("proxy {gone}: ")), "{err}");
+        let reached = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(reached.is_err(), "the peer was dialled around the proxy");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_for_trackers_alone_leaves_peers_direct() {
+        use crate::proxy::test::{proxy, socks5};
+        use std::sync::atomic::Ordering;
+        let (at, tunnels) = socks5(None).await;
+        let net = Net::any().through(Some(Proxy {
+            peers: false,
+            ..proxy(ProxyKind::Socks5, at, None)
+        }));
+        assert!(!net.hides_address() && net.speaks_on_the_lan());
+        assert!(net.udp_tracker_allowed().is_err());
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        net.connect(listener.local_addr().unwrap()).await.unwrap();
+        assert_eq!(tunnels.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

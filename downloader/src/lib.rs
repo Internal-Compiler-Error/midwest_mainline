@@ -21,6 +21,7 @@ pub mod paths;
 mod peer;
 pub mod portmap;
 pub mod priority;
+mod proxy;
 pub mod resume;
 pub mod session;
 mod settings;
@@ -35,7 +36,7 @@ mod wire;
 
 pub use announcer::TrackerState;
 pub use bt_client::BtClient;
-pub use config::{Encryption, Settings, SettingsWatch};
+pub use config::{Encryption, Proxy, ProxyKind, Settings, SettingsWatch};
 pub use defs::{Identity, random_peer_id};
 pub use dht::{Dht, DhtWatch};
 pub use events::{Event, EventBus, Events, PeerSource, Stamped};

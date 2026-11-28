@@ -187,7 +187,7 @@ impl TorrentSwarm {
                 let (size, private, port) = (
                     self.torrent.metadata_size(),
                     self.torrent.private,
-                    self.shared.id.serving.port(),
+                    self.shared.id.advertised_port(),
                 );
                 self.broadcast(|peer| peer.send_extended_handshake(size, private, true, port));
             }

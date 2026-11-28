@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Edits a copy of the settings and saves on OK; the port, the interface, the DHT, uTP and
+  // Edits a copy of the settings and saves on OK; the port, the interface, the proxy, the DHT, uTP and
   // port mapping switches, and the encryption policy only take effect after a restart, which
   // the dialog says when they changed.
   import { open } from '@tauri-apps/plugin-dialog'
@@ -10,7 +10,7 @@
   import * as Select from '$lib/components/ui/select'
   import { Switch } from '$lib/components/ui/switch'
   import * as api from './api'
-  import type { NetworkInterface, Settings } from './api'
+  import type { NetworkInterface, Proxy, Settings } from './api'
 
   const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
 
@@ -27,6 +27,11 @@
   let offered = $derived(
     boundTo && !interfaces.some((i) => i.name === boundTo) ? [...interfaces, { name: boundTo, addresses: [] }] : interfaces,
   )
+  const PROXY_KIND: Record<'' | Proxy['kind'], string> = { '': 'None', socks5: 'SOCKS5', http: 'HTTP' }
+  /// the select's value: '' for no proxy; the rest of `proxy` is kept while it's '' so
+  /// switching back doesn't lose what was typed
+  let proxyKind = $state<'' | Proxy['kind']>('')
+  let proxy = $state<Proxy>({ kind: 'socks5', host: '', port: 1080, username: '', password: '', trackers: true, peers: true })
   const describe = (i: NetworkInterface) => (i.addresses.length ? `${i.name} · ${i.addresses[0]}` : `${i.name} · down`)
 
   $effect(() => {
@@ -37,6 +42,8 @@
       api.settings().then((s) => {
         draft = s
         boundTo = s.interface ?? ''
+        proxyKind = s.proxy?.kind ?? ''
+        if (s.proxy) proxy = { ...s.proxy }
         downloadKib = Math.round(s.download_limit / 1024)
         uploadKib = Math.round(s.upload_limit / 1024)
       })
@@ -51,11 +58,16 @@
 
   async function save() {
     if (!draft) return
+    if (proxyKind && !proxy.host.trim()) {
+      error = 'The proxy needs a host.'
+      return
+    }
     const settings: Settings = {
       ...draft,
       download_limit: Math.max(0, downloadKib) * 1024,
       upload_limit: Math.max(0, uploadKib) * 1024,
       interface: boundTo || null,
+      proxy: proxyKind ? { ...proxy, kind: proxyKind, host: proxy.host.trim() } : null,
     }
     try {
       const restart = await api.updateSettings(settings)
@@ -104,6 +116,41 @@
             {/each}
           </Select.Content>
         </Select.Root>
+
+        <Label for="proxy-kind" title="Send traffic through a proxy; it's never gone around when it can't be reached.">Proxy</Label>
+        <Select.Root type="single" bind:value={proxyKind}>
+          <Select.Trigger id="proxy-kind" size="sm" class="w-40">{PROXY_KIND[proxyKind]}</Select.Trigger>
+          <Select.Content>
+            {#each Object.entries(PROXY_KIND) as [value, label] (value)}
+              <Select.Item {value} {label} />
+            {/each}
+          </Select.Content>
+        </Select.Root>
+        {#if proxyKind}
+          <Label for="proxy-host">Proxy address</Label>
+          <div class="flex gap-2">
+            <Input id="proxy-host" bind:value={proxy.host} placeholder="host" class="h-8" />
+            <Input type="number" min="1" max="65535" bind:value={proxy.port} aria-label="proxy port" class="h-8 w-24" />
+          </div>
+
+          <Label for="proxy-user">Proxy login</Label>
+          <div class="flex gap-2">
+            <Input id="proxy-user" bind:value={proxy.username} placeholder="user (optional)" autocomplete="off" class="h-8" />
+            <Input type="password" bind:value={proxy.password} placeholder="password" aria-label="proxy password" autocomplete="off" class="h-8" />
+          </div>
+
+          <Label for="proxy-trackers" title="Tracker announces and web seeds. UDP trackers are skipped: a proxy can't carry them."
+            >Proxy trackers and web seeds</Label
+          >
+          <Switch id="proxy-trackers" bind:checked={proxy.trackers} />
+
+          <Label
+            for="proxy-peers"
+            title="Peers see the proxy's address, not yours. The DHT, uTP, inbound connections, port mapping and local discovery are off, since they'd reveal yours or can't go through a proxy."
+            >Proxy peer connections</Label
+          >
+          <Switch id="proxy-peers" bind:checked={proxy.peers} />
+        {/if}
 
         <Label for="dht">DHT</Label>
         <Switch id="dht" bind:checked={draft.dht} />

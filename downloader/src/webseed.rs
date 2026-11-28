@@ -341,7 +341,7 @@ async fn request(url: &Url, range: FileRange, net: &Net) -> Result<reqwest::Resp
         .header(header::ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(|e| transient(format!("{:#}", anyhow::Error::from(e))))?;
+        .map_err(|e| transient(format!("{:#}{}", anyhow::Error::from(e), net.http_route())))?;
     let status = response.status();
     tracing::Span::current().record("status", status.as_u16());
     match status {

@@ -33,6 +33,15 @@
       </span>
     {/if}
   {/if}
+  {#if status.proxy}
+    <span
+      title={`proxy ${status.proxy.address} carries ${[status.proxy.trackers && 'trackers and web seeds', status.proxy.peers && 'peers']
+        .filter(Boolean)
+        .join(', ') || 'nothing'}${status.proxy.peers ? '; the DHT, uTP and inbound connections are off' : ''}`}
+    >
+      proxied
+    </span>
+  {/if}
   <span title="nodes in the DHT routing table">DHT {#if status.dht_nodes === null}off{:else}<Num value={status.dht_nodes} /> nodes{/if}</span>
   <span title={mappingTitle}>port {status.listen_port} · <Flip text={mapping[0]} /></span>
 </span>

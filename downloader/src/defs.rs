@@ -16,6 +16,14 @@ pub struct Identity {
     pub net: Net,
 }
 
+impl Identity {
+    /// The port peers are told they can dial us on (BEP 10's `p`): none while we hide behind
+    /// a proxy, where nothing listens and the port would be one more thing known about us.
+    pub fn advertised_port(&self) -> Option<u16> {
+        (!self.net.hides_address()).then(|| self.serving.port())
+    }
+}
+
 /// A fresh peer id in the Azureus style other clients recognise: `-DL0100-` (this client,
 /// version 0.1.0) then twelve random bytes, new every start so peers can't track us across
 /// sessions by it.

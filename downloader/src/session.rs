@@ -1381,6 +1381,15 @@ pub struct SessionStatus {
     pub external_ip: Option<std::net::IpAddr>,
     /// the interface all traffic is bound to and whether it's up; `None` when none is chosen
     pub interface: Option<InterfaceStatus>,
+    /// the proxy in use and what goes through it, as `host:port`; `None` without one
+    pub proxy: Option<ProxyStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProxyStatus {
+    pub address: String,
+    pub trackers: bool,
+    pub peers: bool,
 }
 
 /// The session's side of one torrent; the task that actually runs it holds the other side.
@@ -1517,15 +1526,18 @@ impl Session {
         let shutdown = CancellationToken::new();
         let net = {
             let _on_runtime = rt.enter();
-            match &config.settings.interface {
+            let net = match &config.settings.interface {
                 Some(name) => Net::on(name.clone(), shutdown.clone()),
                 None => Net::any(),
-            }
+            };
+            net.through(config.settings.proxy.clone())
         };
+        // no DHT node behind a proxy: its datagrams can't go through one
+        let run_dht = config.settings.dht && !net.hides_address();
         let identity = Identity {
             peer_id: config.peer_id,
             serving: std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port).into(),
-            dht: config.settings.dht,
+            dht: run_dht,
             encryption: config.settings.encryption,
             net: net.clone(),
         };
@@ -1534,7 +1546,7 @@ impl Session {
         // the client and the DHT node start on whatever runtime is current
         let (client, dht) = {
             let _on_runtime = rt.enter();
-            let dht = config.settings.dht.then(|| {
+            let dht = run_dht.then(|| {
                 Dht::start(
                     config.data_dir.join("dht.db"),
                     config.settings.dht_port(),
@@ -1999,6 +2011,11 @@ impl Session {
             port_mapping: port_mapping.clone(),
             external_ip: gateway_ip.or_else(|| self.client.external_address()),
             interface: self.identity.net.status(),
+            proxy: self.identity.net.proxy().map(|proxy| ProxyStatus {
+                address: proxy.address(),
+                trackers: proxy.trackers,
+                peers: proxy.peers,
+            }),
         }
     }
 
@@ -2534,6 +2551,7 @@ mod test {
             port_mapping: MappingState::Mapped { external_ip: None },
             external_ip: Some("203.0.113.9".parse().unwrap()),
             interface: None,
+            proxy: None,
         };
         let s = json(&status);
         assert_eq!(

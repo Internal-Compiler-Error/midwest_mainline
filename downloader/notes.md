@@ -725,3 +725,20 @@ that dials or announces already has.
 - Not covered: DNS. Tracker and DHT router names go to the system resolver.
 - On macOS a VPN's `utunN` number can differ between connections; the setting names one.
 - Windows has no binding here yet; choosing an interface is refused there, not ignored.
+
+# Proxy, 2026-11-28 (MID-3)
+
+`Settings::proxy` is a SOCKS5 or HTTP proxy with two switches: trackers and web seeds, and
+peer connections. It lives in `net::Net` beside the interface binding, so whatever opens a
+socket gets it without knowing: `Net::connect` tunnels a peer dial (`proxy.rs`: SOCKS5 via
+`tokio-socks`, HTTP by CONNECT) and hands back a plain `TcpStream`; `Net::http` gives the
+HTTP clients the proxy (`socks5h`, so tracker names resolve at the proxy).
+
+- The proxy is never gone around. A dial or request that can't reach it fails, naming it.
+- With peers proxied, what would reveal our own address or can't cross a proxy is off: the
+  TCP listeners, uTP, the DHT nodes, port mapping, LSD, and `p` in the extended handshake.
+  `Identity::dht` is false, so no Port message and no DHT bit either.
+- UDP trackers are skipped whenever trackers go through the proxy. SOCKS5 UDP ASSOCIATE
+  isn't implemented, and going around the proxy would show the tracker our address.
+- The password is stored in `settings.json` as typed, like other clients do; `Proxy`'s
+  `Debug` leaves it out of logs.

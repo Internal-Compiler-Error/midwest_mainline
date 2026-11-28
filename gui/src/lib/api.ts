@@ -131,6 +131,8 @@ export interface Status {
   external_ip: string | null
   /** the interface all traffic is bound to, when one is chosen; nothing is sent while it's down */
   interface: { name: string; up: boolean } | null
+  /** the proxy in use (`host:port`) and what goes through it */
+  proxy: { address: string; trackers: boolean; peers: boolean } | null
 }
 
 export interface LogChunk {
@@ -178,6 +180,21 @@ export interface Settings {
   max_active_downloads: number
   /** the network interface all traffic is bound to (a VPN's, say); null leaves routing to the system */
   interface: string | null
+  proxy: Proxy | null
+}
+
+/** A proxy to send traffic through. With `peers` on, whatever would reveal our own address is off:
+ * the DHT, uTP, inbound connections, port mapping and local discovery. */
+export interface Proxy {
+  kind: 'socks5' | 'http'
+  host: string
+  port: number
+  /** empty when the proxy asks for none */
+  username: string
+  password: string
+  /** tracker announces and web seeds; UDP trackers are skipped, a proxy can't carry them */
+  trackers: boolean
+  peers: boolean
 }
 
 /** An interface that's up with an address, for the settings dialog to offer. */

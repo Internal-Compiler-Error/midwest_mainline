@@ -19,6 +19,60 @@ pub enum Encryption {
     Require,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyKind {
+    Socks5,
+    /// an HTTP proxy, asked to CONNECT for peers
+    Http,
+}
+
+/// A proxy the user wants their traffic sent through; see `net` for what that covers and
+/// what's switched off because it can't be.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proxy {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    /// empty for a proxy that asks for none
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    /// tracker announces and web seeds go through it
+    #[serde(default = "yes")]
+    pub trackers: bool,
+    /// peer connections go through it, and everything that would give our own address away
+    /// is off
+    #[serde(default = "yes")]
+    pub peers: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Proxy {
+    /// `host:port`, for messages
+    pub fn address(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+/// Settings get logged; the password doesn't.
+impl std::fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Proxy")
+            .field("kind", &self.kind)
+            .field("address", &self.address())
+            .field("username", &self.username)
+            .field("password", &if self.password.is_empty() { "" } else { "(set)" })
+            .field("trackers", &self.trackers)
+            .field("peers", &self.peers)
+            .finish()
+    }
+}
+
 pub const FILE_NAME: &str = "settings.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +110,8 @@ pub struct Settings {
     /// The network interface all traffic is bound to (`utun4`, `wg0`); `None` leaves routing
     /// to the system. See `net`.
     pub interface: Option<String>,
+    /// `None` for direct connections. The password is kept here as it's typed.
+    pub proxy: Option<Proxy>,
 }
 
 impl Default for Settings {
@@ -74,6 +130,7 @@ impl Default for Settings {
             port_mapping: true,
             max_active_downloads: 0,
             interface: None,
+            proxy: None,
         }
     }
 }
@@ -100,6 +157,7 @@ impl Settings {
             || self.utp != before.utp
             || self.port_mapping != before.port_mapping
             || self.interface != before.interface
+            || self.proxy != before.proxy
     }
 
     /// `max_peers_per_torrent` with 0 read as no limit

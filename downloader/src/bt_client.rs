@@ -6,7 +6,7 @@ use crate::events::{Event, EventBus, PeerSource};
 use crate::external::ExternalAddress;
 use crate::limiter::RateLimiter;
 use crate::lsd::Lsd;
-use crate::net::{Link, Net};
+use crate::net::Net;
 use crate::peer::PeerSnapshot;
 use crate::portmap::{self, MappingWatch};
 use crate::settings::MAX_INBOUND_HANDSHAKES;
@@ -108,15 +108,18 @@ impl BtClient {
         events: EventBus,
     ) -> Self {
         let swarms = Arc::new(Mutex::new(HashMap::new()));
-        let utp = if settings.borrow().utp {
+        // behind a proxy there's nothing to listen on or send datagrams from: no uTP, and no
+        // listeners below
+        let hidden = id.net.hides_address();
+        let utp = if settings.borrow().utp && !hidden {
             utp::start(id.serving.port(), shutdown.clone(), id.net.clone())
         } else {
             utp::none()
         };
         // Port mapping and local discovery talk to the LAN through sockets of their own (and
         // of the mapping libraries'), which is exactly what choosing an interface rules out
-        let any_interface = id.net.link() == Link::Any;
-        let port_mapping = if settings.borrow().port_mapping && any_interface {
+        let on_the_lan = id.net.speaks_on_the_lan();
+        let port_mapping = if settings.borrow().port_mapping && on_the_lan {
             let ports = portmap::Ports {
                 peer: id.serving.port(),
                 dht: id.dht.then(|| settings.borrow().dht_port()),
@@ -126,7 +129,7 @@ impl BtClient {
             portmap::none()
         };
         let client = Self {
-            lsd: Arc::new(if any_interface {
+            lsd: Arc::new(if on_the_lan {
                 Lsd::spawn(Arc::downgrade(&swarms), id.serving.port(), shutdown.clone())
             } else {
                 Lsd::off()
@@ -143,6 +146,9 @@ impl BtClient {
             events,
             external: ExternalAddress::default(),
         };
+        if hidden {
+            return client;
+        }
         // the listeners are bound to the interface as it was when they opened, so they're
         // opened again whenever it changes
         tokio::spawn({
