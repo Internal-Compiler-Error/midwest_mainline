@@ -8,7 +8,7 @@
   import { Label } from '$lib/components/ui/label'
   import { choose, type TorrentRow } from './api'
   import { humanBytes } from './format'
-  import MiddleTruncate, { distinct } from './MiddleTruncate.svelte'
+  import FileTree from './FileTree.svelte'
 
   type Choosing = Extract<TorrentRow, { kind: 'choosing' }>
 
@@ -53,44 +53,6 @@
   async function browse() {
     const dir = await choose('folder', root)
     if (dir !== null) root = dir
-  }
-
-  /// a multi-file torrent's paths all start with its own folder, which the title already
-  /// says; shown, it would be the same words down the whole list
-  let shared = $derived.by(() => {
-    if (!torrent) return 0
-    const prefixes = [`${torrent.name}/`, `${torrent.name}\\`]
-    const prefix = prefixes.find((p) => listed.every(([f]) => f.path.startsWith(p)))
-    return prefix ? prefix.length : 0
-  })
-
-  type Listed = { name: string; index: number; size: number; keep?: [number, number] }
-  type Group = { folder: string; files: Listed[]; size: number }
-  /// the files by the folder they're in under the torrent's own, in the torrent's order;
-  /// those at the top level come under an empty folder name
-  let groups = $derived.by(() => {
-    const byFolder = new Map<string, Group>()
-    for (const [file, index] of listed) {
-      const path = file.path.slice(shared)
-      const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-      const folder = path.slice(0, Math.max(at, 0))
-      let group = byFolder.get(folder)
-      if (!group) byFolder.set(folder, (group = { folder, files: [], size: 0 }))
-      group.files.push({ name: path.slice(at + 1), index, size: file.size })
-      group.size += file.size
-    }
-    // within a folder, the part of each name that differs is the part that stays readable
-    for (const group of byFolder.values()) {
-      const keeps = distinct(group.files.map((f) => f.name))
-      group.files.forEach((f, i) => (f.keep = keeps[i]))
-    }
-    return [...byFolder.values()]
-  })
-
-  const chosenIn = (group: Group) => group.files.filter((f) => selected[f.index]).length
-
-  function setGroup(group: Group, on: boolean) {
-    for (const f of group.files) selected[f.index] = on
   }
 </script>
 
@@ -141,39 +103,7 @@
           </span>
         </div>
         {/if}
-        <!-- plain checkboxes: a torrent can have thousands of files, and a component each would
-             make the dialog slow to open -->
-        <ul class="min-h-9 overflow-y-auto rounded-md border py-1">
-          {#each groups as group (group.folder)}
-            {@const some = chosenIn(group)}
-            {#if group.folder}
-              <li>
-                <label class="flex items-center gap-2 px-2 py-0.5 font-medium hover:bg-muted/50">
-                  <input
-                    type="checkbox"
-                    class="size-4 shrink-0 accent-primary"
-                    checked={some === group.files.length}
-                    indeterminate={some > 0 && some < group.files.length}
-                    onchange={(e) => setGroup(group, e.currentTarget.checked)}
-                  />
-                  <span class="min-w-0 flex-1 truncate" title={group.folder}>{group.folder}</span>
-                  <span class="shrink-0 font-normal text-muted-foreground tabular-nums">
-                    {some} of {group.files.length} · {humanBytes(group.size)}
-                  </span>
-                </label>
-              </li>
-            {/if}
-            {#each group.files as file (file.index)}
-              <li>
-                <label class={['flex items-center gap-2 py-0.5 pr-2 hover:bg-muted/50', group.folder ? 'pl-8' : 'pl-2']}>
-                  <input type="checkbox" class="size-4 shrink-0 accent-primary" bind:checked={selected[file.index]} />
-                  <MiddleTruncate text={file.name} keep={file.keep} class="flex-1" />
-                  <span class="shrink-0 text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
-                </label>
-              </li>
-            {/each}
-          {/each}
-        </ul>
+        <FileTree name={torrent.name} files={torrent.files} {selected} onchange={(next) => (selected = next)} class="min-h-9 overflow-y-auto rounded-md border" />
       </div>
 
       <Dialog.Footer class="flex-row justify-end">

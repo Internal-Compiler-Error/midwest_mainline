@@ -7,13 +7,13 @@
   import LoaderCircle from '@lucide/svelte/icons/loader-circle'
   import X from '@lucide/svelte/icons/x'
   import { Button } from '$lib/components/ui/button'
-  import { Checkbox } from '$lib/components/ui/checkbox'
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
   import { Switch } from '$lib/components/ui/switch'
   import { Label } from '$lib/components/ui/label'
   import * as Tabs from '$lib/components/ui/tabs'
   import { isFeedUri, isKnown, isMagnetUri, sourceName, type TorrentRow } from './api'
   import { humanBytes, rate, wait } from './format'
+  import FileTree from './FileTree.svelte'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
   import PeerTable from './PeerTable.svelte'
@@ -73,13 +73,6 @@
   )
   const sequential = new Requested(() => isKnown(torrent) && torrent.sequential)
   const superSeed = new Requested(() => isKnown(torrent) && torrent.super_seed)
-
-  function toggleFile(index: number, checked: boolean) {
-    if (!isKnown(torrent)) return
-    const selected = [...files.value]
-    selected[index] = checked
-    files.ask(selected, onselectfiles)
-  }
 </script>
 
 <!-- a figure with what it is above it, for the row of them under the progress bar -->
@@ -241,19 +234,9 @@
         {/snippet}
         {#snippet body(key)}
           {#if key === 'files'}
-            <ul class="p-2">
-              {#each shownFiles as [file, i] (file.path)}
-                <li class="flex items-center gap-2">
-                  <Checkbox
-                    checked={files.value[i]}
-                    onCheckedChange={(checked) => toggleFile(i, checked === true)}
-                    title={files.value[i] ? 'skip this file' : 'download this file'}
-                  />
-                  <MiddleTruncate text={file.path} class="select-text" />
-                  <span class="ml-auto text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
-                </li>
-              {/each}
-            </ul>
+            {#if isKnown(torrent)}
+              <FileTree name={torrent.name} files={torrent.files} selected={files.value} onchange={(next) => files.ask(next, onselectfiles)} />
+            {/if}
           {:else if torrent.kind === 'downloading'}
             <Tabs.Content value="trackers">
               <TrackerTable trackers={torrent.trackers} />

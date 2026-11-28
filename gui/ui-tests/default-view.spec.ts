@@ -3,7 +3,7 @@
 // of the torrents when asked for and never over them (MID-20).
 import { SIZES, layoutProblems } from '../e2e/app'
 import type { TorrentRow } from '../src/lib/api'
-import { open, trouble, viewport } from './backend'
+import { calls, open, trouble, viewport } from './backend'
 import { downloading, peer, state, status, tracker } from './fixtures'
 
 /// what the diagnostics view is made of
@@ -228,6 +228,44 @@ describe('the default view', () => {
     expect(Math.abs((await box()).height - (filled.height - 200))).toBeLessThan(3)
     await last.$('[role="separator"][aria-label="Peers and trackers height"]').dragAndDrop({ x: 0, y: 120 })
     expect(Math.abs((await box()).height - (filled.height - 80))).toBeLessThan(3)
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it("shows a torrent's files as a tree: a folder once, its files under it, and a tick for either", async () => {
+    const file = (path: string) => ({ path: `show/${path}`, size: 1_000_000, selected: true, pad: false })
+    const files = ['Season 01/e01.mkv', 'Season 01/e02.mkv', 'Season 01/Subs/en.srt', 'Season 02/e01.mkv', 'Extras/Art/Covers/front.jpg', 'readme.txt'].map(file)
+    await open(state({ torrents: [downloading(1, 'show', { files })] }), [1280, 1100])
+    await $('main h2').waitForDisplayed()
+    const pane = $('main section[aria-label="Files"]')
+    // by each row's title, which has its name whole (a file's is drawn in two halves)
+    const lines = () =>
+      browser.execute(() => [...document.querySelectorAll('main section[aria-label="Files"] li')].map((li) => li.querySelector('span[title]')?.getAttribute('title')))
+    const box = (name: string) => pane.$(`.//label[.//span[@title="${name}"]]//input`)
+
+    // folders first, each said once; a folder holding only a folder is one line with it; the
+    // torrent's own folder, which the heading above says, isn't said at all
+    expect(await lines()).toEqual(['Season 01', 'Subs', 'en.srt', 'e01.mkv', 'e02.mkv', 'Season 02', 'e01.mkv', 'Extras/Art/Covers', 'front.jpg', 'readme.txt'])
+    expect(await pane.getText()).not.toContain('show/')
+    await expect(pane).toHaveText(expect.stringContaining('3 of 3'))
+
+    // a folder's tick is all of it; the page asks for exactly those files
+    await box('Season 01').click()
+    const asked = await calls<{ selected: boolean[] }>('select_files')
+    expect(asked.at(-1)?.selected).toEqual([false, false, false, true, true, true])
+    // one file back inside it leaves the folder neither ticked nor clear
+    await box('e02.mkv').click()
+    expect(await box('Season 01').getProperty('indeterminate')).toBe(true)
+
+    // and a folder folds away, taking what's under it out of the list
+    await pane.$('button[aria-label="fold Season 01"]').click()
+    // (its rows slide shut first)
+    await browser.waitUntil(async () => (await lines()).length === 6)
+    expect(await lines()).toEqual(['Season 01', 'Season 02', 'e01.mkv', 'Extras/Art/Covers', 'front.jpg', 'readme.txt'])
 
     for (const size of SIZES) {
       await viewport(size)
