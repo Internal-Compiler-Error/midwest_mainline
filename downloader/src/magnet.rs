@@ -98,6 +98,23 @@ fn selects(ranges: &[RangeInclusive<usize>], index: usize) -> bool {
 }
 
 /// True if `s` looks like a magnet URI, so callers can accept either this or a file path.
+/// The magnet link of a torrent that's known: the hash it goes by (both, for a hybrid), its
+/// name, `trackers` and its web seeds. Whoever opens it gets the rest from the swarm.
+pub fn magnet_of(torrent: &crate::torrent::Torrent, trackers: &[String]) -> String {
+    let encode = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let mut params = vec![];
+    if !torrent.v2_only() {
+        params.push(format!("xt=urn:btih:{}", torrent.info_hash));
+    }
+    if let Some(v2) = &torrent.v2 {
+        params.push(format!("xt=urn:btmh:1220{}", hex::encode(v2.info_hash)));
+    }
+    params.push(format!("dn={}", encode(&torrent.name)));
+    params.extend(trackers.iter().map(|tracker| format!("tr={}", encode(tracker))));
+    params.extend(torrent.web_seeds.iter().map(|seed| format!("ws={}", encode(seed))));
+    format!("magnet:?{}", params.join("&"))
+}
+
 pub fn is_magnet_uri(s: &str) -> bool {
     s.trim_start().to_ascii_lowercase().starts_with("magnet:")
 }

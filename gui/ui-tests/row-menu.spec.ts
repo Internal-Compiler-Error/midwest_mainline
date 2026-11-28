@@ -16,7 +16,7 @@ describe("a torrent's right-click menu", () => {
     await $('[role="menu"]').waitForDisplayed()
     const offered = await items()
     expect(offered[0]).toBe('Pause')
-    expect(offered.slice(2)).toEqual(['Move to…', 'Check files again', 'Remove, keep files', 'Remove and delete files'])
+    expect(offered.slice(2)).toEqual(['Move to…', 'Check files again', 'Copy magnet link', 'Remove, keep files', 'Remove and delete files'])
     await $('[role="menuitem"]*=Pause').click()
     expect(await calls('pause_torrent')).toEqual([{ id: 1 }])
 
@@ -32,6 +32,29 @@ describe("a torrent's right-click menu", () => {
     await row('stopped.iso').click({ button: 'right' })
     await $('[role="menuitem"]*=Check files again').click()
     expect(await calls('recheck_torrent')).toEqual([{ id: 2 }])
+
+    // its magnet link goes to the clipboard, which a test can't read: what's written is kept
+    await browser.execute(() => {
+      const page = window as unknown as { copied: string[] }
+      page.copied = []
+      navigator.clipboard.writeText = async (text) => void page.copied.push(text)
+    })
+    await row('stopped.iso').click({ button: 'right' })
+    await $('[role="menuitem"]*=Copy magnet link').click()
+    await browser.waitUntil(async () => (await browser.execute(() => (window as unknown as { copied: string[] }).copied.length)) > 0)
+    expect(await browser.execute(() => (window as unknown as { copied: string[] }).copied)).toEqual([
+      `magnet:?xt=urn:btih:${torrents[1].info_hash}&dn=stopped.iso`,
+    ])
+
+    // a private torrent has none to give: the item is there, and can't be chosen
+    await browser.keys('Escape')
+    await browser.execute(() => {
+      ;(window.__backend.state.torrents[0] as { private: boolean }).private = true
+    })
+    await browser.pause(1200)
+    await row('running.iso').click({ button: 'right' })
+    await expect($('[role="menuitem"]*=Copy magnet link')).toHaveAttribute('aria-disabled', 'true')
+    await browser.keys('Escape')
 
     await row('running.iso').click({ button: 'right' })
     await $('[role="menuitem"]*=Remove, keep files').click()

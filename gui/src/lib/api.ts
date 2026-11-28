@@ -192,6 +192,8 @@ export const setFilePriorities = (id: TorrentId, priorities: FilePriority[]) =>
   invoke<void>('set_file_priorities', { id, priorities })
 export const unpauseTorrent = (id: TorrentId) => invoke<void>('unpause_torrent', { id })
 export const recheckTorrent = (id: TorrentId) => invoke<void>('recheck_torrent', { id })
+/** its magnet link, with the trackers it has now; null until the torrent is known */
+export const magnetLink = (id: TorrentId) => invoke<string | null>('magnet_link', { id })
 /** moves its files to the folder `to` and carries on from there; resolves once they're there,
  * and rejects with a sentence for the user when they couldn't be (the torrent is then where it was) */
 export const moveTorrent = (id: TorrentId, to: string) => invoke<void>('move_torrent', { id, to })

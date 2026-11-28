@@ -145,6 +145,12 @@ fn reannounce(app: State<App>, id: TorrentId, tracker: Option<String>) -> Result
         .map_err(|e| e.to_string())
 }
 
+/// A torrent's magnet link, once the torrent is known
+#[tauri::command(async)]
+fn magnet_link(app: State<App>, id: TorrentId) -> Option<String> {
+    app.control.magnet(id)
+}
+
 #[tauri::command(async)]
 fn resumable(app: State<App>) -> Vec<ResumeSummary> {
     app.control.resumable()
@@ -332,6 +338,7 @@ fn main() {
             pause_torrent,
             unpause_torrent,
             recheck_torrent,
+            magnet_link,
             move_torrent,
             set_sequential,
             set_super_seed,

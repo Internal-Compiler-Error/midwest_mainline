@@ -73,6 +73,10 @@ export function install(initial: string, opening: string) {
     pause_torrent: () => null,
     unpause_torrent: () => null,
     recheck_torrent: () => null,
+    magnet_link: ({ id }) => {
+      const torrent = state.torrents.find((t: { id: number }) => t.id === id)
+      return torrent && 'info_hash' in torrent && !torrent.private ? `magnet:?xt=urn:btih:${torrent.info_hash}&dn=${encodeURIComponent(torrent.name)}` : null
+    },
     move_torrent: () => {
       // as Tauri rejects, with the command's error as it is
       if (state.moveFails) throw state.moveFails

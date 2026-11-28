@@ -152,6 +152,14 @@
     }
   }
 
+  /// Puts a torrent's magnet link on the clipboard: its own once it's known, and until then
+  /// the link it was added by, if it was added by one.
+  async function copyMagnet(id: TorrentId) {
+    const t = torrents.find((t) => t.id === id)
+    const link = (await api.magnetLink(id)) ?? (t && 'source' in t && api.isMagnetUri(t.source) ? t.source : null)
+    if (link) await navigator.clipboard.writeText(link)
+  }
+
   function reveal(id: TorrentId) {
     const t = torrents.find((t) => t.id === id)
     if (t && isKnown(t)) {
@@ -315,6 +323,7 @@
             onrecheck={api.recheckTorrent}
             onmove={move}
             onreveal={reveal}
+            oncopymagnet={copyMagnet}
             onremove={remove}
           />
         {/if}

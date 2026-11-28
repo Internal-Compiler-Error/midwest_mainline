@@ -46,7 +46,7 @@
   import Play from '@lucide/svelte/icons/play'
   import { Button } from '$lib/components/ui/button'
   import * as ContextMenu from '$lib/components/ui/context-menu'
-  import { sourceName, type TorrentId } from './api'
+  import { isMagnetUri, sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
   import { REVEAL, humanBytes, rate, wait } from './format'
   import Flip from './Flip.svelte'
@@ -62,6 +62,7 @@
     onrecheck,
     onmove,
     onreveal,
+    oncopymagnet,
     onremove,
   }: {
     torrents: TorrentRow[]
@@ -73,6 +74,8 @@
     /** asks where to, then moves its files there */
     onmove: (id: TorrentId) => void
     onreveal: (id: TorrentId) => void
+    /** puts its magnet link on the clipboard */
+    oncopymagnet: (id: TorrentId) => void
     onremove: (id: TorrentId, deleteFiles: boolean) => void
   } = $props()
 
@@ -134,6 +137,17 @@
       <ContextMenu.Item onclick={() => onreveal(t.id)}>{REVEAL}</ContextMenu.Item>
       <ContextMenu.Item onclick={() => onmove(t.id)}>Move to…</ContextMenu.Item>
       <ContextMenu.Item onclick={() => onrecheck(t.id)}>Check files again</ContextMenu.Item>
+      <!-- a private torrent has no magnet link: the link couldn't say it's private, and would
+           carry its owner's tracker URL -->
+      <ContextMenu.Item
+        disabled={t.private}
+        title={t.private ? "A private torrent has no magnet link: the link can't say it's private, and would give away your tracker address." : undefined}
+        onclick={() => oncopymagnet(t.id)}>Copy magnet link</ContextMenu.Item
+      >
+      <ContextMenu.Separator />
+    {:else if 'source' in t && isMagnetUri(t.source)}
+      <!-- not known yet, but the link it was added by is one already -->
+      <ContextMenu.Item onclick={() => oncopymagnet(t.id)}>Copy magnet link</ContextMenu.Item>
       <ContextMenu.Separator />
     {/if}
     <ContextMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</ContextMenu.Item>

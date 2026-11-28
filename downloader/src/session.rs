@@ -2339,6 +2339,20 @@ impl Session {
         }
     }
 
+    /// The magnet link of a torrent that's known, with its trackers as they are now; `None`
+    /// for one that isn't known yet, or isn't there.
+    ///
+    /// A private torrent has none (BEP 27). That it's private is said in its metadata, which
+    /// a magnet link is the lack of: whoever opened one would ask the DHT and any peer for the
+    /// hash before learning they mustn't, and the link would hand on the owner's own tracker
+    /// URL, passkey and all.
+    pub fn magnet(&self, id: TorrentId) -> Option<String> {
+        let entry = self.torrents.get(&id)?;
+        let phase = entry.phase.borrow();
+        let torrent = phase.torrent().filter(|torrent| !torrent.private)?;
+        Some(crate::magnet::magnet_of(torrent, &entry.trackers.borrow()))
+    }
+
     /// Downloads only the selected files from now on: one flag per file in the order
     /// `Progress::files` lists them. Pieces shared with a selected file are still fetched.
     pub fn select_files(&mut self, id: TorrentId, selected: Vec<bool>) {
@@ -3602,6 +3616,36 @@ mod test {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A known torrent's magnet link opens as that torrent: its hash, its name, and the
+    /// trackers it has now.
+    #[test]
+    fn a_torrents_magnet_link_names_it_and_its_trackers() {
+        let dir = scratch("magnet");
+        let torrent_file = write_torrent_file(&dir);
+        let torrent = crate::parse_torrent(&std::fs::read(&torrent_file).unwrap()).unwrap();
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
+        session
+            .add_tracker(id, "udp://added.example.org:1337/announce")
+            .unwrap();
+        let listed = |session: &Session| {
+            let link = crate::parse_magnet(&session.magnet(id).unwrap()).unwrap();
+            assert_eq!(link.info_hash, torrent.info_hash);
+            assert_eq!(link.display_name.as_deref(), Some(torrent.name.as_str()));
+            link.trackers
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !listed(&session).iter().any(|t| t.contains("added.example.org")) {
+            assert!(Instant::now() < deadline, "the added tracker never reached the link");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(listed(&session).len(), torrent.all_trackers().len() + 1);
+        assert_eq!(session.magnet(id + 1), None);
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The peers a torrent had are kept when it's paused: shown as they were, written to the
     /// resume file, and dialled first when it runs again, in this session or the next.
     #[test]
@@ -4309,6 +4353,7 @@ mod test {
             id,
             |s| matches!(s, Some(TorrentState::Downloading(p)) if p.private),
         );
+        assert_eq!(session.magnet(id), None, "and has no magnet link to give");
 
         assert_eq!(
             session.add_tracker(id, "http://127.0.0.2:1/announce"),

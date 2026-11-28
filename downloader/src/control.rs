@@ -138,6 +138,10 @@ impl Control {
         self.session().remove_tracker(id, url);
     }
 
+    pub fn magnet(&self, id: TorrentId) -> Option<String> {
+        self.session().magnet(id)
+    }
+
     /// One tracker, or with none every one.
     pub fn reannounce(&self, id: TorrentId, tracker: Option<&str>) -> Result<(), TrackerRefusal> {
         self.session().reannounce(id, tracker)
