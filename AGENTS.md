@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues live in GitHub Issues on Internal-Compiler-Error/midwest_mainline (via `gh`). See `docs/agents/issue-tracker.md`.
+Issues live in Linear, team `MID`, project `midwest_mainline` (via the Linear MCP tools), not GitHub Issues. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
