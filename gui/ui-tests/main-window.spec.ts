@@ -121,13 +121,18 @@ describe('the main window', () => {
     // the column's edge follows the pointer, and the arrow keys
     const column = header('Source').parentElement()
     const edge = column.$('[role="separator"]')
-    const width = async () => Math.round((await column.getSize()).width)
+    const width = async () => (await column.getSize()).width
+    const set = async () => Number(await edge.getAttribute('aria-valuenow'))
     const before = await width()
     await edge.dragAndDrop({ x: -120, y: 0 })
-    expect(await width()).toBe(before - 120)
-    await edge.click()
+    expect(Math.abs((await width()) - (before - 120))).toBeLessThan(1.5)
+    // the columns share the room the window has to spare, so the table still ends where it did
+    const table = await $(`${panel} table`).getSize()
+    const container = await $(`${panel} table`).parentElement().getSize()
+    expect(Math.abs(table.width - container.width)).toBeLessThan(1.5)
+    const dragged = await set()
     await browser.keys(['ArrowRight', 'ArrowRight'])
-    expect(await width()).toBe(before - 100)
+    expect(await set()).toBeCloseTo(dragged + 20, 5)
 
     for (const size of SIZES) {
       await viewport(size)

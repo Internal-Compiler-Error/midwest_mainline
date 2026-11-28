@@ -95,6 +95,13 @@
 
   let resizing = $state<string | null>(null)
 
+  /// the room there is for the table
+  let room = $state(0)
+  let width = $derived(columns.reduce((sum, c) => sum + c.width, 0))
+  /// The columns share whatever room is left over, each in proportion to its width, so the
+  /// table always reaches the right edge; once they need more than there is, it scrolls.
+  let stretch = $derived(width > 0 ? Math.max(1, room / width) : 1)
+
   function resize(e: PointerEvent, col: Column<T>) {
     e.preventDefault()
     e.stopPropagation()
@@ -103,7 +110,27 @@
     resizing = col.key
     const startX = e.clientX
     const startWidth = col.width
-    const move = (m: PointerEvent) => (col.width = Math.max(MIN_WIDTH, startWidth + m.clientX - startX))
+    const startStretch = stretch
+    const index = columns.indexOf(col)
+    const before = columns.slice(0, index).reduce((sum, c) => sum + c.width, 0)
+    const others = width - startWidth
+    const startEdge = (before + startWidth) * startStretch
+    // The width that puts the column's edge under the pointer. While the columns are
+    // stretched, widening one takes room from all the others, so the edge moves by less
+    // than the width does: with the edge at x, room * (before + w) / (others + w) = x.
+    const move = (m: PointerEvent) => {
+      const dx = m.clientX - startX
+      const x = startEdge + dx
+      let w = x - before
+      if (index === columns.length - 1) {
+        // the last one's edge is the table's, which stays put while there's room to spare
+        w = startWidth + dx / startStretch
+      } else if (x < room) {
+        const stretched = (x * others - room * before) / (room - x)
+        if (others + stretched < room) w = stretched
+      }
+      col.width = Math.max(MIN_WIDTH, w)
+    }
     const stop = () => {
       resizing = null
       window.removeEventListener('pointermove', move)
@@ -119,19 +146,17 @@
     e.preventDefault()
     col.width = Math.max(MIN_WIDTH, col.width + by * (e.shiftKey ? 40 : 10))
   }
-
-  let width = $derived(columns.reduce((sum, c) => sum + c.width, 0))
 </script>
 
-<!-- fixed layout with explicit widths: the columns are exactly as wide as set, and values
-     coming and going never shift the rest of the row -->
-<Table.Root class={['table-fixed', className]} style="width: {width}px; min-width: 100%">
+<!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
+<div bind:clientWidth={room}>
+<Table.Root class={['table-fixed', className]} style="width: {width * stretch}px">
   <Table.Header>
     <Table.Row>
       {#each columns as col (col.key)}
         <Table.Head
           class={['relative select-none', col.right && 'text-right']}
-          style="width: {col.width}px"
+          style="width: {col.width * stretch}px"
           title={col.title}
           aria-sort={sortKey !== col.key ? undefined : descending ? 'descending' : 'ascending'}
         >
@@ -160,9 +185,6 @@
           ></span>
         </Table.Head>
       {/each}
-      <!-- takes whatever room the columns leave, so each stays as wide as it was dragged to
-           and its edge follows the pointer -->
-      <Table.Head aria-hidden="true" class="p-0"></Table.Head>
     </Table.Row>
   </Table.Header>
   <Table.Body>
@@ -171,8 +193,8 @@
         {#each columns as col (col.key)}
           <Table.Cell class={[col.right && 'text-right tabular-nums', col.class]}>{@render cell(row, col)}</Table.Cell>
         {/each}
-        <Table.Cell aria-hidden="true" class="p-0"></Table.Cell>
       </Table.Row>
     {/each}
   </Table.Body>
 </Table.Root>
+</div>
