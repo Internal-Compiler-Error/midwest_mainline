@@ -3097,6 +3097,7 @@ mod json {
             TrackerState::Pending => ("pending", None),
             TrackerState::Working => ("working", None),
             TrackerState::Failed(why) => ("failed", Some(why)),
+            TrackerState::Refused(why) => ("refused", Some(why)),
         };
         let mut map = s.serialize_map(Some(2))?;
         map.serialize_entry("state", name)?;
@@ -3217,13 +3218,22 @@ mod test {
             (&"udp://t".into(), &serde_json::json!({"kind": "after", "secs": 42}))
         );
         assert_eq!(json(&Reannounce::Allowed), serde_json::json!({"kind": "allowed"}));
-        let working = json(&TrackerInfo {
+        let working_info = TrackerInfo {
             state: TrackerState::Working,
             ..tracker
-        });
+        };
+        let working = json(&working_info);
         assert_eq!(
             (&working["state"], &working["error"]),
             (&"working".into(), &serde_json::Value::Null)
+        );
+        let refused = json(&TrackerInfo {
+            state: TrackerState::Refused("not a tracker".into()),
+            ..working_info
+        });
+        assert_eq!(
+            (&refused["state"], &refused["error"]),
+            (&"refused".into(), &"not a tracker".into())
         );
         let feed = Feed {
             key: FeedKey {

@@ -31,7 +31,12 @@
   } = $props()
 
   const isDht = (t: Tracker) => t.url.startsWith('DHT')
-  const status = (t: Tracker) => (t.state === 'failed' ? (t.error ?? 'failed') : t.state === 'working' ? 'working' : 'waiting')
+  const status = (t: Tracker) => {
+    if (t.state === 'failed') return t.error ?? 'failed'
+    // BEP 31's `retry in: never`
+    if (t.state === 'refused') return t.error ? `told never to retry: ${t.error}` : 'told never to retry'
+    return t.state === 'working' ? 'working' : 'waiting'
+  }
   const count = (n: number | null) => (n === null ? '' : n.toLocaleString('en-US'))
   /** a tracker by its host, which is what tells trackers apart at a glance */
   const host = (tracker: string) => {
@@ -133,7 +138,7 @@
         <span title={tracker.url}>{tracker.url}</span>
       {:else if col.key === 'status'}
         <span
-          class={[tracker.state === 'pending' && 'text-muted-foreground', tracker.state === 'failed' && 'text-destructive']}
+          class={[tracker.state === 'pending' && 'text-muted-foreground', (tracker.state === 'failed' || tracker.state === 'refused') && 'text-destructive']}
           title={status(tracker)}>{status(tracker)}</span
         >
       {:else if col.key === 'peers'}

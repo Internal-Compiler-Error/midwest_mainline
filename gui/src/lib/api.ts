@@ -54,8 +54,9 @@ export interface Tracker {
   tracker: string | null
   /** whether it can be asked for an announce now; `after` it was announced to too recently */
   reannounce: { kind: 'allowed' } | { kind: 'after'; secs: number } | { kind: 'never' }
-  state: 'pending' | 'working' | 'failed'
-  /** what went wrong, for "failed" */
+  /** "refused": the tracker said never to announce to it again (BEP 31), and it isn't */
+  state: 'pending' | 'working' | 'failed' | 'refused'
+  /** what went wrong, for "failed"; the tracker's reason, for "refused" */
   error: string | null
   peers: number
   next_announce_secs: number | null
