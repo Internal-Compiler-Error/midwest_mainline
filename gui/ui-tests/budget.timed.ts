@@ -1,6 +1,7 @@
 // What the page may cost with a busy session behind it: many torrents, hundreds of peers on
 // the one that's shown, every figure moving at every poll. The limits are loose, to catch a
-// change of kind (everything drawn, everything kept) and not a change of degree.
+// change of kind (everything drawn, everything kept) and not a change of degree. Timed, so run
+// apart from the other specs and alone (`pnpm test:ui:timed`, see wdio.ui.conf.ts).
 import { open, trouble } from './backend'
 import { downloading, peer, state, tracker } from './fixtures'
 
@@ -68,8 +69,8 @@ describe('a busy session', () => {
       return { longest: Math.max(0, ...long), heading: document.querySelector('main h2')?.textContent }
     })
     expect(pause.heading).toBe('busy-too.iso')
-    // it was a second, and no frame at all would be the aim; a loaded machine running the
-    // suite four specs at a time is why this isn't tighter
+    // it was a second, and no frame at all would be the aim; a slow machine, though one with
+    // nothing else to run, is why this isn't tighter
     expect(pause.longest).toBeLessThan(400)
     // some 3,700 as it stands, a third of them the rates': a figure that rolls digit by digit
     // and has a line beside it is a dozen elements where a bare number is one
