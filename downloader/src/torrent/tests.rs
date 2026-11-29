@@ -118,6 +118,24 @@ fn multi_file_torrent(files: &[(i64, &str)], piece_length: i64, piece_hashes: us
     crate::metadata::build_torrent_file(&info, &[])
 }
 
+/// A file's edges are a piece's worth of bytes at each end, or a hundredth of it when that is
+/// more, and whichever pieces hold them: `a` ends 50 bytes into piece 10, so its last hundred
+/// bytes are in pieces 9 and 10. Padding and skipped files have none.
+#[test]
+fn edge_pieces_cover_each_selected_files_two_ends() {
+    let bytes = multi_file_torrent(&[(1050, "a"), (150, "pad"), (30_000, "c")], 100, 312);
+    let mut t = parse_torrent(&bytes).unwrap();
+    t.files[1].attr.pad = true;
+    let edges = |selected: &[bool]| t.edge_pieces(selected).iter_ones().collect::<Vec<_>>();
+    assert_eq!(edges(&[]), [0, 9, 10, 12, 13, 14, 309, 310, 311]);
+    assert_eq!(edges(&[true, true, false]), [0, 9, 10]);
+    assert_eq!(edges(&[false, true, true]), [12, 13, 14, 309, 310, 311]);
+
+    // a file no longer than its two edges is all edge
+    let t = parse_torrent(&single_file_torrent(250, 100)).unwrap();
+    assert_eq!(t.edge_pieces(&[]).count_ones(), 3);
+}
+
 #[test]
 fn lays_out_files_past_4_gib() {
     const MIB: u64 = 1 << 20;

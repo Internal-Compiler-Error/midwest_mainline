@@ -582,6 +582,7 @@
                 onselectfiles={(files) => api.selectFiles(shown.id, files)}
                 onpriorities={(priorities) => api.setFilePriorities(shown.id, priorities)}
                 onsequential={(on) => api.setSequential(shown.id, on)}
+                onedgesfirst={(on) => api.setEdgesFirst(shown.id, on)}
                 onsuperseed={(on) => api.setSuperSeed(shown.id, on)}
                 onaddtracker={(url) => api.addTracker(shown.id, url)}
                 onremovetracker={(tracker) => api.removeTracker(shown.id, tracker)}

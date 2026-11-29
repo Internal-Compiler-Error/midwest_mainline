@@ -41,9 +41,9 @@ impl TorrentSwarm {
         self.web_seeds.iter().position(|w| w.addr == addr)
     }
 
-    /// Where in `missing` a web seed's next run starts: the rarest piece of the highest
-    /// priority, ties going to the lowest so consecutive jobs read the files front to back;
-    /// the lowest of that priority when sequential.
+    /// Where in `missing` a web seed's next run starts: the rarest piece of the best
+    /// tier, ties going to the lowest so consecutive jobs read the files front to back;
+    /// the lowest of that tier when sequential.
     pub(super) fn pick_piece_for_web(&self) -> Option<usize> {
         (0..self.picker.missing.len())
             .filter(|&pos| self.verifiable(self.picker.missing[pos]))
@@ -61,17 +61,18 @@ impl TorrentSwarm {
         }
         let first_pos = self.pick_piece_for_web()?;
         let first = self.picker.missing[first_pos];
-        let priority = self.picker.priority[first as usize];
+        let tier = self.tier(first);
         let piece_size = self.torrent.piece_size as usize;
         let max_pieces = (self.web_seeds[seed].run_bytes() / piece_size).max(1);
-        // where each of the next pieces sits in `missing`, if it's there; a run for a file of
-        // some priority doesn't go on into one of a lower priority
+        // where each of the next pieces sits in `missing`, if it's there; a run doesn't go on
+        // into a lower tier: not from a high file into a normal one, nor from a file's first
+        // pieces into its middle while its last ones wait
         let mut next = vec![None; max_pieces - 1];
         for (pos, &piece) in self.picker.missing.iter().enumerate() {
             if piece > first
                 && ((piece - first) as usize) < max_pieces
                 && self.verifiable(piece)
-                && self.picker.priority[piece as usize] >= priority
+                && self.tier(piece) <= tier
             {
                 next[(piece - first - 1) as usize] = Some(pos);
             }
@@ -319,6 +320,22 @@ mod test {
         })
         .await
         .expect("the web seed shows up in the peer list");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A web seed fast enough to take the whole torrent in one run takes the first piece
+    /// alone when it and the last are a file's edges, then the last, and the middle after both.
+    #[tokio::test]
+    async fn a_web_seeds_run_stops_where_a_files_edge_does() {
+        let url = web_seed(content()).await;
+        let (mut swarm, _handle, path) = swarm_with_web_seeds("webseed-edges", false, Default::default(), vec![url]);
+        swarm.web_seeds[0].stats.rx_rate = 1e9;
+        swarm.picker.edge = bitbox![u8, Msb0; 1, 0, 1];
+        let mut left = vec![];
+        while swarm.assign_web_run(0).is_some() {
+            left.push(swarm.picker.missing.clone());
+        }
+        assert_eq!(left, [vec![2, 1], vec![1], vec![]]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

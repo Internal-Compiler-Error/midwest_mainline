@@ -173,6 +173,10 @@ impl Control {
         self.session().set_sequential(id, on);
     }
 
+    pub fn set_edges_first(&self, id: TorrentId, on: bool) {
+        self.session().set_edges_first(id, on);
+    }
+
     pub fn set_super_seed(&self, id: TorrentId, on: bool) {
         self.session().set_super_seed(id, on);
     }

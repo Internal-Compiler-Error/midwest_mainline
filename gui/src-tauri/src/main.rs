@@ -128,6 +128,11 @@ fn set_sequential(app: State<App>, id: TorrentId, on: bool) {
 }
 
 #[tauri::command(async)]
+fn set_edges_first(app: State<App>, id: TorrentId, on: bool) {
+    app.control.set_edges_first(id, on);
+}
+
+#[tauri::command(async)]
 fn set_super_seed(app: State<App>, id: TorrentId, on: bool) {
     app.control.set_super_seed(id, on);
 }
@@ -394,6 +399,7 @@ fn main() {
             remove_category,
             move_torrent,
             set_sequential,
+            set_edges_first,
             set_super_seed,
             select_files,
             set_file_priorities,

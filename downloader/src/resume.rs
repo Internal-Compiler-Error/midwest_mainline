@@ -75,6 +75,8 @@ pub struct ResumeData {
 pub struct Modes {
     /// pieces are fetched in order rather than rarest first
     pub sequential: bool,
+    /// each file's first and last pieces are fetched before the rest of it
+    pub edges_first: bool,
     /// BEP 16: seeding shows peers a piece at a time
     pub super_seed: bool,
 }
@@ -140,6 +142,7 @@ impl ResumeData {
         if let Some(category) = &self.labels.category {
             dict.bytes(b"category", category.as_bytes());
         }
+        dict.flag(b"edges first", self.modes.edges_first);
         dict.raw(b"info", &self.raw_info);
         dict.flag(b"paused", self.paused);
         for (key, v4) in [(b"peers".as_slice(), true), (b"peers6", false)] {
@@ -212,6 +215,7 @@ impl ResumeData {
         let ratio_reached = paused && flag(b"ratio reached");
         let modes = Modes {
             sequential: flag(b"sequential"),
+            edges_first: flag(b"edges first"),
             super_seed: flag(b"super seed"),
         };
         let uploaded = match dict.remove(b"uploaded".as_slice()) {

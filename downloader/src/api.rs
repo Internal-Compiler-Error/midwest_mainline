@@ -394,6 +394,7 @@ struct Change {
     selected: Option<Vec<bool>>,
     priorities: Option<Vec<FilePriority>>,
     sequential: Option<bool>,
+    edges_first: Option<bool>,
     super_seed: Option<bool>,
     /// `null` takes it out of its category, which leaving the field out doesn't
     #[serde(default, deserialize_with = "given")]
@@ -430,6 +431,9 @@ async fn change(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<R
         }
         if let Some(on) = change.sequential {
             c.set_sequential(id, on);
+        }
+        if let Some(on) = change.edges_first {
+            c.set_edges_first(id, on);
         }
         if let Some(on) = change.super_seed {
             c.set_super_seed(id, on);

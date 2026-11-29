@@ -133,6 +133,7 @@ export function downloading(id: number, name: string, over: Partial<Running> = {
     upload_bps: 345_678,
     peers: [],
     sequential: false,
+    edges_first: false,
     super_seed: false,
     private: false,
     trackers: [],

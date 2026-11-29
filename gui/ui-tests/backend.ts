@@ -119,6 +119,7 @@ export function install(initial: string, opening: string) {
     select_files: () => null,
     set_file_priorities: () => null,
     set_sequential: () => null,
+    set_edges_first: () => null,
     set_super_seed: () => null,
     // as the session does: refused with the sentence the page shows
     add_tracker: ({ id, url }) => {

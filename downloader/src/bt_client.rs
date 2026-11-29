@@ -219,6 +219,14 @@ impl BtClient {
         }
     }
 
+    /// Fetches the first and last pieces of each of a torrent's files before the rest.
+    /// Unknown torrents are ignored.
+    pub fn set_edges_first(&self, info_hash: &InfoHash, on: bool) {
+        if let Some(handle) = self.swarm(info_hash) {
+            tokio::spawn(async move { handle.set_edges_first(on).await });
+        }
+    }
+
     /// BEP 16 super-seeding: while the torrent is complete, each newly connected peer is
     /// shown one piece at a time. Unknown torrents are ignored.
     pub fn set_super_seed(&self, info_hash: &InfoHash, on: bool) {
