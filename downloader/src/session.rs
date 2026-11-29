@@ -15,6 +15,7 @@ use crate::dht::{Dht, DhtWatch};
 use crate::eta::{Pace, TimeLeft};
 use crate::events::{Event, EventBus, Events};
 use crate::feed::{Feed, FeedKey, Found};
+use crate::labels::{Category, CategoryInfo, Labels};
 use crate::net::{InterfaceStatus, Net};
 use crate::peer::PeerSnapshot;
 use crate::portmap::MappingState;
@@ -343,6 +344,7 @@ struct Resolved {
     /// bytes uploaded in earlier sessions
     uploaded: u64,
     modes: Modes,
+    labels: Labels,
     /// BEP 46: the key it follows
     feed: Option<Feed>,
 }
@@ -362,6 +364,7 @@ impl Resolved {
             peers,
             uploaded: 0,
             modes: Modes::default(),
+            labels: Labels::default(),
             feed: None,
         }
     }
@@ -382,6 +385,9 @@ impl Resolved {
             }
             Switch::Sequential(on) => self.modes.sequential = on,
             Switch::SuperSeed(on) => self.modes.super_seed = on,
+            Switch::Category(_) | Switch::Tags(_) | Switch::DropCategory(_) => {
+                switch.label(&mut self.labels);
+            }
             Switch::AddTracker(_) | Switch::RemoveTracker(_) => {
                 let mut trackers = self.torrent.all_trackers();
                 if switch.edit(&mut trackers) {
@@ -410,6 +416,7 @@ impl Resolved {
             peers: data.peers,
             uploaded: data.uploaded,
             modes: data.modes,
+            labels: data.labels,
             feed: data.feed,
         })
     }
@@ -478,6 +485,10 @@ enum Switch {
     Priorities(Vec<FilePriority>),
     Sequential(bool),
     SuperSeed(bool),
+    Category(Option<String>),
+    Tags(BTreeSet<String>),
+    /// out of this category, if it's in it: the category is being deleted
+    DropCategory(String),
     AddTracker(String),
     /// every listed URL that names this tracker
     RemoveTracker(String),
@@ -500,6 +511,8 @@ struct Controls {
     modes: watch::Sender<Modes>,
     /// the tracker list, read by the resume saver and the session's entry
     trackers: watch::Sender<Vec<String>>,
+    /// the category and tags, read by those two as well
+    labels: watch::Sender<Labels>,
 }
 
 impl Controls {
@@ -530,7 +543,11 @@ impl Controls {
                 Switch::Priorities(priorities) => client.set_file_priorities(info_hash, priorities.clone()),
                 Switch::Sequential(on) => client.set_sequential(info_hash, *on),
                 Switch::SuperSeed(on) => client.set_super_seed(info_hash, *on),
-                Switch::AddTracker(_) | Switch::RemoveTracker(_) => {}
+                Switch::Category(_)
+                | Switch::Tags(_)
+                | Switch::DropCategory(_)
+                | Switch::AddTracker(_)
+                | Switch::RemoveTracker(_) => {}
             }
         }
         match switch {
@@ -542,6 +559,7 @@ impl Controls {
             }
             Switch::Sequential(on) => self.modes.send_modify(|m| m.sequential = on),
             Switch::SuperSeed(on) => self.modes.send_modify(|m| m.super_seed = on),
+            Switch::Category(_) | Switch::Tags(_) | Switch::DropCategory(_) => self.label(&switch),
             Switch::AddTracker(_) | Switch::RemoveTracker(_) => {
                 if self.trackers.send_if_modified(|trackers| switch.edit(trackers))
                     && let Some((client, info_hash)) = running
@@ -553,7 +571,27 @@ impl Controls {
     }
 }
 
+impl Controls {
+    /// Shows a change of category or tags; other switches show nothing here.
+    fn label(&self, switch: &Switch) {
+        self.labels.send_if_modified(|labels| switch.label(labels));
+    }
+}
+
 impl Switch {
+    /// Applies a change of category or tags to `labels`; whether that changed anything.
+    /// Other switches change nothing there.
+    fn label(&self, labels: &mut Labels) -> bool {
+        let before = labels.clone();
+        match self {
+            Switch::Category(category) => labels.category = category.clone(),
+            Switch::Tags(tags) => labels.tags = tags.clone(),
+            Switch::DropCategory(name) if labels.category.as_ref() == Some(name) => labels.category = None,
+            _ => {}
+        }
+        *labels != before
+    }
+
     /// Applies a tracker edit to `trackers`; whether that changed anything. Other switches
     /// change nothing there.
     fn edit(&self, trackers: &mut Vec<String>) -> bool {
@@ -635,6 +673,7 @@ struct FeedUpdate {
     selected: Vec<bool>,
     priorities: Vec<FilePriority>,
     modes: Modes,
+    labels: Labels,
     /// told whether the update took over; dropped untold if it never resolved, for the
     /// predecessor to follow on
     taken: tokio::sync::oneshot::Sender<bool>,
@@ -807,7 +846,11 @@ impl TorrentTask {
                     Command::Act(Action::Remove { .. } | Action::Shutdown) => return,
                     Command::Act(Action::Pause) => pause_asked = Some(true),
                     Command::Act(Action::Unpause) => pause_asked = Some(false),
-                    Command::Set(switch) => switched.push(switch),
+                    Command::Set(switch) => {
+                        // a category shows at once, on a magnet that may be a while yet
+                        self.controls.label(&switch);
+                        switched.push(switch);
+                    }
                     Command::Act(Action::Move { reply, .. }) => {
                         refuse_move(reply, "It can be moved once its files are known.")
                     }
@@ -822,6 +865,7 @@ impl TorrentTask {
                 resolved.paused = pause.then_some(PauseReason::User);
             }
             switched.into_iter().for_each(|switch| resolved.switch(switch));
+            self.controls.labels.send_replace(resolved.labels.clone());
             resolved
         });
 
@@ -849,7 +893,10 @@ impl TorrentTask {
                         break;
                     }
                     Command::Act(Action::Remove { .. } | Action::Shutdown) => return,
-                    Command::Set(switch) => found.switch(switch),
+                    Command::Set(switch) => {
+                        found.switch(switch);
+                        self.controls.labels.send_replace(found.labels.clone());
+                    }
                     Command::Act(Action::Move { reply, .. }) => {
                         refuse_move(reply, "Nothing is on disk yet; where it goes is chosen as it starts.")
                     }
@@ -937,6 +984,7 @@ impl TorrentTask {
             priorities,
             uploaded,
             modes,
+            labels,
             feed,
         } = resolved;
         let torrent = Arc::new(torrent);
@@ -957,6 +1005,7 @@ impl TorrentTask {
         self.controls.selected.send_replace(selected);
         self.controls.priorities.send_replace(priorities);
         self.controls.modes.send_replace(modes);
+        self.controls.labels.send_replace(labels);
         self.controls.trackers.send_replace(torrent.all_trackers());
         self.uploaded_before = uploaded;
         self.last_peers = peers.iter().copied().map(PeerSnapshot::of_address).collect();
@@ -1063,6 +1112,7 @@ impl TorrentTask {
             feed: self.feed.subscribe(),
             trackers: self.controls.trackers.subscribe(),
             peers: self.last_peers.iter().map(|peer| peer.addr).collect(),
+            labels: self.controls.labels.subscribe(),
         }
     }
 
@@ -1351,7 +1401,7 @@ impl TorrentTask {
         // held while something wanted is missing, so seeding never counts
         let mut slot = match self.wanted_missing(torrent, verified) {
             false => None,
-            true => match self.wait_for_slot(torrent, root, verified).await {
+            true => match self.wait_for_slot(torrent, root, verified, !*resumed).await {
                 Ok(permit) => permit,
                 Err(action) => return Ok((action, None)),
             },
@@ -1516,13 +1566,20 @@ impl TorrentTask {
         wanted.iter_ones().any(|piece| !verified[piece])
     }
 
-    /// Waits for an active-download slot, showing the torrent as queued meanwhile. `None` if
-    /// a selection change leaves nothing to download, for it to seed without one.
+    /// Waits for an active-download slot, showing the torrent as queued meanwhile and keeping
+    /// its resume file up to date with the switches: a torrent can wait a long while, and
+    /// one that has never run would otherwise be gone at the next start. `None` if a
+    /// selection change leaves nothing to download, for it to seed without one.
+    ///
+    /// `new` is a torrent the session hasn't had before: its root is made, so that the next
+    /// start finds the folder there with nothing in it yet rather than a drive that isn't
+    /// mounted.
     async fn wait_for_slot(
         &mut self,
         torrent: &Arc<Torrent>,
         root: &Path,
         verified: &BitBox<u8, Msb0>,
+        new: bool,
     ) -> Result<Option<SlotPermit>, Action> {
         let slots = self.slots.clone();
         let acquire = slots.acquire();
@@ -1540,6 +1597,17 @@ impl TorrentTask {
                 shown: self.shown(torrent, root),
                 stats: TorrentSwarmStats::for_verified(torrent, verified.clone(), wanted),
             });
+            // only one that does wait: with a slot free it runs at once, and running is what
+            // writes its file
+            tokio::select! {
+                biased;
+                permit = &mut acquire => return Ok(Some(permit)),
+                _ = std::future::ready(()) => {}
+            }
+            if new && let Err(e) = tokio::fs::create_dir_all(root).await {
+                tracing::warn!("couldn't make {}: {e}", root.display());
+            }
+            self.save_stopped(torrent, root, verified, None).await;
             tokio::select! {
                 permit = &mut acquire => return Ok(Some(permit)),
                 action = self.controls.next(None) => match action {
@@ -1564,10 +1632,11 @@ impl TorrentTask {
             self.bus.clone(),
         );
         let (torrent, root) = (torrent.clone(), root.to_path_buf());
-        let (selected, priorities, modes) = (
+        let (selected, priorities, modes, labels) = (
             self.controls.selected.subscribe(),
             self.controls.priorities.subscribe(),
             self.controls.modes.subscribe(),
+            self.controls.labels.subscribe(),
         );
         let follow = async move {
             let set = {
@@ -1599,6 +1668,7 @@ impl TorrentTask {
                     selected: selected.borrow().clone(),
                     priorities: priorities.borrow().clone(),
                     modes: *modes.borrow(),
+                    labels: labels.borrow().clone(),
                     taken: taken_tx,
                 });
                 let name = torrent.name.clone();
@@ -1839,6 +1909,7 @@ struct Entry {
     phase: watch::Receiver<Phase>,
     /// the torrent's tracker list, once it's known
     trackers: watch::Receiver<Vec<String>>,
+    labels: watch::Receiver<Labels>,
     commands: mpsc::UnboundedSender<Command>,
     rates: Rates,
     /// how the download has gone lately, for `Progress::time_left`
@@ -2068,6 +2139,7 @@ impl Session {
         if let Some(client) = &settings.client {
             client.check().map_err(anyhow::Error::msg)?;
         }
+        settings.check_categories().map_err(anyhow::Error::msg)?;
         settings.save(&self.data_dir)?;
         let restart = settings.restart_needed(&self.settings.borrow());
         self.slots.set_limit(slot_count(&settings));
@@ -2214,6 +2286,7 @@ impl Session {
             selected,
             priorities,
             modes,
+            labels,
             taken,
         } = update;
         let supersede = move |seq| {
@@ -2259,6 +2332,7 @@ impl Session {
                     selected: carried(&previous, &selected, &torrent, true),
                     priorities: carried(&previous, &priorities, &torrent, FilePriority::Normal),
                     modes,
+                    labels,
                     feed: Some(feed),
                     ..Resolved::new(Loaded { torrent, peers }, root)
                 })
@@ -2420,6 +2494,76 @@ impl Session {
         self.command(id, Command::Set(Switch::SuperSeed(on)));
     }
 
+    /// Puts a torrent in a category, or with `None` in none, whatever the torrent is doing;
+    /// kept in its resume file. Any name will do (see `labels::name` for what a name is):
+    /// `Settings::categories` gives the ones with a folder of their own, which is where a
+    /// torrent *added* with the category goes by default. This moves nothing. An error is a
+    /// sentence for the user, about the name; unknown ids are ignored.
+    pub fn set_category(&mut self, id: TorrentId, category: Option<&str>) -> Result<(), String> {
+        let category = category.map(crate::labels::name).transpose()?;
+        self.command(id, Command::Set(Switch::Category(category)));
+        Ok(())
+    }
+
+    /// Replaces a torrent's tags: any number of names, each kept once. Kept in its resume
+    /// file. An error is a sentence for the user, about a name.
+    pub fn set_tags<S: AsRef<str>>(&mut self, id: TorrentId, tags: impl IntoIterator<Item = S>) -> Result<(), String> {
+        let tags = crate::labels::names(tags)?;
+        self.command(id, Command::Set(Switch::Tags(tags)));
+        Ok(())
+    }
+
+    /// A torrent's category and tags; as they were asked for last, a moment before its
+    /// resume file has them.
+    pub fn labels(&self, id: TorrentId) -> Option<Labels> {
+        self.torrents.get(&id).map(|entry| entry.labels.borrow().clone())
+    }
+
+    /// Every category there is: the ones the settings define, and any other a torrent has,
+    /// by name.
+    pub fn categories(&self) -> Vec<CategoryInfo> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for entry in self.torrents.values() {
+            if let Some(category) = &entry.labels.borrow().category {
+                *counts.entry(category.clone()).or_default() += 1;
+            }
+        }
+        let settings = self.settings.borrow();
+        let names: BTreeSet<&String> = settings.categories.keys().chain(counts.keys()).collect();
+        names
+            .into_iter()
+            .map(|name| CategoryInfo {
+                name: name.clone(),
+                dir: settings.categories.get(name).and_then(|category| category.dir.clone()),
+                torrents: counts.get(name).copied().unwrap_or(0),
+            })
+            .collect()
+    }
+
+    /// Defines a category, or changes the folder of one: `dir` is where torrents added with
+    /// it go by default, `None` for the download directory. Saved with the settings.
+    pub fn define_category(&mut self, name: &str, dir: Option<PathBuf>) -> anyhow::Result<()> {
+        let name = crate::labels::name(name).map_err(anyhow::Error::msg)?;
+        let mut settings = self.settings();
+        settings.categories.insert(name, Category { dir });
+        self.update_settings(settings).map(|_| ())
+    }
+
+    /// Deletes a category: out of the settings, and every torrent in it is in none from
+    /// then on. Their files stay where they are.
+    pub fn remove_category(&mut self, name: &str) -> anyhow::Result<()> {
+        let mut settings = self.settings();
+        if settings.categories.remove(name).is_some() {
+            self.update_settings(settings)?;
+        }
+        for entry in self.torrents.values() {
+            let _ = entry
+                .commands
+                .send(Command::Set(Switch::DropCategory(name.to_string())));
+        }
+        Ok(())
+    }
+
     /// Adds a tracker to a torrent's list. A running torrent announces to it at once, and
     /// the list is kept in the resume file. Refused for a private torrent (BEP 27, see
     /// `TrackerRefusal::Private`), one not known yet, a URL that isn't an HTTP(S) or UDP
@@ -2555,6 +2699,7 @@ impl Session {
         });
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (trackers_tx, trackers_rx) = watch::channel(vec![]);
+        let (labels_tx, labels_rx) = watch::channel(Labels::default());
         self.torrents.insert(
             id,
             Entry {
@@ -2562,6 +2707,7 @@ impl Session {
                 info_hash,
                 phase: phase_rx,
                 trackers: trackers_rx,
+                labels: labels_rx,
                 commands: commands_tx,
                 rates: Rates::new(),
                 pace: Pace::new(),
@@ -2583,6 +2729,7 @@ impl Session {
                 priorities: watch::channel(vec![]).0,
                 modes: watch::channel(Modes::default()).0,
                 trackers: trackers_tx,
+                labels: labels_tx,
             },
             slots: self.slots.clone(),
             info_hash,
@@ -4498,6 +4645,143 @@ mod test {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Waits until the resume file at `path` holds `labels`.
+    fn labels_saved(path: &Path, labels: &Labels) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ResumeData::read(path).is_ok_and(|data| data.labels == *labels) {
+            assert!(
+                Instant::now() < deadline,
+                "{:?}",
+                ResumeData::read(path).map(|d| d.labels)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A torrent's category and tags are in its resume file a moment after they're set,
+    /// whether it's running or paused, and come back with it; deleting the category takes
+    /// the torrent out of it.
+    #[test]
+    fn a_resumed_torrent_keeps_its_category_and_tags() {
+        let dir = scratch("labels");
+        let torrent_file = write_torrent_file(&dir);
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
+        // before it's known, as an add with a category sets it
+        session.set_category(id, Some(" Films ")).unwrap();
+        assert!(session.set_category(id, Some("  ")).is_err());
+        assert!(session.set_tags(id, ["fine", "not\nfine"]).is_err());
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
+        session.set_tags(id, ["to watch", "new", "new"]).unwrap();
+        let mut labels = Labels {
+            category: Some("Films".to_string()),
+            tags: ["new", "to watch"].map(String::from).into(),
+        };
+        let path = std::fs::read_dir(dir.join("resume"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        labels_saved(&path, &labels);
+        assert_eq!(session.labels(id), Some(labels.clone()));
+
+        session.pause(id);
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
+        session.set_tags(id, ["seen"]).unwrap();
+        labels.tags = ["seen".to_string()].into();
+        labels_saved(&path, &labels);
+        session.shutdown();
+
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let ids = session.resume_all();
+        wait_for(&mut session, ids[0], |s| matches!(s, Some(TorrentState::Paused { .. })));
+        assert_eq!(session.labels(ids[0]), Some(labels.clone()));
+        // no setting says anything about it, and it's a category all the same
+        assert_eq!(
+            session.categories(),
+            [CategoryInfo {
+                name: "Films".to_string(),
+                dir: None,
+                torrents: 1
+            }]
+        );
+
+        session.define_category("Films", Some(dir.join("films"))).unwrap();
+        session.define_category("Music", None).unwrap();
+        assert!(session.define_category("Odd", Some(PathBuf::from("relative"))).is_err());
+        let listed = session.categories();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            (listed[0].dir.clone(), listed[0].torrents),
+            (Some(dir.join("films")), 1)
+        );
+        assert_eq!(session.settings().dir_for(Some("Films")), dir.join("films"));
+        assert_eq!(
+            session.settings().dir_for(Some("Music")),
+            session.settings().download_dir
+        );
+        assert_eq!(
+            Settings::load(&dir).unwrap().categories.len(),
+            2,
+            "saved with the settings"
+        );
+
+        session.remove_category("Films").unwrap();
+        labels.category = None;
+        labels_saved(&path, &labels);
+        assert_eq!(session.labels(ids[0]), Some(labels));
+        assert_eq!(session.categories().len(), 1);
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A torrent waiting its turn is sorted like any other, and is still sorted, and still
+    /// there, after a restart.
+    #[test]
+    fn a_queued_torrent_keeps_its_category_and_tags() {
+        let dir = scratch("labels-queued");
+        let config = || {
+            let mut config = test_config(&dir);
+            config.settings.max_active_downloads = 1;
+            config
+        };
+        let mut session = Session::new(config()).unwrap();
+        let first = session.add(
+            write_torrent_named(&dir, "first", 1).display().to_string(),
+            dir.join("downloads"),
+        );
+        wait_for(&mut session, first, |s| matches!(s, Some(TorrentState::Downloading(_))));
+        let second = session.add(
+            write_torrent_named(&dir, "second", 2).display().to_string(),
+            dir.join("downloads"),
+        );
+        wait_for(&mut session, second, |s| matches!(s, Some(TorrentState::Queued(_))));
+        session.set_category(second, Some("Films")).unwrap();
+        session.set_tags(second, ["new"]).unwrap();
+        let labels = Labels {
+            category: Some("Films".to_string()),
+            tags: ["new".to_string()].into(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.labels(second) != Some(labels.clone()) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.shutdown();
+
+        let mut session = Session::new(config()).unwrap();
+        let ids = session.resume_all();
+        assert_eq!(ids.len(), 2, "the queued one has a resume file too");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ids.iter().any(|id| session.labels(*id) == Some(labels.clone())) {
+            assert!(Instant::now() < deadline, "{:?}", session.categories());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The trackers of the torrent `id`, as its progress shows them, once `pred` holds.
     fn trackers_once(session: &mut Session, id: TorrentId, pred: impl Fn(&[TrackerInfo]) -> bool) -> Vec<TrackerInfo> {
         wait_for(
@@ -4731,6 +5015,10 @@ mod test {
             selected: vec![true; previous.files.len()],
             priorities: vec![FilePriority::Normal; previous.files.len()],
             modes: Modes::default(),
+            labels: Labels {
+                category: Some("Distros".to_string()),
+                tags: Default::default(),
+            },
             taken,
         };
         (update, previous_feed, told)

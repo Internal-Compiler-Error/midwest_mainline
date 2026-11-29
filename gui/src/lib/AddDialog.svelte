@@ -6,7 +6,8 @@
   import * as Dialog from '$lib/components/ui/dialog'
   import { Input } from '$lib/components/ui/input'
   import { Label } from '$lib/components/ui/label'
-  import { choose, type FilePriority, type TorrentRow } from './api'
+  import * as Select from '$lib/components/ui/select'
+  import { choose, type Category, type FilePriority, type Labels, type TorrentRow } from './api'
   import { humanBytes } from './format'
   import FileTree from './FileTree.svelte'
 
@@ -14,12 +15,15 @@
 
   let {
     torrent,
+    categories,
     onstart,
     oncancel,
   }: {
     /** the torrent waiting for an answer; the dialog is open while there is one */
     torrent: Choosing | undefined
-    onstart: (torrent: Choosing, root: string, selected: boolean[], priorities: FilePriority[]) => void
+    /** the categories it can be put in, each with the folder its torrents go to, if it has one */
+    categories: Category[]
+    onstart: (torrent: Choosing, root: string, selected: boolean[], priorities: FilePriority[], labels: Labels) => void
     oncancel: (torrent: Choosing) => void
   } = $props()
 
@@ -27,6 +31,12 @@
   let selected = $state<boolean[]>([])
   let priorities = $state<FilePriority[]>([])
   let root = $state('')
+  /// '' for none
+  let category = $state('')
+  /// as typed: names with commas between them
+  let tags = $state('')
+  /// the folder was typed or browsed to: a category picked after that leaves it be
+  let rootChosen = false
   /// the torrent the two above were set up for: polls bring the same one again and again,
   /// and must not undo what the user has ticked since
   let showing: number | undefined
@@ -36,7 +46,11 @@
       showing = torrent.id
       selected = torrent.files.map((f) => f.selected)
       priorities = torrent.files.map((f) => f.priority)
-      root = torrent.root
+      category = torrent.category ?? ''
+      // one put in a category while it was still being looked up goes to that category's folder
+      root = categories.find((c) => c.name === category)?.dir ?? torrent.root
+      tags = torrent.tags.join(', ')
+      rootChosen = false
     }
     if (!torrent) showing = undefined
   })
@@ -54,8 +68,19 @@
 
   async function browse() {
     const dir = await choose('folder', root)
-    if (dir !== null) root = dir
+    if (dir === null) return
+    root = dir
+    rootChosen = true
   }
+
+  /// A category brings its folder with it, and going back to none (or to one without a
+  /// folder) brings back the one suggested.
+  function pick(name: string) {
+    category = name
+    if (!rootChosen && torrent) root = categories.find((c) => c.name === name)?.dir ?? torrent.root
+  }
+
+  const labels = (): Labels => ({ category: category || null, tags: [...new Set(tags.split(',').map((tag) => tag.trim()).filter(Boolean))] })
 </script>
 
 <Dialog.Root
@@ -80,10 +105,26 @@
         </Dialog.Description>
       </Dialog.Header>
 
-      <div class="grid grid-cols-[max-content_minmax(0,1fr)_max-content] items-center gap-x-3">
+      <div class="grid grid-cols-[max-content_minmax(0,1fr)_max-content] items-center gap-x-3 gap-y-2">
+        {#if categories.length > 0}
+          <Label for="add-category">Category</Label>
+          <Select.Root type="single" value={category} onValueChange={pick}>
+            <Select.Trigger id="add-category" size="sm" class="col-span-2 w-full min-w-0">
+              <span class="truncate">{category || 'None'}</span>
+            </Select.Trigger>
+            <Select.Content>
+              <Select.Item value="" label="None" />
+              {#each categories as c (c.name)}
+                <Select.Item value={c.name} label={c.name} />
+              {/each}
+            </Select.Content>
+          </Select.Root>
+        {/if}
         <Label for="add-root">Save to</Label>
-        <Input id="add-root" bind:value={root} class="h-8" />
+        <Input id="add-root" bind:value={root} class="h-8" oninput={() => (rootChosen = true)} />
         <Button variant="outline" size="sm" onclick={browse}>Browse…</Button>
+        <Label for="add-tags">Tags</Label>
+        <Input id="add-tags" bind:value={tags} class="col-span-2 h-8" placeholder="none; several with commas between them" />
       </div>
 
       <div class="flex min-h-0 flex-col gap-2">
@@ -120,7 +161,7 @@
         <Button variant="outline" onclick={() => oncancel(torrent)}>Cancel</Button>
         <Button
           disabled={chosen.length === 0 || !root.trim()}
-          onclick={() => onstart(torrent, root.trim(), $state.snapshot(selected), $state.snapshot(priorities))}
+          onclick={() => onstart(torrent, root.trim(), $state.snapshot(selected), $state.snapshot(priorities), labels())}
         >
           Download
         </Button>

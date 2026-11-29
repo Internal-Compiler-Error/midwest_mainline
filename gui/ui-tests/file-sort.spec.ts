@@ -4,7 +4,7 @@
 import { SIZES, layoutProblems } from '../e2e/app'
 import type { FilePriority, TorrentFile, TorrentRow } from '../src/lib/api'
 import { calls, open, reload, settled, trouble, viewport } from './backend'
-import { downloading, state } from './fixtures'
+import { UNSORTED, downloading, state } from './fixtures'
 
 const file = (path: string, size: number): TorrentFile => ({ path: `show/${path}`, size, selected: true, priority: 'normal', pad: false })
 
@@ -19,7 +19,7 @@ const FILES = [
 const AS_GIVEN = ['Extras', 'b.jpg', 'a.jpg', 'Season 1', 'E1.mkv', 'e10.mkv', 'e2.mkv', 'readme.txt']
 const BIGGEST_FIRST = ['Season 1', 'E1.mkv', 'Extras', 'a.jpg', 'b.jpg', 'e2.mkv', 'e10.mkv', 'readme.txt']
 
-const choosing: TorrentRow = { id: 7, kind: 'choosing', info_hash: '07'.repeat(20), name: 'show', root: '/Users/someone/Downloads', files: FILES, total_size: 6231 }
+const choosing: TorrentRow = { id: 7, ...UNSORTED, kind: 'choosing', info_hash: '07'.repeat(20), name: 'show', root: '/Users/someone/Downloads', files: FILES, total_size: 6231 }
 
 /// each row's name under `root`, from the top
 const lines = (root: string) =>

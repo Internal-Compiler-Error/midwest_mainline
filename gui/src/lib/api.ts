@@ -148,7 +148,22 @@ export function peerFlagPlaces(p: Peer): { letter: string; meaning: string }[] {
  * raised past its ratio). */
 export type PauseReason = 'user' | 'ratio_reached'
 
-export type TorrentRow = { id: TorrentId } & (
+/** How the user sorts a torrent, whatever it's doing: one category at most, any number of tags. */
+export interface Labels {
+  category: string | null
+  /** in order, each once */
+  tags: string[]
+}
+
+/** A category: one that was made by hand or given a folder, or that a torrent just has. */
+export interface Category {
+  name: string
+  /** where a torrent added with it goes unless told otherwise; null is the download folder */
+  dir: string | null
+  torrents: number
+}
+
+export type TorrentRow = { id: TorrentId } & Labels & (
   | { kind: 'resolving'; source: string; elapsed_ms: number }
   /** known, and waiting for the add dialog's answer; nothing is on disk yet */
   | { kind: 'choosing'; info_hash: string; name: string; root: string; files: TorrentFile[]; total_size: number }
@@ -243,6 +258,15 @@ export const magnetLink = (id: TorrentId) => invoke<string | null>('magnet_link'
 /** moves its files to the folder `to` and carries on from there; resolves once they're there,
  * and rejects with a sentence for the user when they couldn't be (the torrent is then where it was) */
 export const moveTorrent = (id: TorrentId, to: string) => invoke<void>('move_torrent', { id, to })
+/** rejects with the sentence to show, for a name that isn't one; null is no category. Moves nothing. */
+export const setCategory = (id: TorrentId, category: string | null) => invoke<void>('set_category', { id, category })
+/** replaces its tags; rejects like `setCategory` */
+export const setTags = (id: TorrentId, tags: string[]) => invoke<void>('set_tags', { id, tags })
+export const categories = () => invoke<Category[]>('categories')
+/** makes a category, or changes its folder (null: the download folder); rejects with the sentence to show */
+export const defineCategory = (name: string, dir: string | null) => invoke<void>('define_category', { name, dir })
+/** deletes it; the torrents in it are in none afterwards, and their files stay where they are */
+export const removeCategory = (name: string) => invoke<void>('remove_category', { name })
 export const setSequential = (id: TorrentId, on: boolean) => invoke<void>('set_sequential', { id, on })
 export const setSuperSeed = (id: TorrentId, on: boolean) => invoke<void>('set_super_seed', { id, on })
 /** rejects with the sentence to show: a private torrent, a URL that isn't a tracker, one already listed */
@@ -288,6 +312,8 @@ export interface Settings {
   blocklist: string | null
   /** single addresses blocked besides the file's */
   blocked_addresses: string[]
+  /** the categories with something said about them, by name; changed with `defineCategory` and `removeCategory` */
+  categories: Record<string, { dir: string | null }>
 }
 
 /** A proxy to send traffic through. With `peers` on, whatever would reveal our own address is off:

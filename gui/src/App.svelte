@@ -10,6 +10,7 @@
   import ArrowLeft from '@lucide/svelte/icons/arrow-left'
   import { ModeWatcher, mode, theme as scheme } from 'mode-watcher'
   import { Button } from '$lib/components/ui/button'
+  import * as Dialog from '$lib/components/ui/dialog'
   import { Input } from '$lib/components/ui/input'
   import { Separator } from '$lib/components/ui/separator'
   import * as api from './lib/api'
@@ -21,6 +22,8 @@
   import { every } from './lib/poll'
   import { record } from './lib/rates.svelte'
   import AddDialog from './lib/AddDialog.svelte'
+  import CategoriesDialog from './lib/CategoriesDialog.svelte'
+  import Filters, { NONE, nothingPicked } from './lib/Filters.svelte'
   import ConsolePane from './lib/Console.svelte'
   import Details from './lib/Details.svelte'
   import ResumableList from './lib/Resumable.svelte'
@@ -52,15 +55,62 @@
   /// what they're doing ("paused", "seeding"), has every word of it, whatever the case.
   let filter = $state('')
   let filterBox = $state<HTMLInputElement | null>(null)
+  /// the chips picked beside it (see Filters): a torrent has to fit them and the words
+  let picked = $state(nothingPicked())
+  let narrowed = $derived(filter.trim() !== '' || picked.state !== null || picked.category !== null || picked.tag !== null)
   let listed = $derived.by(() => {
     const words = filter.toLowerCase().split(/\s+/).filter(Boolean)
-    if (words.length === 0) return torrents
+    if (!narrowed) return torrents
     return torrents.filter((t) => {
+      if (picked.state !== null && stateOf(t) !== picked.state) return false
+      if (picked.category !== null && (t.category ?? NONE) !== picked.category) return false
+      if (picked.tag !== null && !t.tags.includes(picked.tag)) return false
       const name = t.kind === 'resolving' || t.kind === 'failed' ? (api.sourceName(t.source) ?? t.source) : t.name
       const text = `${name} ${stateOf(t)}`.toLowerCase()
       return words.every((word) => text.includes(word))
     })
   })
+
+  /// The categories as the session lists them, asked for again whenever one is made, changed
+  /// or deleted here; a torrent's menu offers these and any other a torrent turns up with.
+  let categories = $state<api.Category[]>([])
+  const loadCategories = async () => void (categories = await api.categories())
+  const sorted = (names: Iterable<string>) => [...new Set(names)].sort((a, b) => a.localeCompare(b))
+  let categoryNames = $derived(sorted([...categories.map((c) => c.name), ...torrents.flatMap((t) => (t.category === null ? [] : [t.category]))]))
+  let tagNames = $derived(sorted(torrents.flatMap((t) => t.tags)))
+  let showCategories = $state(false)
+  /// the torrents a new category, or a new tag, was asked for from: it's theirs once made
+  let categoryFor = $state<TorrentId[] | null>(null)
+  let tagFor = $state<TorrentId[] | null>(null)
+  let newTag = $state('')
+  let tagError = $state<string | null>(null)
+
+  /// shown at once, where the next poll would otherwise say it a moment later
+  function relabel(id: TorrentId, change: Partial<api.Labels>) {
+    torrents = torrents.map((t) => (t.id === id ? { ...t, ...change } : t))
+    changes++
+  }
+  async function setCategory(id: TorrentId, category: string | null) {
+    await api.setCategory(id, category)
+    relabel(id, { category })
+  }
+  async function setTags(id: TorrentId, tags: string[]) {
+    await api.setTags(id, tags)
+    relabel(id, { tags: sorted(tags) })
+  }
+  async function addTag() {
+    const name = newTag.trim()
+    tagError = null
+    try {
+      for (const id of tagFor ?? []) {
+        const t = torrents.find((t) => t.id === id)
+        if (t && !t.tags.includes(name)) await setTags(id, [...t.tags, name])
+      }
+      tagFor = null
+    } catch (e) {
+      tagError = String(e)
+    }
+  }
   let selected = $state<TorrentId | null>(null)
   /// The torrent whose details show, with the lists the rows above don't have; asked for by
   /// itself, as often as the list is. For the moment after another row is clicked it's still
@@ -256,6 +306,7 @@
 
   $effect(() => {
     api.settings().then((s) => (downloadDir = s.download_dir))
+    void loadCategories()
     api.shownAtStart().then((shown) => {
       showSettings = shown.includes('settings')
       if (shown.includes('diagnostics')) diagnostics = true
@@ -307,11 +358,19 @@
   /// the torrent the add dialog is asking about
   let choosing = $derived(torrents.find((t): t is Choosing => t.kind === 'choosing' && !answered.has(t.id)))
 
-  async function start(torrent: Choosing, root: string, files: boolean[], priorities: api.FilePriority[]) {
+  // what the add dialog offers is what there is when it opens
+  $effect(() => {
+    if (choosing?.id !== undefined) void loadCategories()
+  })
+
+  async function start(torrent: Choosing, root: string, files: boolean[], priorities: api.FilePriority[], labels: api.Labels) {
     answered = new Set(answered).add(torrent.id)
-    downloadDir = root
+    // a category's own folder is where that category goes, not where the next torrent does
+    if (root !== categories.find((c) => c.name === labels.category)?.dir) downloadDir = root
     show(torrent.id)
     await api.startTorrent(torrent.id, root, files, priorities)
+    if (labels.category !== torrent.category) await api.setCategory(torrent.id, labels.category)
+    if (labels.tags.join() !== torrent.tags.join()) await api.setTags(torrent.id, labels.tags)
     changes++
   }
 
@@ -353,7 +412,44 @@
 <div class="flex h-screen flex-col text-sm select-none">
   <Toolbar onadd={add} onsettings={() => (showSettings = true)} onpauseall={pauseAll} onresumeall={resumeAll} />
   <SettingsDialog bind:open={showSettings} {status} onsaved={(s) => (downloadDir = s.download_dir)} />
-  <AddDialog torrent={choosing} onstart={start} oncancel={turnDown} />
+  <AddDialog torrent={choosing} {categories} onstart={start} oncancel={turnDown} />
+  <CategoriesDialog
+    open={showCategories || categoryFor !== null}
+    onOpenChange={(open) => {
+      if (!open) [showCategories, categoryFor] = [false, null]
+    }}
+    {categories}
+    {downloadDir}
+    assign={categoryFor && ((category) => Promise.all((categoryFor ?? []).map((id) => setCategory(id, category))).then(() => {}))}
+    onchanged={loadCategories}
+  />
+  <Dialog.Root
+    open={tagFor !== null}
+    onOpenChange={(open) => {
+      if (!open) tagFor = null
+    }}
+  >
+    <Dialog.Content class="sm:max-w-sm">
+      <Dialog.Header>
+        <Dialog.Title>New tag</Dialog.Title>
+        <Dialog.Description>{tagFor?.length === 1 ? 'For this torrent' : `For these ${tagFor?.length} torrents`}; a tag is there for as long as a torrent has it.</Dialog.Description>
+      </Dialog.Header>
+      <form
+        class="flex flex-col gap-3"
+        onsubmit={(e) => {
+          e.preventDefault()
+          void addTag()
+        }}
+      >
+        <Input bind:value={newTag} aria-label="tag" class="h-8" placeholder="to watch" />
+        {#if tagError}<p class="text-destructive" role="alert">{tagError}</p>{/if}
+        <Dialog.Footer>
+          <Button type="button" variant="outline" onclick={() => (tagFor = null)}>Cancel</Button>
+          <Button type="submit" disabled={!newTag.trim()}>Add</Button>
+        </Dialog.Footer>
+      </form>
+    </Dialog.Content>
+  </Dialog.Root>
 
   {#if diagnostics}
     <section class="flex min-h-0 flex-1 flex-col" aria-label="Diagnostics">
@@ -394,7 +490,7 @@
           </div>
         {:else}
           <!-- narrows the list to the torrents whose name or state has every word typed -->
-          <div class="mb-2 flex items-center gap-3">
+          <div class="mb-2 flex flex-wrap items-center gap-x-4 gap-y-2">
             <div class="relative w-64 max-w-full">
               <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -412,12 +508,16 @@
                 }}
               />
             </div>
-            {#if filter.trim()}
+            <Filters {torrents} {categories} bind:picked />
+            {#if narrowed}
               <span class="text-xs text-muted-foreground tabular-nums" role="status">{listed.length} of {torrents.length}</span>
             {/if}
           </div>
           {#if listed.length === 0}
-            <p class="py-8 text-center text-muted-foreground">No torrent's name or state has “{filter.trim()}”.</p>
+            <p class="py-8 text-center text-muted-foreground">
+              {#if filter.trim()}No torrent's name or state has “{filter.trim()}”{:else}No torrent is all of that{/if}{#if filter.trim() && (picked.state ?? picked.category ?? picked.tag) !== null}
+                {' '}among the ones picked{/if}.
+            </p>
           {/if}
           <TorrentList
             torrents={listed}
@@ -430,6 +530,13 @@
             onreveal={reveal}
             oncopymagnet={copyMagnet}
             onremove={remove}
+            categories={categoryNames}
+            tags={tagNames}
+            oncategory={setCategory}
+            ontags={setTags}
+            onnewcategory={(ids) => setTimeout(() => (categoryFor = ids))}
+            onnewtag={(ids) => setTimeout(() => ([newTag, tagError, tagFor] = ['', null, ids]))}
+            oneditcategories={() => setTimeout(() => (showCategories = true))}
           />
         {/if}
 

@@ -71,6 +71,13 @@
     onreveal,
     oncopymagnet,
     onremove,
+    categories,
+    tags,
+    oncategory,
+    ontags,
+    onnewcategory,
+    onnewtag,
+    oneditcategories,
   }: {
     torrents: TorrentSummary[]
     selected: TorrentId | null
@@ -84,7 +91,26 @@
     /** puts its magnet link on the clipboard */
     oncopymagnet: (id: TorrentId) => void
     onremove: (id: TorrentId, deleteFiles: boolean) => void
+    /** the names of the categories and of the tags there are, for a row's menu to offer */
+    categories: string[]
+    tags: string[]
+    /** puts a torrent in a category, or with null in none */
+    oncategory: (id: TorrentId, category: string | null) => void
+    /** replaces a torrent's tags */
+    ontags: (id: TorrentId, tags: string[]) => void
+    /** asks for a new category, or a new tag, for these torrents */
+    onnewcategory: (ids: TorrentId[]) => void
+    onnewtag: (ids: TorrentId[]) => void
+    oneditcategories: () => void
   } = $props()
+
+  /// the category they're all in, '' when that's none, and null when they differ
+  const shared = (group: TorrentSummary[]) => (group.every((t) => t.category === group[0].category) ? (group[0].category ?? '') : null)
+  function tag(group: TorrentSummary[], name: string, on: boolean) {
+    for (const t of group) {
+      if (t.tags.includes(name) !== on) ontags(t.id, on ? [...t.tags, name] : t.tags.filter((tag) => tag !== name))
+    }
+  }
 
   // a magnet's own name for itself reads better than the whole link
   /// The torrents about to be removed with their files, while that's being asked about:
@@ -119,6 +145,9 @@
     { key: 'down', label: 'Down', width: 145, right: true, title: 'how fast it is arriving', value: down },
     { key: 'up', label: 'Up', width: 145, right: true, title: 'how fast it is being shared', class: 'text-muted-foreground', value: up },
     { key: 'left', label: 'Time left', width: 130, right: true, title: TIME_LEFT_MEANS, value: (t) => timeLeft(t)?.likely ?? null },
+    // there for whoever sorts their torrents, from the headers' menu: the list is wide enough without
+    { key: 'category', label: 'Category', width: 110, class: 'truncate text-muted-foreground', hidden: true, value: (t) => t.category },
+    { key: 'tags', label: 'Tags', width: 140, class: 'truncate text-muted-foreground', hidden: true, value: (t) => t.tags.join(', ') || null },
   ]
 </script>
 
@@ -142,6 +171,10 @@
       {#if done !== null}<span class={isKnown(t) && t.completed ? 'text-success' : undefined}><Num value={done * 100} format={percent} /></span>{/if}
     {:else if col.key === 'state'}
       <span class={t.kind === 'failed' ? 'text-destructive' : undefined}><Flip text={stateOf(t)} /></span>
+    {:else if col.key === 'category'}
+      {#if t.category !== null}<span title={t.category}>{t.category}</span>{/if}
+    {:else if col.key === 'tags'}
+      {#if t.tags.length > 0}<span title={t.tags.join(', ')}>{t.tags.join(', ')}</span>{/if}
     {:else if col.key === 'size'}
       {@const bytes = size(t)}
       {#if bytes !== null}{humanBytes(bytes)}{/if}
@@ -158,6 +191,38 @@
     {/if}
   {/snippet}
   {#snippet menu(t, group)}
+    {#snippet labels()}
+      <ContextMenu.Sub>
+        <ContextMenu.SubTrigger>Category</ContextMenu.SubTrigger>
+        <ContextMenu.SubContent class="max-h-80 w-max max-w-64 overflow-y-auto">
+          <ContextMenu.RadioGroup value={shared(group) ?? undefined} onValueChange={(name) => group.forEach((t) => oncategory(t.id, name || null))}>
+            <ContextMenu.RadioItem value="" closeOnSelect>None</ContextMenu.RadioItem>
+            {#each categories as name (name)}
+              <ContextMenu.RadioItem value={name} closeOnSelect><span class="truncate">{name}</span></ContextMenu.RadioItem>
+            {/each}
+          </ContextMenu.RadioGroup>
+          <ContextMenu.Separator />
+          <ContextMenu.Item onclick={() => onnewcategory(group.map((t) => t.id))}>New category…</ContextMenu.Item>
+          <ContextMenu.Item onclick={oneditcategories}>Edit categories…</ContextMenu.Item>
+        </ContextMenu.SubContent>
+      </ContextMenu.Sub>
+      <ContextMenu.Sub>
+        <ContextMenu.SubTrigger>Tags</ContextMenu.SubTrigger>
+        <ContextMenu.SubContent class="max-h-80 w-max max-w-64 overflow-y-auto">
+          <!-- ticked where they all have it, and a click gives it to them all or takes it from them all -->
+          {#each tags as name (name)}
+            {@const having = group.filter((t) => t.tags.includes(name)).length}
+            <ContextMenu.CheckboxItem
+              checked={having === group.length}
+              indeterminate={having > 0 && having < group.length}
+              onCheckedChange={(on) => tag(group, name, on)}><span class="truncate">{name}</span></ContextMenu.CheckboxItem
+            >
+          {/each}
+          {#if tags.length > 0}<ContextMenu.Separator />{/if}
+          <ContextMenu.Item onclick={() => onnewtag(group.map((t) => t.id))}>New tag…</ContextMenu.Item>
+        </ContextMenu.SubContent>
+      </ContextMenu.Sub>
+    {/snippet}
     {#if group.length > 1}
       <!-- several picked: what can be done to them all at once, each to the ones it applies to -->
       {@const running = group.filter((t) => t.kind === 'downloading' || t.kind === 'queued')}
@@ -172,6 +237,7 @@
       {#if known.length > 0}
         <ContextMenu.Item onclick={() => known.forEach((t) => onrecheck(t.id))}>Check files again</ContextMenu.Item>
       {/if}
+      {@render labels()}
       <ContextMenu.Separator />
       <ContextMenu.Item onclick={() => group.forEach((t) => onremove(t.id, false))}>Remove {group.length}, keep files</ContextMenu.Item>
       <ContextMenu.Item variant="destructive" onclick={() => ask(group)}>Remove {group.length} and delete files…</ContextMenu.Item>
@@ -192,12 +258,13 @@
         title={t.private ? "A private torrent has no magnet link: the link can't say it's private, and would give away your tracker address." : undefined}
         onclick={() => oncopymagnet(t.id)}>Copy magnet link</ContextMenu.Item
       >
-      <ContextMenu.Separator />
     {:else if 'source' in t && isMagnetUri(t.source)}
       <!-- not known yet, but the link it was added by is one already -->
       <ContextMenu.Item onclick={() => oncopymagnet(t.id)}>Copy magnet link</ContextMenu.Item>
-      <ContextMenu.Separator />
     {/if}
+    <!-- whatever it's doing: one that's still being looked up, or has failed, is sorted like any other -->
+    {@render labels()}
+    <ContextMenu.Separator />
     <ContextMenu.Item onclick={() => onremove(t.id, false)}>Remove, keep files</ContextMenu.Item>
     <ContextMenu.Item variant="destructive" onclick={() => ask([t])}>Remove and delete files…</ContextMenu.Item>
     {/if}

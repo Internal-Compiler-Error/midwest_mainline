@@ -3,7 +3,7 @@
 import { SIZES, layoutProblems } from '../e2e/app'
 import type { FilePriority, TorrentFile } from '../src/lib/api'
 import { calls, open, settled, trouble, viewport } from './backend'
-import { downloading, state } from './fixtures'
+import { downloading, state, UNSORTED } from './fixtures'
 
 const PANE = 'main section[aria-label="Files"]'
 const LONG = 'A.Film.With.A.Name.That.Goes.On.For.Rather.A.While.2160p.WEB-DL.DDP5.1.Atmos.HEVC-GROUP.mkv'
@@ -94,7 +94,7 @@ describe('file priorities', () => {
     const files = [file('e01.mkv'), file('e02.mkv'), file('e03.mkv')]
     await open(
       state({
-        torrents: [{ id: 7, kind: 'choosing', info_hash: '07'.repeat(20), name: 'show', root: '/Users/someone/Downloads', files, total_size: 3_703_703_670 }],
+        torrents: [{ id: 7, ...UNSORTED, kind: 'choosing', info_hash: '07'.repeat(20), name: 'show', root: '/Users/someone/Downloads', files, total_size: 3_703_703_670 }],
       }),
     )
     const dialog = $('[role="dialog"]')

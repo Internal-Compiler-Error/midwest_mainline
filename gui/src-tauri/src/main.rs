@@ -16,8 +16,8 @@ mod tray;
 
 use downloader::control::{Control, LogChunk, TorrentRow};
 use downloader::{
-    Events, FilePriority, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry,
-    TorrentId, data_dir,
+    CategoryInfo, Events, FilePriority, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings,
+    Telemetry, TorrentId, data_dir,
 };
 use opened::Opened;
 use shell::Shell;
@@ -154,6 +154,39 @@ fn reannounce(app: State<App>, id: TorrentId, tracker: Option<String>) -> Result
 }
 
 /// A torrent's magnet link, once the torrent is known
+/// Puts a torrent in a category, or with none given in none; refused, with the sentence to
+/// show, for a name that isn't one.
+#[tauri::command(async)]
+fn set_category(app: State<App>, id: TorrentId, category: Option<String>) -> Result<(), String> {
+    app.control.set_category(id, category.as_deref())
+}
+
+/// Replaces a torrent's tags; refused like `set_category`.
+#[tauri::command(async)]
+fn set_tags(app: State<App>, id: TorrentId, tags: Vec<String>) -> Result<(), String> {
+    app.control.set_tags(id, &tags)
+}
+
+/// Every category: the ones with a folder or made by hand, and any other a torrent has.
+#[tauri::command(async)]
+fn categories(app: State<App>) -> Vec<CategoryInfo> {
+    app.control.categories()
+}
+
+/// Makes a category, or changes its folder (none given is the download folder).
+#[tauri::command(async)]
+fn define_category(app: State<App>, name: String, dir: Option<String>) -> Result<(), String> {
+    app.control
+        .define_category(&name, dir.map(PathBuf::from))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Deletes a category; the torrents in it are in none afterwards, their files where they were.
+#[tauri::command(async)]
+fn remove_category(app: State<App>, name: String) -> Result<(), String> {
+    app.control.remove_category(&name).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command(async)]
 fn magnet_link(app: State<App>, id: TorrentId) -> Option<String> {
     app.control.magnet(id)
@@ -354,6 +387,11 @@ fn main() {
             unpause_torrent,
             recheck_torrent,
             magnet_link,
+            set_category,
+            set_tags,
+            categories,
+            define_category,
+            remove_category,
             move_torrent,
             set_sequential,
             set_super_seed,

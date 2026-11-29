@@ -87,6 +87,9 @@ Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected
 `feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
 they are never on disk; leave them out of what you show, but keep them in `selected` lists.
 
+Every torrent, whatever its `kind`, also has `category` (a name, or null) and `tags` (names,
+in order, each once): see [Categories and tags](#categories-and-tags).
+
 `time_left` is when a download would be done, in seconds from now: `{"likely": 310, "soonest":
 240, "latest": 450}`. The finish falls between `soonest` and `latest` about four times in five,
 going by how well the download's speed over one stretch has foretold the next, for stretches
@@ -131,11 +134,14 @@ daemon may be on another machine, and it won't read its own files for a caller. 
 |---|---|
 | `magnet` | a `magnet:` link (BEP 9, BEP 46 `xs=urn:btpk:` and BEP 53 `so=` included) |
 | `torrent` | a `.torrent`'s contents, base64; give this or `magnet`, not both |
-| `root` | the directory its files go under, absolute; the `download_dir` setting if not given |
+| `root` | the directory its files go under, absolute; if not given, its category's folder, and without one the `download_dir` setting |
 | `choose` | `true` to stop once the torrent is known, as `choosing`, for `start` to say where and which files |
 | `paused` | `true` to add it paused |
+| `category` | the category it's in |
+| `tags` | its tags, a list of names |
 
-With a `.torrent` body, `root`, `choose` and `paused` go in the query string.
+With a `.torrent` body, these go in the query string: `root`, `choose`, `paused`, `category`,
+and `tag` once per tag (`?category=Films&tag=new&tag=to+watch`).
 
 A torrent that's in the daemon already shows up as a new entry that's `failed` (it says why),
 not as a second copy. A magnet or `.torrent` for a torrent whose entry has failed retries it.
@@ -158,8 +164,12 @@ what the magnet's `so=` chose, else every file, and `priorities` (one of `low`, 
 Changes how a torrent downloads; any of
 
 ```json
-{"selected": [true, false], "priorities": ["high", "normal"], "sequential": true, "super_seed": false}
+{"selected": [true, false], "priorities": ["high", "normal"], "sequential": true, "super_seed": false,
+ "category": "Films", "tags": ["seen"]}
 ```
+
+`category` puts it in a category, and `null` in none; `tags` replaces its tags (`[]` for
+none). Neither moves its files.
 
 `selected` has one flag per file and only the selected files are downloaded from then on
 (pieces they share with others are still fetched). `priorities` has one of `low`, `normal`
@@ -219,6 +229,45 @@ session without its file (by an app on the same directory earlier, say).
 Picks one of those back up, by its info hash (40 hex digits). `201` with `{"id": N}`; `404` if
 there's no such file among them.
 
+## Categories and tags
+
+A torrent is in one category at most and has any number of tags. Both are names: up to 100
+characters, kept without the space around them, no line breaks; a name that isn't one is a
+`400`. They're kept in the torrent's resume file and come back with it.
+
+A tag is there for as long as a torrent has it. A category can also be made ahead of its
+torrents and given a folder, which is where a torrent *added* with that category goes when no
+`root` is given. That's all the folder does: putting a torrent in a category later, changing
+the category's folder, or deleting the category moves nothing. Any name will do as a
+torrent's category, made ahead or not.
+
+### `GET /categories`
+
+Every category: the ones made here, and any other a torrent has.
+
+```json
+[{"name": "Films", "dir": "/srv/films", "torrents": 12}, {"name": "Music", "dir": null, "torrents": 0}]
+```
+
+### `PUT /categories/{name}`
+
+Makes the category, or changes its folder. The body is optional: `{"dir": "/srv/films"}`, an
+absolute path; without one (or with `null`) its torrents go to `download_dir`. `204`.
+
+```sh
+curl -s -X PUT -H "$AUTH" -H 'Content-Type: application/json' -d '{"dir": "/srv/films"}' $API/categories/Films
+curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"magnet": "magnet:?xt=urn:btih:...", "category": "Films"}' $API/torrents   # into /srv/films
+```
+
+### `DELETE /categories/{name}`
+
+Deletes it: the torrents in it are in none from then on, and stay where they are. `204`, or
+`404` if there's no such category.
+
+The made categories are also the `categories` setting (`{"Films": {"dir": "/srv/films"}}`).
+Taking one out of the settings forgets its folder and leaves its torrents in it.
+
 ## The session
 
 ### `GET /status`
@@ -234,7 +283,8 @@ each start; `/status` has the one in use), `download_dir`, `dht`,
 `dht_read_only`, `max_peers_per_torrent`, `download_limit`, `upload_limit` (bytes per second),
 `seed_ratio_limit`, `encryption` (see below), `utp`, `port_mapping`,
 `max_active_downloads`, `interface`, `proxy` (null, or its `kind`, `host`, `port`, `username`,
-`password`, `trackers`, `peers`), `client` (see below). For the limits and caps, 0 means none.
+`password`, `trackers`, `peers`), `client` (see below), `categories` (see
+[Categories and tags](#categories-and-tags)). For the limits and caps, 0 means none.
 
 `encryption` is how peer connections are disguised with MSE, as three parts:
 

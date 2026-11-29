@@ -15,6 +15,7 @@
 
 use crate::bencode::STRICT;
 use crate::feed::{Feed, FeedKey};
+use crate::labels::Labels;
 use crate::metadata::build_torrent_file_with;
 use crate::torrent::{FilePriority, Torrent, parse_torrent, swarm_info_hash};
 use crate::torrent_swarm::TorrentSwarmStats;
@@ -65,6 +66,8 @@ pub struct ResumeData {
     /// The peers it was connected to when it was last stopped, to dial first when it starts
     /// again; stored compact, as a tracker's `peers` and `peers6` are (BEP 23, BEP 7).
     pub peers: Vec<SocketAddr>,
+    /// the user's category and tags for it (`category`, `tags`), each written only when set
+    pub labels: Labels,
 }
 
 /// The per-torrent switches the user flips, which live in the resume file.
@@ -95,6 +98,7 @@ impl ResumeData {
             piece_layers: torrent.piece_layers_bencoded(),
             feed: None,
             peers: vec![],
+            labels: Labels::default(),
         }
     }
 
@@ -133,6 +137,9 @@ impl ResumeData {
             }
             dict.raw(b"btpk", &btpk.finish());
         }
+        if let Some(category) = &self.labels.category {
+            dict.bytes(b"category", category.as_bytes());
+        }
         dict.raw(b"info", &self.raw_info);
         dict.flag(b"paused", self.paused);
         for (key, v4) in [(b"peers".as_slice(), true), (b"peers6", false)] {
@@ -156,6 +163,9 @@ impl ResumeData {
             dict.int_list(b"skip", skipped.map(|(i, _)| i as i64));
         }
         dict.flag(b"super seed", self.modes.super_seed);
+        if !self.labels.tags.is_empty() {
+            dict.bytes_list(b"tags", self.labels.tags.iter().map(String::as_bytes));
+        }
         dict.bytes_list(b"trackers", self.trackers.iter().map(String::as_bytes));
         if self.uploaded > 0 {
             dict.int(b"uploaded", self.uploaded);
@@ -225,6 +235,21 @@ impl ResumeData {
             _ => vec![],
         };
 
+        // a name this version wouldn't take is left out, not a reason to lose the torrent
+        let text = |item: &BencodeItemView| match item {
+            BencodeItemView::ByteString(name) => std::str::from_utf8(name)
+                .ok()
+                .and_then(|name| crate::labels::name(name).ok()),
+            _ => None,
+        };
+        let labels = Labels {
+            category: dict.remove(b"category".as_slice()).as_ref().and_then(text),
+            tags: match dict.remove(b"tags".as_slice()) {
+                Some(BencodeItemView::List(tags)) => tags.iter().filter_map(text).collect(),
+                _ => Default::default(),
+            },
+        };
+
         let feed = match dict.remove(b"btpk".as_slice()) {
             Some(BencodeItemView::Dictionary(feed)) => Some(decode_feed(&feed)?),
             Some(_) => bail!("'btpk' must be a dict"),
@@ -283,6 +308,7 @@ impl ResumeData {
             piece_layers,
             feed,
             peers,
+            labels,
         })
     }
 
@@ -545,6 +571,7 @@ struct Saved {
     uploaded: u64,
     feed: Option<Feed>,
     trackers: Vec<String>,
+    labels: Labels,
 }
 
 impl Saved {
@@ -557,6 +584,7 @@ impl Saved {
             self.modes,
             &self.feed,
             &self.trackers,
+            &self.labels,
         ) != (
             &other.verified,
             &other.selected,
@@ -564,6 +592,7 @@ impl Saved {
             other.modes,
             &other.feed,
             &other.trackers,
+            &other.labels,
         )
     }
 
@@ -575,6 +604,7 @@ impl Saved {
             uploaded: self.uploaded,
             feed: self.feed.clone(),
             trackers: self.trackers.clone(),
+            labels: self.labels.clone(),
             ..ResumeData::from_torrent(torrent, root, &self.verified)
         }
     }
@@ -631,6 +661,7 @@ async fn save_every(
             Ok(()) = inputs.priorities.changed() => {}
             Ok(()) = inputs.feed.changed() => {}
             Ok(()) = inputs.trackers.changed() => {}
+            Ok(()) = inputs.labels.changed() => {}
             _ = tokio::time::sleep_until(counters_due.unwrap_or_else(tokio::time::Instant::now)),
                 if counters_due.is_some() => {}
             _ = shutdown.cancelled() => break,
@@ -646,6 +677,7 @@ async fn save_every(
         inputs.modes.mark_unchanged();
         inputs.trackers.mark_unchanged();
         inputs.feed.mark_unchanged();
+        inputs.labels.mark_unchanged();
         now = snapshot(&stats, &inputs);
     }
     let now = snapshot(&stats, &inputs);
@@ -673,6 +705,7 @@ pub(crate) struct ResumeInputs {
     pub trackers: watch::Receiver<Vec<String>>,
     /// see `ResumeData::peers`; written for a stopped torrent only
     pub peers: Vec<SocketAddr>,
+    pub labels: watch::Receiver<Labels>,
 }
 
 impl ResumeInputs {
@@ -686,6 +719,7 @@ impl ResumeInputs {
             uploaded: self.uploaded_before + uploaded,
             feed: self.feed.borrow().clone(),
             trackers: self.trackers.borrow().clone(),
+            labels: self.labels.borrow().clone(),
         }
     }
 }
@@ -908,6 +942,27 @@ mod test {
             !paused.encode().windows(5).any(|w| w == b"peers"),
             "left out when there are none"
         );
+
+        let labelled = ResumeData {
+            labels: Labels {
+                category: Some("Linux ISOs".to_string()),
+                tags: ["new", "to watch"].map(String::from).into(),
+            },
+            ..paused.clone()
+        };
+        assert_eq!(ResumeData::decode(&labelled.encode()).unwrap(), labelled);
+        assert!(
+            data.encode().windows(8).all(|w| w != b"category" && &w[..4] != b"tags"),
+            "neither is written for a torrent that has none"
+        );
+        // a name that isn't one (here an empty one) is dropped, and the rest of the file kept
+        let encoded = labelled.encode();
+        let named = b"8:category10:Linux ISOs";
+        let at = encoded.windows(named.len()).position(|w| w == named).unwrap();
+        let unnamed = [&encoded[..at], b"8:category0:".as_slice(), &encoded[at + named.len()..]].concat();
+        let decoded = ResumeData::decode(&unnamed).unwrap();
+        assert_eq!(decoded.labels.category, None);
+        assert_eq!(decoded.labels.tags, labelled.labels.tags);
 
         let skipping = ResumeData {
             selected: vec![false],
@@ -1187,6 +1242,7 @@ mod test {
                 feed: watch::channel(None).1,
                 trackers: watch::channel(torrent.all_trackers()).1,
                 peers: vec![],
+                labels: watch::channel(Labels::default()).1,
             },
             dir.clone(),
             shutdown.clone(),
@@ -1249,6 +1305,7 @@ mod test {
                 priorities: watch::channel(vec![]).1,
                 trackers: watch::channel(torrent.all_trackers()).1,
                 peers: vec![],
+                labels: watch::channel(Labels::default()).1,
             },
             resume_dir.clone(),
             shutdown.clone(),
@@ -1319,6 +1376,7 @@ mod test {
                 priorities: watch::channel(vec![]).1,
                 trackers: watch::channel(torrent.all_trackers()).1,
                 peers: vec![],
+                labels: watch::channel(Labels::default()).1,
             },
             dir.join("nested"),
             shutdown.clone(),

@@ -459,6 +459,133 @@ async fn a_torrent_added_to_choose_waits_to_be_started() {
 }
 
 #[tokio::test]
+async fn a_torrent_added_with_a_category_goes_to_its_folder() {
+    let daemon = Daemon::start("categories");
+    let films = daemon.dir.join("films");
+    let define = async |name: &str, body: Option<Value>| {
+        let path = format!("/categories/{name}");
+        daemon.call(Method::PUT, &path, body).await
+    };
+    assert_eq!(
+        define("Films", Some(json!({"dir": films}))).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(define("Music", None).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        define("Odd", Some(json!({"dir": "relative"}))).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        daemon.get("/settings").await["categories"]["Films"]["dir"],
+        json!(films)
+    );
+
+    // the category's folder, unless a root is given, and the download directory for a
+    // category without one
+    let (first, _) = torrent("first.bin");
+    let id = daemon.add_torrent(first, "category=Films&tag=new&tag=to+watch").await;
+    let known = |row: &Value| row["kind"] == "downloading";
+    let row = daemon.wait_for(id, "to start", known).await;
+    assert_eq!(row["root"], films.display().to_string());
+    assert_eq!(row["category"], "Films");
+    assert_eq!(row["tags"], json!(["new", "to watch"]));
+
+    let (second, _) = torrent("second.bin");
+    use base64::Engine;
+    let body = json!({
+        "torrent": base64::engine::general_purpose::STANDARD.encode(second),
+        "category": "Films",
+        "root": daemon.downloads(),
+    });
+    let added = daemon.call(Method::POST, "/torrents", Some(body)).await;
+    assert_eq!(added.status(), StatusCode::CREATED);
+    let elsewhere = added.json_value().await["id"].as_u64().unwrap();
+    let row = daemon.wait_for(elsewhere, "to start", known).await;
+    assert_eq!(row["root"], daemon.downloads().display().to_string());
+
+    let (third, _) = torrent("third.bin");
+    let plain = daemon.add_torrent(third, "category=Music").await;
+    let row = daemon.wait_for(plain, "to start", known).await;
+    assert_eq!(row["root"], daemon.downloads().display().to_string());
+
+    let (fourth, _) = torrent("fourth.bin");
+    let refused = daemon
+        .http
+        .post(format!("{}/torrents?category=%20", daemon.base))
+        .bearer_auth(&daemon.token)
+        .header("Content-Type", "application/x-bittorrent")
+        .body(fourth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        daemon.get("/torrents").await.as_array().unwrap().len(),
+        3,
+        "nothing was added"
+    );
+
+    // the list says which is in what, and a category lists how many it has
+    let list = daemon.get("/torrents?lists=0").await;
+    assert_eq!(list[0]["category"], "Films");
+    assert_eq!(list[2]["tags"], json!([]));
+    assert_eq!(
+        daemon.get("/categories").await,
+        json!([
+            {"name": "Films", "dir": films, "torrents": 2},
+            {"name": "Music", "dir": null, "torrents": 1},
+        ])
+    );
+
+    // changed later: tags replaced, the category left as it is unless it's named, null for none
+    let patch = async |id: u64, body: Value| {
+        let path = format!("/torrents/{id}");
+        daemon.call(Method::PATCH, &path, Some(body)).await
+    };
+    assert_eq!(
+        patch(id, json!({"tags": ["seen"]})).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let row = daemon
+        .wait_for(id, "its tags", |row| row["tags"] == json!(["seen"]))
+        .await;
+    assert_eq!(row["category"], "Films");
+    assert_eq!(row["root"], films.display().to_string());
+    assert_eq!(
+        patch(id, json!({"category": null})).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    daemon
+        .wait_for(id, "no category", |row| row["category"].is_null())
+        .await;
+    assert_eq!(patch(id, json!({"tags": [""]})).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        patch(plain, json!({"category": "Unlisted"})).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    daemon
+        .wait_for(plain, "its category", |row| row["category"] == "Unlisted")
+        .await;
+
+    // deleting one takes its torrents out of it, and its files stay where they are
+    let delete = async |name: &str| {
+        let path = format!("/categories/{name}");
+        daemon.call(Method::DELETE, &path, None).await
+    };
+    assert_eq!(delete("Films").await.status(), StatusCode::NO_CONTENT);
+    let row = daemon
+        .wait_for(elsewhere, "no category", |row| row["category"].is_null())
+        .await;
+    assert_eq!(row["root"], daemon.downloads().display().to_string());
+    assert_eq!(delete("Films").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(delete("Unlisted").await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        daemon.get("/categories").await,
+        json!([{"name": "Music", "dir": null, "torrents": 0}])
+    );
+}
+
+#[tokio::test]
 async fn torrents_come_as_magnets_or_contents_never_as_paths() {
     let daemon = Daemon::start("sources");
     let (metainfo, _) = torrent("on-disk.bin");

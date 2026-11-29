@@ -95,6 +95,11 @@ pub fn router(control: Arc<Control>, token: &Token) -> Router {
         .route("/torrents/{id}/reannounce", post(reannounce))
         .route("/resumable", get(resumable))
         .route("/resumable/{info_hash}", post(resume))
+        .route("/categories", get(categories))
+        .route(
+            "/categories/{name}",
+            axum::routing::put(define_category).delete(remove_category),
+        )
         .route("/settings", get(settings).put(replace_settings).patch(patch_settings))
         .route("/interfaces", get(interfaces))
         .route("/clients", get(clients))
@@ -231,6 +236,10 @@ struct AddRequest {
     choose: bool,
     #[serde(default)]
     paused: bool,
+    /// its category, whose folder is where it goes when `root` isn't given
+    category: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 enum Source {
@@ -292,8 +301,19 @@ async fn add(control: Ctl, RawQuery(query): RawQuery, headers: HeaderMap, body: 
     {
         return Err(ApiError::bad_request("root has to be an absolute path"));
     }
+    // checked before anything is added, and kept as they'd be stored: the category's folder
+    // is looked up by that name
+    let category = request
+        .category
+        .as_deref()
+        .map(crate::labels::name)
+        .transpose()
+        .map_err(ApiError::bad_request)?;
+    crate::labels::names(&request.tags).map_err(ApiError::bad_request)?;
     let id = with(control, move |c| {
-        let root = request.root.unwrap_or_else(|| c.settings().download_dir);
+        let root = request
+            .root
+            .unwrap_or_else(|| c.settings().dir_for(category.as_deref()));
         let id = match source {
             Source::Magnet(magnet) if request.choose => c.add_asking(magnet, root),
             Source::Magnet(magnet) => c.add(magnet, root),
@@ -303,6 +323,13 @@ async fn add(control: Ctl, RawQuery(query): RawQuery, headers: HeaderMap, body: 
         };
         if request.paused {
             c.pause(id);
+        }
+        // only what was asked for: an add that retries a failed entry leaves what it has
+        if category.is_some() {
+            c.set_category(id, category.as_deref()).map_err(ApiError::bad_request)?;
+        }
+        if !request.tags.is_empty() {
+            c.set_tags(id, &request.tags).map_err(ApiError::bad_request)?;
         }
         Ok(id)
     })
@@ -323,6 +350,8 @@ fn add_options(query: Option<&str>) -> Reply<AddRequest> {
             "root" => request.root = Some(PathBuf::from(&*value)),
             "choose" => request.choose = flag()?,
             "paused" => request.paused = flag()?,
+            "category" => request.category = Some(value.into_owned()),
+            "tag" => request.tags.push(value.into_owned()),
             _ => return Err(ApiError::bad_request(format!("unknown option {key}"))),
         }
     }
@@ -366,6 +395,15 @@ struct Change {
     priorities: Option<Vec<FilePriority>>,
     sequential: Option<bool>,
     super_seed: Option<bool>,
+    /// `null` takes it out of its category, which leaving the field out doesn't
+    #[serde(default, deserialize_with = "given")]
+    category: Option<Option<String>>,
+    tags: Option<Vec<String>>,
+}
+
+/// A field that was sent, `null` included, where one left out is `None`.
+fn given<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 async fn change(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<Response> {
@@ -378,6 +416,12 @@ async fn change(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<R
         if let Some(priorities) = &change.priorities {
             check_priorities(&row, priorities)?;
         }
+        if let Some(Some(category)) = &change.category {
+            crate::labels::name(category).map_err(ApiError::bad_request)?;
+        }
+        if let Some(tags) = &change.tags {
+            crate::labels::names(tags).map_err(ApiError::bad_request)?;
+        }
         if let Some(selected) = change.selected {
             c.select_files(id, selected);
         }
@@ -389,6 +433,12 @@ async fn change(control: Ctl, Path(id): Path<TorrentId>, body: Bytes) -> Reply<R
         }
         if let Some(on) = change.super_seed {
             c.set_super_seed(id, on);
+        }
+        if let Some(category) = &change.category {
+            c.set_category(id, category.as_deref()).map_err(ApiError::bad_request)?;
+        }
+        if let Some(tags) = &change.tags {
+            c.set_tags(id, tags).map_err(ApiError::bad_request)?;
         }
         Ok(())
     })
@@ -625,6 +675,41 @@ async fn patch_settings(control: Ctl, body: Bytes) -> Reply<Response> {
     .await?
 }
 
+async fn categories(control: Ctl) -> Reply<Response> {
+    Ok(ok(with(control, Control::categories).await?))
+}
+
+/// What there is to say about a category; an empty body says nothing, as `{}` does.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CategoryBody {
+    dir: Option<PathBuf>,
+}
+
+async fn define_category(control: Ctl, Path(name): Path<String>, body: Bytes) -> Reply<Response> {
+    let CategoryBody { dir } = if body.is_empty() {
+        CategoryBody::default()
+    } else {
+        json(&body)?
+    };
+    with(control, move |c| c.define_category(&name, dir))
+        .await?
+        .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
+    Ok(done())
+}
+
+async fn remove_category(control: Ctl, Path(name): Path<String>) -> Reply<Response> {
+    with(control, move |c| {
+        if !c.categories().iter().any(|category| category.name == name) {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, format!("no category {name}")));
+        }
+        c.remove_category(&name)
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
+    })
+    .await??;
+    Ok(done())
+}
+
 async fn interfaces() -> Response {
     ok(crate::net::interfaces())
 }
@@ -681,6 +766,9 @@ mod test {
         let request = add_options(Some("root=%2Fdata%2Fin&choose&paused=false")).unwrap();
         assert_eq!(request.root, Some(PathBuf::from("/data/in")));
         assert!(request.choose && !request.paused);
+        let request = add_options(Some("category=Linux+ISOs&tag=new&tag=to+watch")).unwrap();
+        assert_eq!(request.category.as_deref(), Some("Linux ISOs"));
+        assert_eq!(request.tags, ["new", "to watch"]);
         assert!(add_options(Some("paused=maybe")).is_err());
         assert!(add_options(Some("path=/etc")).is_err());
     }
