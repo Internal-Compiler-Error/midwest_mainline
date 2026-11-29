@@ -34,6 +34,11 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSButton", "NSControl", "NSFont", "NSFontDescriptor", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "block2", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSString", "NSURL"] }
 
+# to find the dialog plugin's file chooser among the app's windows and cancel it (src/chooser.rs);
+# the version is the one tauri brings
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18.2"
+
 [features]
 # The end-to-end tests' way in (gui/e2e): a WebDriver server inside the app and the bridge
 # WebdriverIO's Tauri service talks to. Test builds only (`pnpm build:e2e`); a release never

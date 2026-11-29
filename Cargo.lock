@@ -1404,6 +1404,7 @@ dependencies = [
  "block2",
  "downloader",
  "flate2",
+ "gtk",
  "maxminddb",
  "objc2",
  "objc2-app-kit",

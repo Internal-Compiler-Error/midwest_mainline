@@ -50,8 +50,8 @@ pub async fn choose(window: WebviewWindow, kind: Kind, start: Option<String>) ->
     answer.await.ok().flatten()
 }
 
-/// Dismisses the chooser as its Cancel button would. Nothing in the app needs it; the tests do,
-/// to get past a chooser no page can reach.
+/// Dismisses the chooser as its Cancel button would, on macOS and Linux. Nothing in the app
+/// needs it; the tests do, to get past a chooser no page can reach.
 #[tauri::command(async)]
 pub fn cancel_chooser(app: tauri::AppHandle) {
     platform::cancel(&app);
@@ -159,6 +159,24 @@ mod platform {
 
     pub fn warm(_app: &tauri::AppHandle) {}
 
+    /// The dialog plugin keeps no handle on the chooser it shows, but GTK does: it is one of
+    /// this process's own windows, and answering Cancel for it is what its button does. A
+    /// chooser drawn by a desktop portal (inside a Flatpak, or with `GTK_USE_PORTAL=1`) is
+    /// another process's window and out of reach.
+    #[cfg(target_os = "linux")]
+    pub fn cancel(app: &tauri::AppHandle) {
+        use gtk::prelude::*;
+        let _ = app.run_on_main_thread(|| {
+            for window in gtk::Window::list_toplevels() {
+                if let Ok(chooser) = window.downcast::<gtk::FileChooserDialog>() {
+                    chooser.response(gtk::ResponseType::Cancel);
+                }
+            }
+        });
+    }
+
+    /// Windows' chooser gives nothing to dismiss it by.
+    #[cfg(not(target_os = "linux"))]
     pub fn cancel(_app: &tauri::AppHandle) {}
 
     pub fn show(window: &WebviewWindow, kind: Kind, start: Option<String>, chosen: Sender<Option<String>>) {
