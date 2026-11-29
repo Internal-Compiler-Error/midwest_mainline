@@ -177,6 +177,9 @@ pub struct TrackerInfo {
     /// the tracker as `Session::remove_tracker` and `Session::reannounce` take it; `None` for
     /// the DHT, which is no tracker
     pub tracker: Option<String>,
+    /// BEP 28: a peer told us of it. It's announced to like the others, but isn't in the list
+    /// that's kept, so `Session::remove_tracker` has nothing to take off
+    pub from_peers: bool,
     pub reannounce: Reannounce,
     /// as `state` ("pending", "working" or "failed") and, when failed, `error`
     #[serde(flatten, serialize_with = "json::tracker_state")]
@@ -2930,6 +2933,7 @@ fn tracker_info(status: &TrackerStatus) -> TrackerInfo {
     TrackerInfo {
         url: status.url.clone(),
         tracker: status.tracker.clone(),
+        from_peers: status.from_peers,
         reannounce: match status.reannounce_from {
             None => Reannounce::Never,
             Some(at) if at <= now => Reannounce::Allowed,
@@ -3253,6 +3257,7 @@ mod test {
         let tracker = TrackerInfo {
             url: "udp://t".into(),
             tracker: Some("udp://t".into()),
+            from_peers: false,
             reannounce: Reannounce::After { secs: 42 },
             state: TrackerState::Failed("timed out".into()),
             peers: 0,
