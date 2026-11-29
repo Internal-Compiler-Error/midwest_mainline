@@ -1,15 +1,22 @@
 # Page tests
 
 The page alone, in headless Chrome, against a fake backend: every Tauri command the page
-calls is answered from a state the spec wrote (`backend.ts`). Nothing is built first.
+calls is answered from a state the spec wrote (`backend.ts`).
 
 ```sh
 pnpm test:ui
 pnpm test:ui --spec ui-tests/peers.spec.ts
+UI_DEV=1 pnpm test:ui --spec ui-tests/peers.spec.ts
 pnpm test:ui:timed
 ```
 
-`test:ui` runs the `*.spec.ts` files, four at a time. A spec that holds the page to a time is
+A run builds the page first (about ten seconds, into `node_modules/.ui-tests`, not the app's
+`dist`) and serves that: the built page loads in a tenth of the time the dev server's takes,
+and every test loads it. `UI_DEV=1` skips the build and uses the dev server, which only pays
+for a short spec run by itself (and is what the timed spec always uses). Each run takes a free port, so runs in several checkouts at
+once don't get in each other's way.
+
+`test:ui` runs the `*.spec.ts` files, one for every two cores at a time (four at least). A spec that holds the page to a time is
 named `*.timed.ts` and is `test:ui:timed`'s, run one at a time with nothing beside it: among
 three other browsers its figures say how busy the machine was, not what the page costs.
 

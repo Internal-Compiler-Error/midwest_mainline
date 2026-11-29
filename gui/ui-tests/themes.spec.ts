@@ -27,6 +27,13 @@ async function wear(id: string, dark: boolean) {
       const style = getComputedStyle(document.documentElement)
       await Promise.all(['--font-sans', '--font-mono'].map((font) => document.fonts.load(`13px ${style.getPropertyValue(font)}`)))
       await document.fonts.ready
+      // the colours glide from one theme's to the next's, a third of a second each time; what's
+      // looked at is where things end up, so they're put there
+      for (const gliding of document.getAnimations()) {
+        if (gliding.effect?.getComputedTiming().iterations !== Infinity) gliding.finish()
+      }
+      // a table sizes its columns from what it measures, a frame after the type changed
+      await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))
     },
     id,
     dark,
@@ -42,13 +49,14 @@ describe('a theme', () => {
       browser.execute(() => {
         const style = getComputedStyle(document.documentElement)
         const family = style.fontFamily.split(',')[0].replaceAll('"', '').trim()
-        return { family, drawn: document.fonts.check(`13px "${family}"`), radius: style.getPropertyValue('--radius').trim() }
+        // as a number: the built stylesheet writes 0.625rem as .625rem
+        return { family, drawn: document.fonts.check(`13px "${family}"`), radius: parseFloat(style.getPropertyValue('--radius')) }
       })
     const own = await look()
-    expect(own).toEqual({ family: 'Inter Variable', drawn: true, radius: '0.625rem' })
+    expect(own).toEqual({ family: 'Inter Variable', drawn: true, radius: 0.625 })
 
     await wear('mocha-mousse', false)
-    expect(await look()).toEqual({ family: 'DM Sans Variable', drawn: true, radius: '0.5rem' })
+    expect(await look()).toEqual({ family: 'DM Sans Variable', drawn: true, radius: 0.5 })
     // a font that comes as separate weights and not a variable one
     await wear('quantum-rose', false)
     expect(await look()).toMatchObject({ family: 'Poppins', drawn: true })
@@ -83,18 +91,19 @@ describe('a theme', () => {
     await $('button[title="settings"]').click()
     await $('#theme').click()
     await $('button[data-theme="gruvbox"]').waitForDisplayed()
-    const themes = await $$('button[data-theme]').map((card) => card.getAttribute('data-theme'))
+    const themes = await browser.execute(() => [...document.querySelectorAll<HTMLElement>('button[data-theme]')].map((card) => card.dataset.theme))
     await browser.keys('Escape')
     await $('button[data-theme="gruvbox"]').waitForDisplayed({ reverse: true })
     await browser.keys('Escape')
     await $('#theme').waitForDisplayed({ reverse: true })
 
     const found: string[] = []
-    for (const id of themes) {
-      // the two forms of a theme differ in colour and now and then in type; each is tried,
-      // across the sizes between them
-      for (const [i, size] of SIZES.entries()) {
-        await viewport(size)
+    // the two forms of a theme differ in colour and now and then in type; each is tried,
+    // across the sizes between them. Size by size, since the window is slow to resize and
+    // a theme quick to put on.
+    for (const [i, size] of SIZES.entries()) {
+      await viewport(size)
+      for (const id of themes) {
         await wear(id!, i % 2 === 1)
         for (const part of ['main', 'footer']) {
           found.push(...(await layoutProblems(part)).map((problem) => `${id} at ${size.join('×')}: ${problem}`))
