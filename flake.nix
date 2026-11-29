@@ -50,9 +50,15 @@
             strictDeps = true;
             # The tests want the network, and CI runs them.
             doCheck = false;
-            # RUSTFLAGS replaces every rustflags in .cargo/config.toml, which on x86_64 Linux
-            # also names a linker at /usr/bin/mold.
-            env.RUSTFLAGS = "--cfg tokio_unstable";
+            # .cargo/config.toml links with clang and /usr/bin/mold on x86_64 Linux, neither of
+            # which is here. RUSTFLAGS replaces every rustflags in it, and the linker is put
+            # back to the build environment's own.
+            env = {
+              RUSTFLAGS = "--cfg tokio_unstable";
+            }
+            // lib.optionalAttrs isLinux {
+              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "cc";
+            };
             # `cargo tauri build` sets the deployment target to the bundle's minimum system
             # version (10.13 unless tauri.conf.json says otherwise), and the crates that compile
             # C or Objective-C rebuild when it differs from what the dependencies were built
