@@ -1,4 +1,6 @@
 name: Nix
+permissions:
+  contents: read
 
 # The flake's packages, on Linux. Only when something they are pinned to moves: the flake
 # holds a hash of gui/pnpm-lock.yaml's packages, which goes stale when the lockfile changes,
