@@ -11,6 +11,8 @@
     title?: string
     /** classes for the column's cells */
     class?: string
+    /** not shown until it's asked for, in the menu of the headers */
+    hidden?: boolean
     value: (row: T) => string | number | null
   }
 </script>
@@ -114,7 +116,7 @@
       for (const col of fresh) {
         const was = saved[place.get(col.key) ?? -1]
         if (typeof was?.width === 'number' && was.width > 0) col.width = was.width
-        col.hidden = was?.hidden === true
+        col.hidden = was ? was.hidden === true : col.hidden === true
       }
       // a table of no columns is no use to anyone, whatever was saved
       if (fresh.every((c) => c.hidden)) for (const col of fresh) col.hidden = false
@@ -130,7 +132,7 @@
   let columns = $derived(every.filter((c) => !c.hidden))
 
   /// whether the columns are all showing, in the order and of the widths the table came with
-  let asGiven = $derived(every.every((c, i) => !c.hidden && c.key === initial[i]?.key && c.width === initial[i].width))
+  let asGiven = $derived(every.every((c, i) => !c.hidden === !initial[i]?.hidden && c.key === initial[i]?.key && c.width === initial[i].width))
   function restore() {
     every = initial.map((c) => ({ ...c }))
   }

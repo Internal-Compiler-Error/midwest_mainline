@@ -16,7 +16,7 @@ describe("a torrent's right-click menu", () => {
     await $('[role="menu"]').waitForDisplayed()
     const offered = await items()
     expect(offered[0]).toBe('Pause')
-    expect(offered.slice(2)).toEqual(['Move to…', 'Check files again', 'Copy magnet link', 'Remove, keep files', 'Remove and delete files…'])
+    expect(offered.slice(2)).toEqual(['Move to…', 'Check files again', 'Copy magnet link', 'Category', 'Tags', 'Remove, keep files', 'Remove and delete files…'])
     await $('[role="menuitem"]*=Pause').click()
     expect(await calls('pause_torrent')).toEqual([{ id: 1 }])
 

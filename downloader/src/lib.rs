@@ -12,6 +12,7 @@ pub mod eta;
 pub mod events;
 pub mod external;
 pub mod feed;
+pub mod labels;
 mod layers;
 mod limiter;
 pub mod logs;
@@ -47,6 +48,7 @@ pub use config::{
 pub use defs::{Identity, random_peer_id};
 pub use dht::{Dht, DhtWatch};
 pub use events::{Event, EventBus, Events, PeerSource, Stamped};
+pub use labels::{Category, CategoryInfo, Labels};
 pub use logs::LogBuffer;
 pub use magnet::{MagnetLink, is_magnet_uri, parse_magnet};
 pub use paths::{data_dir, default_download_dir};

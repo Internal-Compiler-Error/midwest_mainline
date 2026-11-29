@@ -2,7 +2,7 @@
 // while the files go, and a failure said in the details in the library's own words.
 import { SIZES, layoutProblems } from '../e2e/app'
 import { calls, open, settled, trouble, viewport } from './backend'
-import { downloading, state } from './fixtures'
+import { downloading, state, UNSORTED } from './fixtures'
 import type { TorrentRow } from '../src/lib/api'
 
 const LONG = 'A.Torrent.With.A.Name.That.Goes.On.For.Rather.A.While.And.Then.Some.More.2160p.WEB-DL.DDP5.1.Atmos.HEVC-GROUP'
@@ -30,7 +30,7 @@ describe('moving a torrent', () => {
 
   it('shows how far a copy has got, in the list and the details, at every window size', async () => {
     const moving: TorrentRow = {
-      id: 1,
+      id: 1, ...UNSORTED,
       kind: 'moving',
       info_hash: '1'.repeat(40),
       name: LONG,

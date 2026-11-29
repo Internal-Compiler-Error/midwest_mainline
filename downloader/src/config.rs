@@ -1,9 +1,11 @@
 //! User settings, kept in `<data dir>/settings.json`. Missing keys take their defaults, so
 //! a file from an older version still loads and new settings appear with sensible values.
 
+use crate::labels::Category;
 use crate::paths::default_download_dir;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
@@ -433,6 +435,9 @@ pub struct Settings {
     pub blocklist: Option<PathBuf>,
     /// addresses blocked besides the file's; applies live, like the file
     pub blocked_addresses: Vec<IpAddr>,
+    /// the categories torrents are sorted into that have something said about them, by name
+    /// (see `labels`); `Session::define_category` and `remove_category` change it
+    pub categories: BTreeMap<String, Category>,
 }
 
 impl Default for Settings {
@@ -455,11 +460,36 @@ impl Default for Settings {
             proxy: None,
             blocklist: None,
             blocked_addresses: vec![],
+            categories: BTreeMap::new(),
         }
     }
 }
 
 impl Settings {
+    /// Where a torrent added with `category` goes when nobody says where: the category's
+    /// folder if it has one, else the download directory.
+    pub fn dir_for(&self, category: Option<&str>) -> PathBuf {
+        category
+            .and_then(|name| self.categories.get(name))
+            .and_then(|category| category.dir.clone())
+            .unwrap_or_else(|| self.download_dir.clone())
+    }
+
+    /// Whether every category is one a torrent could be given: a proper name (as it would be
+    /// kept, so without space around it) and, if it has a folder, an absolute one. An error
+    /// is a sentence for the user.
+    pub fn check_categories(&self) -> Result<(), String> {
+        for (name, category) in &self.categories {
+            if crate::labels::name(name)? != *name {
+                return Err(format!("The category name {name:?} has space around it."));
+            }
+            if category.dir.as_ref().is_some_and(|dir| !dir.is_absolute()) {
+                return Err(format!("The folder of the category {name} has to be an absolute path."));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether going from `before` to these changes something that only a restart applies
     /// (the ones documented "next start").
     pub fn restart_needed(&self, before: &Settings) -> bool {

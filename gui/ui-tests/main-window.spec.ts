@@ -2,7 +2,7 @@
 // at its widest, and the footer, at every window size.
 import { SIZES, layoutProblems } from '../e2e/app'
 import { open, reload, trouble, viewport } from './backend'
-import { downloading, state, status, tracker } from './fixtures'
+import { downloading, state, status, tracker, UNSORTED } from './fixtures'
 import type { TorrentRow } from '../src/lib/api'
 
 const LONG = 'A.Torrent.With.A.Name.That.Goes.On.For.Rather.A.While.And.Then.Some.More.2160p.WEB-DL.DDP5.1.Atmos.HEVC-GROUP'
@@ -15,16 +15,16 @@ const EVERY_STATE: TorrentRow[] = [
   { ...downloading(3, 'paused.iso'), kind: 'paused', reason: 'user' },
   { ...downloading(4, 'seeded-to-limit.iso', { completed: true }), kind: 'paused', reason: 'ratio_reached' },
   { ...downloading(5, 'queued.iso'), kind: 'queued' },
-  { id: 6, kind: 'resolving', source: MAGNET, elapsed_ms: 31_000 },
-  { id: 7, kind: 'checking', name: LONG, checked_pieces: 1234, total_pieces: 3000 },
+  { id: 6, ...UNSORTED, kind: 'resolving', source: MAGNET, elapsed_ms: 31_000 },
+  { id: 7, ...UNSORTED, kind: 'checking', name: LONG, checked_pieces: 1234, total_pieces: 3000 },
   {
-    id: 8,
+    id: 8, ...UNSORTED,
     kind: 'failed',
     source: `/Users/someone/Downloads/${LONG}.torrent`,
     error: `${LONG} is already added, and here the error goes on at some length to see what a long one does to the row`,
   },
   {
-    id: 9,
+    id: 9, ...UNSORTED,
     kind: 'moving',
     info_hash: '9'.repeat(40),
     name: 'moving.iso',

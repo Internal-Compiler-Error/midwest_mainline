@@ -3,18 +3,33 @@
 //! [`Control`], and the shapes they hand out ([`TorrentRow`], [`LogChunk`]) are the same.
 
 use crate::{
-    FilePriority, LogBuffer, ResumeSummary, Session, SessionStatus, Settings, TorrentId, TorrentState, TrackerRefusal,
+    CategoryInfo, FilePriority, Labels, LogBuffer, ResumeSummary, Session, SessionStatus, Settings, TorrentId,
+    TorrentState, TrackerRefusal,
 };
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-/// One torrent as a front end lists it: its id and its state, side by side in one object.
+/// One torrent as a front end lists it: its id, its category and tags, and its state, side
+/// by side in one object.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TorrentRow {
     pub id: TorrentId,
+    /// whatever the torrent is doing, so a list narrowed to a category keeps the ones in it
+    /// that are being checked or moved, or have failed
+    #[serde(flatten)]
+    pub labels: Labels,
     #[serde(flatten)]
     pub state: TorrentState,
+}
+
+fn rows(session: &Session, states: Vec<(TorrentId, TorrentState)>) -> Vec<TorrentRow> {
+    let row = |(id, state)| TorrentRow {
+        id,
+        labels: session.labels(id).unwrap_or_default(),
+        state,
+    };
+    states.into_iter().map(row).collect()
 }
 
 /// The log lines after the `seen` a reader passed, and the count to pass next time.
@@ -56,25 +71,22 @@ impl Control {
     }
 
     pub fn torrents(&self) -> Vec<TorrentRow> {
-        self.session()
-            .torrents()
-            .into_iter()
-            .map(|(id, state)| TorrentRow { id, state })
-            .collect()
+        let mut session = self.session();
+        let states = session.torrents();
+        rows(&session, states)
     }
 
     /// The torrents without their lists (see `Session::summaries`): what a list of them shows.
     pub fn summaries(&self) -> Vec<TorrentRow> {
-        self.session()
-            .summaries()
-            .into_iter()
-            .map(|(id, state)| TorrentRow { id, state })
-            .collect()
+        let mut session = self.session();
+        let states = session.summaries();
+        rows(&session, states)
     }
 
     pub fn torrent(&self, id: TorrentId) -> Option<TorrentRow> {
-        let state = self.session().torrent(id)?;
-        Some(TorrentRow { id, state })
+        let mut session = self.session();
+        let state = session.torrent(id)?;
+        rows(&session, vec![(id, state)]).pop()
     }
 
     /// A magnet link or a path to a `.torrent` on this machine; see `Session::add`.
@@ -163,6 +175,30 @@ impl Control {
 
     pub fn set_super_seed(&self, id: TorrentId, on: bool) {
         self.session().set_super_seed(id, on);
+    }
+
+    /// See `Session::set_category`.
+    pub fn set_category(&self, id: TorrentId, category: Option<&str>) -> Result<(), String> {
+        self.session().set_category(id, category)
+    }
+
+    /// See `Session::set_tags`.
+    pub fn set_tags(&self, id: TorrentId, tags: &[String]) -> Result<(), String> {
+        self.session().set_tags(id, tags)
+    }
+
+    pub fn categories(&self) -> Vec<CategoryInfo> {
+        self.session().categories()
+    }
+
+    /// See `Session::define_category`.
+    pub fn define_category(&self, name: &str, dir: Option<PathBuf>) -> anyhow::Result<()> {
+        self.session().define_category(name, dir)
+    }
+
+    /// See `Session::remove_category`.
+    pub fn remove_category(&self, name: &str) -> anyhow::Result<()> {
+        self.session().remove_category(name)
     }
 
     pub fn settings(&self) -> Settings {

@@ -22,6 +22,7 @@ export const settings: Settings = {
   proxy: null,
   blocklist: null,
   blocked_addresses: [],
+  categories: {},
 }
 
 export const status: Status = {
@@ -72,6 +73,9 @@ export function state(over: Partial<State> = {}): State {
   }
 }
 
+/** a row of a torrent the user hasn't sorted */
+export const UNSORTED = { category: null, tags: [] }
+
 export function peer(addr: string, over: Partial<Peer> = {}): Peer {
   return {
     addr,
@@ -111,6 +115,7 @@ export function downloading(id: number, name: string, over: Partial<Running> = {
   const row: Running = {
     id,
     kind: 'downloading',
+    ...UNSORTED,
     info_hash: id.toString(16).padStart(40, '0'),
     name,
     root: '/Users/someone/Downloads',

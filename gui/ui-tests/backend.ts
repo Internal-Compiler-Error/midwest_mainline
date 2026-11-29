@@ -88,6 +88,34 @@ export function install(initial: string, opening: string) {
       if (state.moveFails) throw state.moveFails
       return null
     },
+    // as the session does: a name is kept without the space around it, and an empty one refused
+    set_category: ({ id, category }) => {
+      if (category !== null && !category.trim()) throw "A name can't be empty."
+      state.torrents.find((t: { id: number }) => t.id === id).category = category?.trim() ?? null
+      return null
+    },
+    set_tags: ({ id, tags }) => {
+      if (tags.some((tag: string) => !tag.trim())) throw "A name can't be empty."
+      state.torrents.find((t: { id: number }) => t.id === id).tags = [...new Set(tags.map((tag: string) => tag.trim()))].sort()
+      return null
+    },
+    categories: () => {
+      const count = (name: string) => state.torrents.filter((t: { category: string | null }) => t.category === name).length
+      const used = state.torrents.map((t: { category: string | null }) => t.category).filter((name: string | null) => name !== null)
+      return [...new Set([...Object.keys(state.settings.categories), ...used])]
+        .sort()
+        .map((name) => ({ name, dir: state.settings.categories[name]?.dir ?? null, torrents: count(name) }))
+    },
+    define_category: ({ name, dir }) => {
+      if (!name.trim()) throw "A name can't be empty."
+      state.settings.categories[name.trim()] = { dir }
+      return null
+    },
+    remove_category: ({ name }) => {
+      delete state.settings.categories[name]
+      for (const t of state.torrents) if (t.category === name) t.category = null
+      return null
+    },
     select_files: () => null,
     set_file_priorities: () => null,
     set_sequential: () => null,

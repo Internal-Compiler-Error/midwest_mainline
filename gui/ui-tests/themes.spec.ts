@@ -3,7 +3,7 @@
 // in the app's own.
 import { SIZES, layoutProblems } from '../e2e/app'
 import { open, settled, trouble, viewport } from './backend'
-import { downloading, peer, state, status, tracker } from './fixtures'
+import { downloading, peer, state, status, tracker, UNSORTED } from './fixtures'
 import type { TorrentRow } from '../src/lib/api'
 
 const LONG = 'A.Torrent.With.A.Name.That.Goes.On.For.Rather.A.While.And.Then.Some.More.2160p.WEB-DL.DDP5.1.Atmos.HEVC-GROUP'
@@ -15,7 +15,7 @@ const TORRENTS: TorrentRow[] = [
     trackers: [tracker('DHT'), tracker('udp://tracker.example.org:1337/announce')],
   }),
   downloading(2, 'seeding.iso', { completed: true, left: 0, verified_pieces: 3000, download_bps: 0 }),
-  { id: 3, kind: 'failed', source: `/Users/someone/Downloads/${LONG}.torrent`, error: `${LONG} is already added` },
+  { id: 3, ...UNSORTED, kind: 'failed', source: `/Users/someone/Downloads/${LONG}.torrent`, error: `${LONG} is already added` },
 ]
 
 /// Puts a theme on and waits for its type: the fonts are files, fetched when first used.
