@@ -25,7 +25,7 @@
   // widths from one run to the next. The figures are live; the order is only re-sorted on
   // the shared slow beat (see clock.svelte.ts), so a sort by something that changes doesn't
   // reshuffle the rows under the pointer on every poll.
-  import { untrack, type Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import { flip, type FlipParams } from 'svelte/animate'
   import { cubicOut } from 'svelte/easing'
   import { fade } from 'svelte/transition'
@@ -47,8 +47,13 @@
     foot,
     menu,
     name,
+    of,
     class: className = '',
   }: {
+    /** Whose rows these are, for a table that goes on to show another's (a torrent's peers,
+     * then another torrent's): when it changes the rows are simply the new ones, in order
+     * and from the top, where rows coming and going one at a time fade and glide. */
+    of?: unknown
     /** what the table's layout is remembered under; without one it isn't */
     name?: string
     rows: T[]
@@ -164,8 +169,12 @@
 
   /// row order by key, re-sorted on the beat or when the sort changes
   let order = $state<string[]>([])
+  /// `of`, as something that changes only when it's another's: a prop is looked up anew
+  /// whenever anything it's worked out from changes, which may be every poll
+  let whose = $derived(of)
   $effect(() => {
     clock.tick
+    whose
     // the columns that show, as they stand from the left
     const by = columns.filter((c) => sorts[c.key]).map((c) => ({ value: c.value, flip: sorts[c.key] === 'descending' ? -1 : 1 }))
     const current = untrack(() => rows)
@@ -198,6 +207,90 @@
     const placedKeys = new Set(order)
     return [...placed, ...rows.filter((row) => !placedKeys.has(rowKey(row)))]
   })
+
+  /// A long table draws only the rows in view, and a few either side: hundreds of live rows
+  /// are hundreds of things to lay out and update at every poll, most of them out of sight.
+  /// The rest are room kept above and below, a row's height each (the rows of a table are
+  /// all one height). A short table is drawn whole, as a table is.
+  const WINDOWED_FROM = 80
+  const OVERSCAN = 12
+  let windowed = $derived(shown.length > WINDOWED_FROM)
+  /// the rows drawn, as places in `shown`: from the first, up to and not including the second
+  let span = $state<[number, number]>([0, 3 * OVERSCAN])
+  let rowHeight = $state(33)
+  let first = $derived(windowed ? Math.min(span[0], Math.max(0, shown.length - 1)) : 0)
+  let last = $derived(windowed ? Math.min(span[1], shown.length) : shown.length)
+  let drawnRows = $derived(windowed ? shown.slice(first, last) : shown)
+  /// the boxes that scroll or clip the table, found once
+  let clips: HTMLElement[] | undefined
+  /// Works out which rows are in view, from where the table's body is in what clips it.
+  function look() {
+    if (!body || !windowed) return
+    const row = body.querySelector<HTMLElement>('tr[data-key]')?.getBoundingClientRect().height
+    if (row && Math.abs(row - rowHeight) > 0.5) rowHeight = row
+    if (!clips) {
+      clips = []
+      for (let el = body.parentElement; el; el = el.parentElement) if (getComputedStyle(el).overflowY !== 'visible') clips.push(el)
+    }
+    let [top, bottom] = [0, window.innerHeight]
+    for (const el of clips) {
+      const box = el.getBoundingClientRect()
+      ;[top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)]
+    }
+    const start = body.getBoundingClientRect().top
+    const count = untrack(() => shown.length)
+    // out of sight altogether (a tab not showing, a panel scrolled away): a few rows, to have
+    // a height to go by
+    let from = Math.floor((top - start) / rowHeight) - OVERSCAN
+    let to = Math.ceil((bottom - start) / rowHeight) + OVERSCAN
+    if (bottom <= top || to <= 0 || from >= count) [from, to] = [Math.max(0, Math.min(from, count - OVERSCAN)), Math.max(0, Math.min(from, count - OVERSCAN)) + OVERSCAN]
+    from = Math.max(0, from)
+    to = Math.min(count, Math.max(to, from + 1))
+    const now = untrack(() => span)
+    if (now[0] !== from || now[1] !== to) span = [from, to]
+  }
+  $effect(() => {
+    if (!windowed) return
+    // the rows changing (a poll, a sort) is also when the table may have moved or grown
+    shown
+    look()
+  })
+  $effect(() => {
+    if (!windowed) return
+    let due = 0
+    const soon = () => (due ||= requestAnimationFrame(() => ((due = 0), look())))
+    // scrolls don't bubble; caught on their way down, whichever box it is that scrolls
+    window.addEventListener('scroll', soon, true)
+    window.addEventListener('resize', soon)
+    // and the boxes it's in changing size with nothing scrolled: a pane or the details
+    // dragged taller, a tab it's in coming to show
+    look()
+    const sizes = new ResizeObserver(soon)
+    for (const box of [body, ...(clips ?? [])]) if (box) sizes.observe(box)
+    return () => {
+      sizes.disconnect()
+      cancelAnimationFrame(due)
+      window.removeEventListener('scroll', soon, true)
+      window.removeEventListener('resize', soon)
+    }
+  })
+
+  /// set while the rows of another `of` come in, which is no time for a row to fade or glide
+  let swapping = false
+  let shownOf = untrack(() => whose)
+  $effect.pre(() => {
+    if (whose === shownOf) return
+    shownOf = whose
+    swapping = true
+    span = [0, 3 * OVERSCAN]
+    void tick().then(() => requestAnimationFrame(() => (swapping = false)))
+  })
+  /// how long a row's move takes just now, of the `full` it would
+  const paced = (full: number) => (windowed || swapping ? 0 : full)
+  /// A row fading in or out, when it's to take any time at all: a fade reads the row's style
+  /// to know where it starts from, and a table's worth of rows each read between being put
+  /// in the page is the page laid out once a row.
+  const appear = (node: HTMLElement, { duration }: { duration: number }) => (duration ? fade(node, { duration }) : { duration: 0 })
 
   let resizing = $state<string | null>(null)
   /// the row a right click was on, which is whose menu shows
@@ -259,6 +352,9 @@
 
   /// the one row in the tab order: the selected one, or the first while none is
   let tabStop = $derived(shown.some((row) => rowKey(row) === selected) ? selected : shown[0] && rowKey(shown[0]))
+  /// whether that row is among the ones drawn; while it's scrolled out of a long table, the
+  /// first row that is drawn takes its place in the tab order, so Tab still reaches the table
+  let tabStopDrawn = $derived(drawnRows.some((row) => rowKey(row) === tabStop))
   const STEPS: Record<string, (at: number) => number> = {
     ArrowDown: (at) => at + 1,
     ArrowUp: (at) => at - 1,
@@ -285,7 +381,10 @@
     // at either end there's nowhere to go, which isn't the same as asking for this row again
     if (to === at) return
     onrow?.(shown[to])
-    ;(e.currentTarget.parentElement?.children[to] as HTMLElement | undefined)?.focus()
+    // a row out of view isn't drawn until it's asked for
+    if (windowed && (to < first || to >= last)) span = [Math.max(0, to - OVERSCAN), Math.min(shown.length, to + OVERSCAN)]
+    const key = rowKey(shown[to])
+    void tick().then(() => [...(body?.rows ?? [])].find((row) => row.dataset.key === key)?.focus())
   }
 
   /// Moves the edge between `col` and the column after it by `by`, from where the two
@@ -383,6 +482,7 @@
   /// details rising, a panel scrolled) would have every row seem to have moved, on every
   /// poll. What the body moved by is taken off, and a row that kept its place stays put.
   function glide(node: HTMLElement, { from, to }: { from: DOMRect; to: DOMRect }, params: FlipParams) {
+    if (!params.duration) return { duration: 0 }
     const now = body?.getBoundingClientRect()
     const dx = from.left - to.left - ((bodyWas?.left ?? 0) - (now?.left ?? 0))
     const dy = from.top - to.top - ((bodyWas?.top ?? 0) - (now?.top ?? 0))
@@ -428,6 +528,7 @@
       if (!section) continue
       const part = copy.appendChild(section.cloneNode(false))
       for (const row of section.rows) {
+        if ('spacer' in row.dataset) continue
         const cell = row.cells[index]
         const box = cell.getBoundingClientRect()
         if (box.bottom <= top || box.top >= bottom) continue
@@ -537,21 +638,25 @@
 <!-- the rows, which a table with a menu for them wraps in that menu's trigger -->
 {#snippet lines(props: Record<string, unknown>)}
 <Table.Body {...props} bind:ref={body}>
-  {#each shown as row, at (rowKey(row))}
+  {#if first > 0}{@render spacer(first)}{/if}
+  {#each drawnRows as row, i (rowKey(row))}
+    {@const at = first + i}
     <!-- A row that turns up fades in and one that goes fades out, and the rows around
          them glide to where that leaves them, as they do when the order changes: a
          swarm's peers come and go all the time, and a table that jumps at each is hard
          to read. A plain `tr`, which is what a transition can be put on. -->
+    <!-- In a windowed table rows come and go as it's scrolled, which is no event to mark. -->
     <tr
       data-slot="table-row"
+      data-key={rowKey(row)}
       class={['border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', onrow && 'cursor-pointer']}
-      animate:glide={{ duration: ROW_GLIDE, easing: cubicOut }}
-      in:fade={{ duration: ROW_GLIDE }}
-      out:fade={{ duration: ROW_GLIDE * 0.6 }}
+      animate:glide={{ duration: paced(ROW_GLIDE), easing: cubicOut }}
+      in:appear={{ duration: paced(ROW_GLIDE) }}
+      out:appear={{ duration: paced(ROW_GLIDE * 0.6) }}
       title={onrow && rowTitle}
       data-state={(picked.length > 1 ? picked.includes(rowKey(row)) : selected !== undefined && rowKey(row) === selected) ? 'selected' : undefined}
       aria-selected={many ? picked.includes(rowKey(row)) || (picked.length === 0 && rowKey(row) === selected) : undefined}
-      tabindex={selected === undefined ? undefined : rowKey(row) === tabStop ? 0 : -1}
+      tabindex={selected === undefined ? undefined : rowKey(row) === tabStop || (i === 0 && !tabStopDrawn) ? 0 : -1}
       onclick={(e: MouseEvent) => rowClick(e, row)}
       onmousedown={(e: MouseEvent) => {
         // a click that picks rows mustn't sweep up their text on its way
@@ -578,7 +683,15 @@
       {/if}
     </tr>
   {/each}
+  {#if last < shown.length}{@render spacer(shown.length - last)}{/if}
 </Table.Body>
+{/snippet}
+
+<!-- The room of `count` rows that aren't drawn. Never what the browser holds still while
+     the page changes around it (scroll anchoring): scrolled to, it's about to be replaced by
+     rows, and a browser keeping it in view would chase it to the end of the table. -->
+{#snippet spacer(count: number)}
+<tr data-spacer aria-hidden="true" style="height: {count * rowHeight}px; border: 0; overflow-anchor: none"><td colspan={columns.length + (actions ? 1 : 0) + (foot ? 1 : 0)} style="padding: 0"></td></tr>
 {/snippet}
 
 <!-- The room there is, measured on something of no height: the table's own box grows and

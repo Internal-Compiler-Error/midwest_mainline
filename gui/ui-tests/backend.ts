@@ -43,7 +43,10 @@ export function install(initial: string, opening: string) {
   let nextCallback = 1
   let nextId = 1000
   const handlers: Record<string, (args: any) => unknown> = {
-    torrents: () => state.torrents,
+    // as the app's: the list without each torrent's lists, and one torrent with them
+    torrents: () =>
+      state.torrents.map((t: { kind: string }) => (['downloading', 'paused', 'queued'].includes(t.kind) ? { ...t, files: [], peers: [], trackers: [] } : t)),
+    torrent: ({ id }) => state.torrents.find((t: { id: number }) => t.id === id) ?? null,
     status: () => state.status,
     settings: () => state.settings,
     shell_settings: () => state.shell,

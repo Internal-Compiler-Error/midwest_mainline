@@ -2,6 +2,7 @@
   // The selected torrent, for someone who knows what a swarm is and still wants the answer
   // first: what it is, how far along, how fast, how long still; then what it has shared and
   // the swarm, where it's going, its files, and its peers and trackers.
+  import { untrack } from 'svelte'
   import FolderInput from '@lucide/svelte/icons/folder-input'
   import FolderOpen from '@lucide/svelte/icons/folder-open'
   import LayoutList from '@lucide/svelte/icons/layout-list'
@@ -92,10 +93,9 @@
   )
 
   // a second click before a poll shows the first must build on it rather than undo it
-  /// Whether the lists (files, peers, trackers) are in yet. A torrent's details are made anew
-  /// when another torrent is shown, and hundreds of files and peers take long enough to
-  /// build that the click felt ignored: what says whose details these are is drawn first,
-  /// and the lists once that is on the screen.
+  /// Whether the lists (files, peers, trackers) are in yet. Hundreds of files and peers take
+  /// long enough to build that opening the details felt ignored: what says whose details
+  /// these are is drawn first, and the lists once that is on the screen.
   let listed = $state(false)
   $effect(() => {
     let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => (listed = true))))
@@ -115,6 +115,24 @@
   )
   const sequential = new Requested(() => isKnown(torrent) && torrent.sequential)
   const superSeed = new Requested(() => isKnown(torrent) && torrent.super_seed)
+
+  // The panel stays when another torrent is shown: building it anew, tables and menus and
+  // all, was most of what a click on another torrent took. What is one torrent's and not the
+  // next one's goes instead: what was asked of it, where its lists were scrolled to, and (by
+  // the `key` blocks below) its figures, which would otherwise glide over from the last one's.
+  let root = $state<HTMLElement>()
+  /// which torrent, as something that changes only when it's another one: `torrent` itself is
+  /// a new object at every poll
+  let shown = $derived(torrent.id)
+  $effect.pre(() => {
+    shown
+    for (const asked of [files, priorities, sequential, superSeed]) asked.forget()
+  })
+  $effect(() => {
+    shown
+    const top = untrack(() => root)
+    for (const box of [top?.parentElement, ...(top?.querySelectorAll('*') ?? [])]) if (box?.scrollTop) box.scrollTop = 0
+  })
 </script>
 
 <!-- a figure with what it is above it, for the row of them under the progress bar -->
@@ -123,10 +141,10 @@
 {/snippet}
 
 <!-- at least as tall as the room it has, so the sections at its foot have the rest to fill -->
-<div class="flex min-h-full flex-col gap-4">
+<div bind:this={root} class="flex min-h-full flex-col gap-4">
   <header class="flex min-w-0 items-baseline gap-3">
     <h2 class="min-w-0 truncate text-base font-semibold select-text" title={name}>{name}</h2>
-    <span class={['shrink-0', torrent.kind === 'failed' ? 'text-destructive' : 'text-muted-foreground']}><Flip text={stateOf(torrent)} /></span>
+    <span class={['shrink-0', torrent.kind === 'failed' ? 'text-destructive' : 'text-muted-foreground']}>{#key shown}<Flip text={stateOf(torrent)} />{/key}</span>
     <div class="ml-auto flex shrink-0 items-center gap-1 self-center">
       {#if stack}
         <!-- here and not under the sections, which keep all the room below for themselves -->
@@ -165,9 +183,12 @@
   {:else if torrent.kind === 'failed'}
     <div class="text-destructive select-text">{torrent.error}</div>
   {:else if torrent.kind === 'checking'}
+    {#key shown}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={false} tall />
     <div class="text-muted-foreground tabular-nums"><Num value={torrent.checked_pieces} /> of {count(torrent.total_pieces)} pieces checked</div>
+    {/key}
   {:else if torrent.kind === 'moving'}
+    {#key shown}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={false} tall />
     <div class="flex min-w-0 items-center gap-3">
       <span class="shrink-0 text-muted-foreground">Moving to</span>
@@ -184,8 +205,10 @@
         Moving…
       {/if}
     </div>
+    {/key}
   {:else}
     {@const left = timeLeft(torrent)}
+    {#key shown}
     <ProgressBar fraction={progressOf(torrent) ?? 0} done={torrent.completed} tall />
     <!-- under the bar and as long as it, short of the figure at its end -->
     {#if pieces}<div class="-mt-1.5 mr-11"><PieceBar map={pieces} /></div>{/if}
@@ -279,6 +302,7 @@
         <Label for="super-seed">Super-seeding</Label>
       </div>
     </div>
+    {/key}
 
     <!-- the tabs wrap the stack whole: their list is one pane's heading and their panels its body -->
     <Tabs.Root bind:value={tab} class="flex flex-1 flex-col">
@@ -315,6 +339,7 @@
             {#if coming > 0}<Skeleton rows={Math.min(coming, 8)} />{/if}
           {:else if key === 'files'}
             {#if isKnown(torrent)}
+              {#key shown}
               <FileTree
                 name={torrent.name}
                 files={torrent.files}
@@ -323,10 +348,12 @@
                 onchange={(next) => files.ask(next, onselectfiles)}
                 onpriorities={(next) => priorities.ask(next, onpriorities)}
               />
+              {/key}
             {/if}
           {:else if torrent.kind === 'downloading'}
             <Tabs.Content value="trackers">
               <TrackerTable
+                of={shown}
                 trackers={torrent.trackers}
                 private={torrent.private}
                 onadd={onaddtracker}
@@ -335,10 +362,10 @@
               />
             </Tabs.Content>
             <Tabs.Content value="peers">
-              <PeerTable peers={torrent.peers} />
+              <PeerTable of={shown} peers={torrent.peers} />
             </Tabs.Content>
           {:else}
-            <PeerTable peers={keptPeers} stopped />
+            <PeerTable of={shown} peers={keptPeers} stopped />
           {/if}
         {/snippet}
       </Panes>

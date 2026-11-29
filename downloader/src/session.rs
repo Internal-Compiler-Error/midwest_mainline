@@ -1690,7 +1690,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn progress(&self, stats: &TorrentSwarmStats, rates: &Rates) -> Progress {
+    fn progress(&self, stats: &TorrentSwarmStats, rates: &Rates, lists: Lists) -> Progress {
         let torrent = &self.torrent;
         let selected = self.selected.borrow();
         let priorities = self.priorities.borrow();
@@ -1699,7 +1699,10 @@ impl Shown {
             info_hash: torrent.info_hash.to_string(),
             name: torrent.name.clone(),
             root: self.root.display().to_string(),
-            files: file_infos(torrent, &selected, &priorities),
+            files: match lists {
+                Lists::Full => file_infos(torrent, &selected, &priorities),
+                Lists::Left => vec![],
+            },
             total_size: torrent.total_size,
             downloaded: stats.downloaded,
             wasted: stats.wasted,
@@ -1719,6 +1722,15 @@ impl Shown {
             feed: self.feed.borrow().clone(),
         }
     }
+}
+
+/// Whether a torrent's state comes with its lists: the files, the peers and the trackers,
+/// which are most of what there is to build and to send, and which only someone looking at
+/// that torrent wants.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lists {
+    Full,
+    Left,
 }
 
 /// What a torrent's task publishes; `Session::torrents` turns this into a `TorrentState`.
@@ -2618,20 +2630,44 @@ impl Session {
         }
     }
 
-    /// The current state of every torrent, ready to render. Cheap enough to call every frame.
+    /// The current state of every torrent, ready to render, each with its files, peers and
+    /// trackers: as much to build and to send as the torrents have of those, so what a front
+    /// end asks for many times a second is `summaries`, and `torrent` for the one it shows.
     ///
     /// Also where the newer versions that followed DHT keys found (BEP 46) join the session.
     pub fn torrents(&mut self) -> Vec<(TorrentId, TorrentState)> {
+        self.listed(Lists::Full)
+    }
+
+    /// `torrents` with every torrent's lists (`Progress::files`, `peers`, `trackers`) left
+    /// empty: what a list of torrents shows, at a cost that doesn't grow with their swarms.
+    /// A torrent waiting for its files to be chosen still has its files.
+    pub fn summaries(&mut self) -> Vec<(TorrentId, TorrentState)> {
+        self.listed(Lists::Left)
+    }
+
+    /// One torrent's state in full, as `torrents` has it.
+    pub fn torrent(&mut self, id: TorrentId) -> Option<TorrentState> {
+        self.take_in();
+        self.torrents.get_mut(&id).map(|entry| entry.state(Lists::Full))
+    }
+
+    fn listed(&mut self, lists: Lists) -> Vec<(TorrentId, TorrentState)> {
+        self.take_in();
+        self.torrents
+            .iter_mut()
+            .map(|(id, entry)| (*id, entry.state(lists)))
+            .collect()
+    }
+
+    /// Adds what the torrents' own tasks found to add since anyone last looked.
+    fn take_in(&mut self) {
         while let Ok(update) = self.updates.1.try_recv() {
             self.add_update(update);
         }
         while let Ok(readd) = self.readds.1.try_recv() {
             self.readd(readd);
         }
-        self.torrents
-            .iter_mut()
-            .map(|(id, entry)| (*id, entry.state()))
-            .collect()
     }
 
     /// Stops everything, keeping files and resume data, and shuts the runtime down. Every
@@ -2683,7 +2719,7 @@ impl Entry {
         })
     }
 
-    fn state(&mut self) -> TorrentState {
+    fn state(&mut self, lists: Lists) -> TorrentState {
         let phase = self.phase.borrow_and_update().clone();
         match phase {
             Phase::Failed { error, .. } => TorrentState::Failed {
@@ -2736,10 +2772,12 @@ impl Entry {
                 let stats = stats.borrow().clone();
                 self.rates.update(stats.downloaded, stats.uploaded);
                 self.pace.record(stats.left as u64);
-                let mut progress = shown.progress(&stats, &self.rates);
+                let mut progress = shown.progress(&stats, &self.rates, lists);
                 progress.time_left = self.pace.time_left(stats.left as u64, self.rates.download_bps);
-                progress.peers = self.peers(&peers.borrow());
-                progress.trackers = trackers.borrow().iter().map(tracker_info).collect();
+                if lists == Lists::Full {
+                    progress.peers = self.peers(&peers.borrow());
+                    progress.trackers = trackers.borrow().iter().map(tracker_info).collect();
+                }
                 TorrentState::Downloading(progress)
             }
             Phase::Paused {
@@ -2748,31 +2786,40 @@ impl Entry {
                 reason,
                 peers,
             } => {
-                let mut progress = self.idle(&shown, &stats);
+                let mut progress = self.idle(&shown, &stats, lists);
                 // `idle` forgot every rate, so these come out as moving nothing
-                progress.peers = self.peers(&peers);
+                if lists == Lists::Full {
+                    progress.peers = self.peers(&peers);
+                }
                 self.peer_rates.clear();
                 TorrentState::Paused { progress, reason }
             }
-            Phase::Queued { shown, stats } => TorrentState::Queued(self.idle(&shown, &stats)),
+            Phase::Queued { shown, stats } => TorrentState::Queued(self.idle(&shown, &stats, lists)),
         }
     }
 
     /// The progress of a torrent that isn't running, which moves nothing.
-    fn idle(&mut self, shown: &Shown, stats: &TorrentSwarmStats) -> Progress {
+    fn idle(&mut self, shown: &Shown, stats: &TorrentSwarmStats, lists: Lists) -> Progress {
         self.rates = Rates::new();
         self.pace = Pace::new();
         self.peer_rates.clear();
-        shown.progress(stats, &self.rates)
+        shown.progress(stats, &self.rates, lists)
     }
 
     fn peers(&mut self, snapshots: &[PeerSnapshot]) -> Vec<PeerInfo> {
-        self.peer_rates
-            .retain(|addr, _| snapshots.iter().any(|p| p.addr == *addr));
+        let here: HashSet<_> = snapshots.iter().map(|p| p.addr).collect();
+        self.peer_rates.retain(|addr, _| here.contains(addr));
         snapshots
             .iter()
             .map(|p| {
-                let rates = self.peer_rates.entry(p.addr).or_insert_with(Rates::new);
+                // A peer is first looked at whenever someone first asks for the peers, which
+                // may be long after it connected: its rates start from what it has moved by
+                // now, at the speed the swarm has measured it at, and not from nothing (all
+                // it ever sent, over the half second to the next look).
+                let rates = self
+                    .peer_rates
+                    .entry(p.addr)
+                    .or_insert_with(|| Rates::from(p.downloaded, p.uploaded, p.download_bps));
                 rates.update(p.downloaded, p.uploaded);
                 PeerInfo {
                     addr: p.web_seed.clone().unwrap_or_else(|| p.addr.to_string()),
@@ -3040,11 +3087,17 @@ const RATE_MEMORY: Duration = Duration::from_secs(3);
 
 impl Rates {
     fn new() -> Self {
+        Self::from(0, 0, 0.0)
+    }
+
+    /// Of something that has moved `downloaded` and `uploaded` already, and is known to be
+    /// downloading at `download_bps`.
+    fn from(downloaded: u64, uploaded: u64, download_bps: f64) -> Self {
         Self {
             last_sample: Instant::now(),
-            last_downloaded: 0,
-            last_uploaded: 0,
-            download_bps: 0.0,
+            last_downloaded: downloaded,
+            last_uploaded: uploaded,
+            download_bps,
             upload_bps: 0.0,
         }
     }
@@ -3518,6 +3571,46 @@ mod test {
             "the resume file has the new bitfield"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A summary is the torrent without its lists; asked for by itself, it has them.
+    #[test]
+    fn summaries_leave_out_the_lists_a_single_torrent_has() {
+        let dir = scratch("summaries");
+        let torrent_file = write_torrent_file(&dir);
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
+
+        let summaries = session.summaries();
+        let [(listed, TorrentState::Downloading(summary))] = &summaries[..] else {
+            panic!("expected the one running torrent, got {summaries:?}");
+        };
+        assert_eq!(*listed, id);
+        assert!(summary.files.is_empty() && summary.peers.is_empty() && summary.trackers.is_empty());
+
+        let Some(TorrentState::Downloading(full)) = session.torrent(id) else {
+            panic!("the torrent by itself");
+        };
+        assert!(!full.files.is_empty() && !full.trackers.is_empty());
+        assert_eq!((&full.name, full.total_size), (&summary.name, summary.total_size));
+        assert_eq!(session.torrents()[0].1.progress().unwrap().files, full.files);
+        assert!(session.torrent(id + 1).is_none());
+    }
+
+    /// A peer first looked at long after it connected isn't shown as having sent everything
+    /// it ever did in the half second since.
+    #[test]
+    fn a_peer_first_looked_at_late_starts_at_its_measured_rate() {
+        let mut rates = Rates::from(900_000_000, 5_000_000, 2_000_000.0);
+        assert_eq!(rates.download_bps, 2_000_000.0);
+        rates.sample(900_500_000, 5_000_000, Duration::from_millis(500));
+        assert!(
+            rates.download_bps < 2_000_000.0 && rates.download_bps > 1_000_000.0,
+            "{}",
+            rates.download_bps
+        );
+        assert_eq!(rates.upload_bps, 0.0);
     }
 
     /// A torrent that failed still takes commands: removing it deletes its resume file (and

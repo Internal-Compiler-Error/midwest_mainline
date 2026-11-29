@@ -1,10 +1,10 @@
 <script lang="ts" module>
   import { fraction } from './format'
   import type { TimeLeft } from './api'
-  import { isKnown, type TorrentRow } from './api'
+  import { isKnown, type TorrentSummary } from './api'
 
   /** What a torrent is doing, in the words of someone waiting for a download. */
-  export function stateOf(t: TorrentRow): string {
+  export function stateOf(t: TorrentSummary): string {
     switch (t.kind) {
       case 'resolving':
         return 'Getting details'
@@ -27,7 +27,7 @@
   }
 
   /** How far along it is, of what's known to be wanted; null where that isn't known yet. */
-  export function progressOf(t: TorrentRow): number | null {
+  export function progressOf(t: TorrentSummary): number | null {
     if (isKnown(t)) return fraction(t.verified_pieces, t.total_pieces)
     if (t.kind === 'checking') return fraction(t.checked_pieces, t.total_pieces)
     // a rename is over before there's anything to count
@@ -35,7 +35,7 @@
   }
 
   /** When it would all be here, null when nothing says. */
-  export function timeLeft(t: TorrentRow): TimeLeft | null {
+  export function timeLeft(t: TorrentSummary): TimeLeft | null {
     return t.kind === 'downloading' && !t.completed ? t.time_left : null
   }
 
@@ -71,7 +71,7 @@
     oncopymagnet,
     onremove,
   }: {
-    torrents: TorrentRow[]
+    torrents: TorrentSummary[]
     selected: TorrentId | null
     onselect: (id: TorrentId) => void
     onpause: (id: TorrentId) => void
@@ -89,28 +89,28 @@
   /// The torrents about to be removed with their files, while that's being asked about:
   /// deleting what was downloaded can't be taken back, and is one slip away from the item
   /// above it in the menu.
-  let deleting = $state<TorrentRow[] | null>(null)
+  let deleting = $state<TorrentSummary[] | null>(null)
   /// a moment later: the menu is still closing under the click, and takes what opens with it
-  const ask = (them: TorrentRow[]) => setTimeout(() => (deleting = them))
+  const ask = (them: TorrentSummary[]) => setTimeout(() => (deleting = them))
   function deleteThem() {
     for (const t of deleting ?? []) onremove(t.id, true)
     deleting = null
   }
 
-  const name = (t: TorrentRow) => (t.kind === 'resolving' || t.kind === 'failed' ? (sourceName(t.source) ?? t.source) : t.name)
-  const size = (t: TorrentRow) => ('total_size' in t ? t.total_size : null)
-  const down = (t: TorrentRow) => (t.kind === 'downloading' && !t.completed ? t.download_bps : null)
-  const up = (t: TorrentRow) => (t.kind === 'downloading' ? t.upload_bps : null)
+  const name = (t: TorrentSummary) => (t.kind === 'resolving' || t.kind === 'failed' ? (sourceName(t.source) ?? t.source) : t.name)
+  const size = (t: TorrentSummary) => ('total_size' in t ? t.total_size : null)
+  const down = (t: TorrentSummary) => (t.kind === 'downloading' && !t.completed ? t.download_bps : null)
+  const up = (t: TorrentSummary) => (t.kind === 'downloading' ? t.upload_bps : null)
 
   /// What a torrent's bar is drawn in: the colour of the progress bar in its details while it
   /// runs, whether it's still coming or all here, and others for stopped and for broken.
-  function tone(t: TorrentRow): string {
+  function tone(t: TorrentSummary): string {
     if (t.kind === 'failed') return 'var(--destructive)'
     if (t.kind === 'paused' || t.kind === 'queued') return 'color-mix(in oklab, var(--muted-foreground) 55%, transparent)'
     return 'var(--primary)'
   }
 
-  const columns: Column<TorrentRow>[] = [
+  const columns: Column<TorrentSummary>[] = [
     { key: 'name', label: 'Name', width: 380, class: 'truncate', value: name },
     { key: 'progress', label: 'Progress', width: 80, right: true, value: progressOf },
     { key: 'state', label: 'Status', width: 130, class: 'truncate text-muted-foreground', value: stateOf },

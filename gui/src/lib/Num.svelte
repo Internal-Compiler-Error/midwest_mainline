@@ -3,14 +3,17 @@
   // damped spring, so the figure glides rather than jumps and settles without overshoot.
   // `format` gets the in-between value and the destination, so a unit (KiB, MiB) can be taken
   // from where the number is going rather than flicker as the spring crosses a boundary.
-  import { Spring } from 'svelte/motion'
+  import { onDestroy, untrack } from 'svelte'
+  import { Glide } from './glide.svelte'
 
   let {
     value,
     format = (n: number) => String(Math.round(n)),
   }: { value: number; format?: (n: number, target: number) => string } = $props()
 
-  const spring = Spring.of(() => value, { stiffness: 0.12, damping: 1 })
+  const glide = new Glide(untrack(() => value))
+  $effect.pre(() => glide.to(value))
+  onDestroy(() => glide.stop())
 </script>
 
-<span class="tabular-nums">{format(spring.current, value)}</span>
+<span class="tabular-nums">{format(glide.current, value)}</span>

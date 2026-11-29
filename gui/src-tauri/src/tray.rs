@@ -71,7 +71,7 @@ fn follow(app: &AppHandle, tray: &TrayIcon, pause: &MenuItem<tauri::Wry>, resume
     loop {
         let control = &app.state::<App>().control;
         // the rates are as of the last listing
-        let torrents = control.torrents();
+        let torrents = control.summaries();
         let status = control.status();
         let text = rates_text(status.download_bps, status.upload_bps);
         let can = (
@@ -101,7 +101,7 @@ fn can_resume(t: &TorrentState) -> bool {
 
 fn pause_all(app: &AppHandle) {
     let control = &app.state::<App>().control;
-    for torrent in control.torrents() {
+    for torrent in control.summaries() {
         if can_pause(&torrent.state) {
             control.pause(torrent.id);
         }
@@ -110,7 +110,7 @@ fn pause_all(app: &AppHandle) {
 
 fn resume_all(app: &AppHandle) {
     let control = &app.state::<App>().control;
-    for torrent in control.torrents() {
+    for torrent in control.summaries() {
         if can_resume(&torrent.state) {
             control.unpause(torrent.id);
         }

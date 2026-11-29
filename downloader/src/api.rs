@@ -197,8 +197,19 @@ async fn status(control: Ctl) -> Reply<Response> {
     Ok(ok(with(control, Control::fresh_status).await?))
 }
 
-async fn list(control: Ctl) -> Reply<Response> {
-    Ok(ok(with(control, Control::torrents).await?))
+/// `?lists=0` leaves out each torrent's files, peers and trackers (`Control::summaries`): what
+/// a client that shows a list and asks often wants, at a cost that doesn't grow with the swarms.
+async fn list(control: Ctl, RawQuery(query): RawQuery) -> Reply<Response> {
+    let mut lists = true;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match (&*key, &*value) {
+            ("lists", "" | "1" | "true") => lists = true,
+            ("lists", "0" | "false") => lists = false,
+            _ => return Err(ApiError::bad_request(format!("unknown option {key}={value}"))),
+        }
+    }
+    let rows = with(control, move |c| if lists { c.torrents() } else { c.summaries() }).await?;
+    Ok(ok(rows))
 }
 
 async fn details(control: Ctl, Path(id): Path<TorrentId>) -> Reply<Response> {

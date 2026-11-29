@@ -262,6 +262,18 @@ async fn a_torrent_is_added_watched_to_completion_and_removed() {
     let status = daemon.get("/status").await;
     assert!(status["download_bps"].is_number());
 
+    // the list without the lists: the same torrent, its files, peers and trackers left out
+    let light = daemon.get("/torrents?lists=0").await;
+    assert_eq!(light[0]["id"], list[0]["id"]);
+    assert_eq!(light[0]["name"], list[0]["name"]);
+    assert_eq!(light[0]["files"], json!([]));
+    assert_eq!(light[0]["trackers"], json!([]));
+    assert_ne!(list[0]["files"], json!([]));
+    assert_eq!(
+        daemon.call(Method::GET, "/torrents?lists=maybe", None).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
     // the same torrent again is a failed entry, not a second copy
     let again = daemon.add_torrent(metainfo, &query).await;
     daemon.wait_for(again, "failed", |row| row["kind"] == "failed").await;

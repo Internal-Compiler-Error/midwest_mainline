@@ -8,7 +8,8 @@
   import { humanBytes, percent, rate } from './format'
   import Num from './Num.svelte'
 
-  let { peers, stopped = false }: { peers: Peer[]; stopped?: boolean } = $props()
+  /// `of`: whose peers, which a table that outlives a torrent's details is told (see DataTable)
+  let { peers, of, stopped = false }: { peers: Peer[]; of?: unknown; stopped?: boolean } = $props()
 
   $effect(() => countries.want(peers.map((p) => p.addr)))
 
@@ -36,6 +37,7 @@
 {#key countries.on}
 <DataTable
   name="peers"
+  {of}
   rows={peers}
   rowKey={(p) => p.addr}
   {columns}

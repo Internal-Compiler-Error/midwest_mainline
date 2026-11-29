@@ -49,12 +49,59 @@ describe('the peer table', () => {
     )
     await open(state({ torrents: [downloading(1, 'a.iso', { peers })] }))
     await $$(ADDRESSES)[0].waitForDisplayed()
-    expect(await $$(ADDRESSES).length).toBe(peers.length)
+    // room for every one of them, of which the rows in view are drawn
+    const row = await $$(`${PANEL} tbody tr[data-key]`)[0].getSize('height')
+    expect(await $(`${PANEL} tbody`).getSize('height')).toBeCloseTo(peers.length * row, -1)
 
     for (const size of SIZES) {
       await viewport(size)
       expect(await layoutProblems(PANEL)).toEqual([])
     }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('draws only the rows in view of a long table, wherever it is scrolled to', async () => {
+    const addrs = Array.from({ length: 500 }, (_, n) => `10.1.${n >> 8}.${n & 255}:6881`)
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers: addrs.map((addr) => peer(addr)) })] }))
+    await $$(ADDRESSES)[0].waitForDisplayed()
+    // scrolls the box the table is in to `to`, and says what is drawn once that has settled
+    const scrolled = (to: number) =>
+      browser.execute(
+        async (panel, to) => {
+          const table = document.querySelector(`${panel} table`)!
+          let box = table.parentElement!
+          while (!(box.scrollHeight > box.clientHeight + 50 && getComputedStyle(box).overflowY !== 'visible')) box = box.parentElement!
+          box.scrollTop = to
+          await new Promise((done) => setTimeout(done, 400))
+          const view = box.getBoundingClientRect()
+          const rows = [...table.querySelectorAll<HTMLElement>('tbody tr[data-key]')]
+          // below the headers, which scroll with the rows
+          const seen = rows.filter((row) => row.getBoundingClientRect().bottom > view.top + 40 && row.getBoundingClientRect().top < view.bottom)
+          return {
+            at: box.scrollTop,
+            drawn: rows.length,
+            first: seen[0]?.dataset.key,
+            filled: seen.length * seen[0].getBoundingClientRect().height >= view.height - 80,
+            tall: table.getBoundingClientRect().height,
+          }
+        },
+        PANEL,
+        to,
+      )
+    const top = await scrolled(0)
+    expect(top.first).toBe(addrs[0])
+    expect(top.drawn).toBeLessThan(80)
+    // as tall as all its rows, so the scrollbar says how many there are
+    expect(top.tall).toBeGreaterThan(500 * 25)
+    // far past the rows that were drawn: it stays where it was put, among rows from there
+    const far = await scrolled(6000)
+    expect(far).toMatchObject({ at: 6000, filled: true })
+    expect(addrs.indexOf(far.first!)).toBeGreaterThan(150)
+    expect(far.drawn).toBeLessThan(80)
+    const end = await scrolled(1e6)
+    expect(end.filled).toBe(true)
+    expect(addrs.indexOf(end.first!)).toBeGreaterThan(480)
+    expect((await scrolled(0)).first).toBe(addrs[0])
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 

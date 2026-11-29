@@ -47,9 +47,17 @@ fn status(app: State<App>) -> SessionStatus {
     app.control.status()
 }
 
+/// Every torrent, without its files, peers and trackers: what the list shows, asked for four
+/// times a second whatever the swarms are like.
 #[tauri::command(async)]
 fn torrents(app: State<App>) -> Vec<TorrentRow> {
-    app.control.torrents()
+    app.control.summaries()
+}
+
+/// One torrent with its lists, for the details panel; null once it's gone.
+#[tauri::command(async)]
+fn torrent(app: State<App>, id: TorrentId) -> Option<TorrentRow> {
+    app.control.torrent(id)
 }
 
 #[tauri::command(async)]
@@ -335,6 +343,7 @@ fn main() {
             countries::countries_load,
             countries::countries_of,
             torrents,
+            torrent,
             status,
             add_torrent,
             add_torrent_asking,
