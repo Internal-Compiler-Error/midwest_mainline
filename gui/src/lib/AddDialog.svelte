@@ -46,8 +46,9 @@
       showing = torrent.id
       selected = torrent.files.map((f) => f.selected)
       priorities = torrent.files.map((f) => f.priority)
-      root = torrent.root
       category = torrent.category ?? ''
+      // one put in a category while it was still being looked up goes to that category's folder
+      root = categories.find((c) => c.name === category)?.dir ?? torrent.root
       tags = torrent.tags.join(', ')
       rootChosen = false
     }

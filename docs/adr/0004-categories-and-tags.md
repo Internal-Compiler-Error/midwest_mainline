@@ -49,6 +49,11 @@ filter parameters; a client filters the list it gets.
 - Operations: `set_category`, `set_tags`, `categories`, `define_category`, `remove_category`
   on `Control`; `category`/`tags` on `POST /torrents` and `PATCH /torrents/{id}`, and
   `/categories` in the HTTP API.
+- Every summary row carries its tags, a list, where ADR 3 asks that a list's row hold figures
+  and not lists. Tags are a handful of short names a torrent, and the list is narrowed by
+  them on every poll, so they're there; a client that tags by the hundred pays for it.
+- A torrent waiting for a download slot writes its resume file while it waits (it wrote none
+  until it ran, and one that had never run was gone at the next start).
 - A BEP 46 successor takes its predecessor's category and tags, as it does its priorities.
 - A category or tags set while a torrent's entry shows a failure aren't written until it runs
   again, and a retry reads the resume file's; the same is true of its other switches.

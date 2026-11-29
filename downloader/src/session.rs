@@ -1398,7 +1398,7 @@ impl TorrentTask {
         // held while something wanted is missing, so seeding never counts
         let mut slot = match self.wanted_missing(torrent, verified) {
             false => None,
-            true => match self.wait_for_slot(torrent, root, verified).await {
+            true => match self.wait_for_slot(torrent, root, verified, !*resumed).await {
                 Ok(permit) => permit,
                 Err(action) => return Ok((action, None)),
             },
@@ -1563,13 +1563,20 @@ impl TorrentTask {
         wanted.iter_ones().any(|piece| !verified[piece])
     }
 
-    /// Waits for an active-download slot, showing the torrent as queued meanwhile. `None` if
-    /// a selection change leaves nothing to download, for it to seed without one.
+    /// Waits for an active-download slot, showing the torrent as queued meanwhile and keeping
+    /// its resume file up to date with the switches: a torrent can wait a long while, and
+    /// one that has never run would otherwise be gone at the next start. `None` if a
+    /// selection change leaves nothing to download, for it to seed without one.
+    ///
+    /// `new` is a torrent the session hasn't had before: its root is made, so that the next
+    /// start finds the folder there with nothing in it yet rather than a drive that isn't
+    /// mounted.
     async fn wait_for_slot(
         &mut self,
         torrent: &Arc<Torrent>,
         root: &Path,
         verified: &BitBox<u8, Msb0>,
+        new: bool,
     ) -> Result<Option<SlotPermit>, Action> {
         let slots = self.slots.clone();
         let acquire = slots.acquire();
@@ -1587,6 +1594,17 @@ impl TorrentTask {
                 shown: self.shown(torrent, root),
                 stats: TorrentSwarmStats::for_verified(torrent, verified.clone(), wanted),
             });
+            // only one that does wait: with a slot free it runs at once, and running is what
+            // writes its file
+            tokio::select! {
+                biased;
+                permit = &mut acquire => return Ok(Some(permit)),
+                _ = std::future::ready(()) => {}
+            }
+            if new && let Err(e) = tokio::fs::create_dir_all(root).await {
+                tracing::warn!("couldn't make {}: {e}", root.display());
+            }
+            self.save_stopped(torrent, root, verified, None).await;
             tokio::select! {
                 permit = &mut acquire => return Ok(Some(permit)),
                 action = self.controls.next(None) => match action {
@@ -4712,6 +4730,52 @@ mod test {
         labels_saved(&path, &labels);
         assert_eq!(session.labels(ids[0]), Some(labels));
         assert_eq!(session.categories().len(), 1);
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A torrent waiting its turn is sorted like any other, and is still sorted, and still
+    /// there, after a restart.
+    #[test]
+    fn a_queued_torrent_keeps_its_category_and_tags() {
+        let dir = scratch("labels-queued");
+        let config = || {
+            let mut config = test_config(&dir);
+            config.settings.max_active_downloads = 1;
+            config
+        };
+        let mut session = Session::new(config()).unwrap();
+        let first = session.add(
+            write_torrent_named(&dir, "first", 1).display().to_string(),
+            dir.join("downloads"),
+        );
+        wait_for(&mut session, first, |s| matches!(s, Some(TorrentState::Downloading(_))));
+        let second = session.add(
+            write_torrent_named(&dir, "second", 2).display().to_string(),
+            dir.join("downloads"),
+        );
+        wait_for(&mut session, second, |s| matches!(s, Some(TorrentState::Queued(_))));
+        session.set_category(second, Some("Films")).unwrap();
+        session.set_tags(second, ["new"]).unwrap();
+        let labels = Labels {
+            category: Some("Films".to_string()),
+            tags: ["new".to_string()].into(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.labels(second) != Some(labels.clone()) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.shutdown();
+
+        let mut session = Session::new(config()).unwrap();
+        let ids = session.resume_all();
+        assert_eq!(ids.len(), 2, "the queued one has a resume file too");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ids.iter().any(|id| session.labels(*id) == Some(labels.clone())) {
+            assert!(Instant::now() < deadline, "{:?}", session.categories());
+            std::thread::sleep(Duration::from_millis(10));
+        }
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }

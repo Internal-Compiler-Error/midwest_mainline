@@ -176,6 +176,15 @@ describe('categories and tags', () => {
     // its torrents are still here, in no category
     expect(await names()).toHaveLength(5)
     expect(await chips('Category')).toEqual(['Books 0', 'Linux 1', 'Music 0', 'None 4'])
+
+    // the settings dialog saves the settings whole, the categories as they are now among them
+    await $('button[title="settings"]').click()
+    await dialog.waitForDisplayed()
+    await settled()
+    await dialog.$('button=Save').click()
+    await browser.waitUntil(async () => (await calls('update_settings')).length === 1)
+    const saved = (await calls<{ settings: { categories: Record<string, unknown> } }>('update_settings'))[0]
+    expect(saved.settings.categories).toEqual({ Books: { dir: null }, Music: { dir: '/Volumes/Media/Music' } })
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
@@ -211,6 +220,13 @@ describe('categories and tags', () => {
     expect((await calls<{ root: string }>('start_torrent')).at(-1)).toMatchObject({ id: 7, root: FILMS })
     expect(await calls('set_category')).toEqual([{ id: 7, category: 'Films' }])
     expect(await calls('set_tags')).toEqual([{ id: 7, tags: ['to watch', 'new'] }])
+    // the category's folder was this torrent's: the next one is offered the usual folder
+    await dialog.waitForDisplayed({ reverse: true })
+    await settled()
+    await $('input[aria-label="magnet link"]').setValue(`magnet:?xt=urn:btih:${'ab'.repeat(20)}`)
+    await $('button=Add').click()
+    await browser.waitUntil(async () => (await calls('add_torrent_asking')).length === 1)
+    expect(await calls('add_torrent_asking')).toMatchObject([{ root: '/Users/someone/Downloads' }])
 
     // a folder typed is the user's: a category picked afterwards leaves it
     await open(state({ ...sorted(), torrents: [choosing] }))

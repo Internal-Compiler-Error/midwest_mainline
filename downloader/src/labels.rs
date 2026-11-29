@@ -24,7 +24,7 @@ pub struct Labels {
 
 /// What `Settings::categories` holds for a category.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Category {
     /// where a torrent added with this category goes unless the caller says where; `None` is
     /// `Settings::download_dir`
