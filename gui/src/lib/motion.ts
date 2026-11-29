@@ -54,11 +54,14 @@ const spring = bezier(0.32, 0.72, 0, 1)
  * phone does. For something large this is the way to move it. Changing its height instead, as
  * `tuck` does, has everything in it laid out again on every frame, and a panel of tables
  * can't be laid out sixty times a second; a slide is the compositor's work alone and keeps
- * the display's own rate. */
+ * the display's own rate. Its parent has to be positioned, and the sheet opaque. */
 export function rise(_node: HTMLElement): TransitionConfig {
   return {
     duration: MOTION && 380,
     easing: spring,
-    css: (t) => `transform: translateY(${(1 - t) * 100}%)`,
+    // out of the flow while it moves, over whatever shares the box with it: that has the
+    // whole box from the moment the sheet starts down and until it has come up, where a sheet
+    // still in the flow would uncover nothing but the room it was leaving
+    css: (t) => `position: absolute; inset-inline: 0; bottom: 0; z-index: 10; transform: translateY(${(1 - t) * 100}%)`,
   }
 }

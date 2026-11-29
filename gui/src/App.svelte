@@ -350,7 +350,7 @@
     </section>
   {:else}
     <!-- clipped, so the details on their way up or down aren't drawn over the footer -->
-    <main bind:this={main} class="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <main bind:this={main} class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <!-- the list and the details each scroll by themselves, either side of a divider -->
       <!-- the gutter is kept for the same reason as a pane's (see Panes.svelte) -->
       <div class="min-h-16 flex-1 overflow-auto p-3 [scrollbar-gutter:stable]">
@@ -410,7 +410,7 @@
         <!-- The details and the divider at their head are one sheet, which rises from the foot
              of the window and sinks back the same way; the divider is its top edge and goes
              with it, where on its own it stood at the top waiting for the rest to arrive. -->
-        <div class="flex min-h-24 shrink-0 flex-col" style="height: {detailsShare * 100}%" transition:rise>
+        <div class="flex min-h-24 shrink-0 flex-col bg-background" style="height: {detailsShare * 100}%" transition:rise>
           <!-- taller than the line it draws, so it's easy to take hold of; the arrow keys move
                it too. A focusable separator is a widget (ARIA's window splitter), which
                Svelte's checks don't know -->

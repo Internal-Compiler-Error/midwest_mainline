@@ -136,17 +136,21 @@ describe('the default view', () => {
     const selectedRows = () => $$('main tr[data-state="selected"]').length
 
     // By its own button. They sink as the sheet they are: watched frame by frame from the
-    // click, they're caught part way down, still their full size.
+    // click, they're caught part way down, still their full size, and the list already has
+    // the room they're leaving (it had it only once they were gone, and what they uncovered
+    // on the way was blank).
     const sinking = await browser.execute(
       () =>
         new Promise<boolean>((done) => {
+          const main = document.querySelector('main')!
           const sheet = document.querySelector('main [role="separator"][aria-label="details height"]')!.nextElementSibling!
           const rest = sheet.getBoundingClientRect()
           const start = performance.now()
           ;(document.querySelector('button[title^="close the details"]') as HTMLElement).click()
           const watch = () => {
             const now = sheet.getBoundingClientRect()
-            if (now.top > rest.top + 2 && Math.abs(now.height - rest.height) < 1) done(true)
+            if (now.top > rest.top + 2 && Math.abs(now.height - rest.height) < 1)
+              done(Math.abs(main.firstElementChild!.getBoundingClientRect().height - main.getBoundingClientRect().height) < 1)
             else if (performance.now() - start > 1000) done(false)
             else requestAnimationFrame(watch)
           }
