@@ -21,7 +21,19 @@ export const config: WebdriverIO.Config = {
   capabilities: [
     {
       browserName: 'chrome',
-      'goog:chromeOptions': { args: ['--headless=new', '--window-size=1280,900', '--force-dark-mode'] },
+      'goog:chromeOptions': {
+        args: [
+          '--headless=new',
+          '--window-size=1280,900',
+          '--force-dark-mode',
+          // Chrome slows the timers and stops the frames of a window it takes to be in the
+          // background, which one of four headless ones can be: a fade then never ends, and a
+          // row waits for a beat that doesn't come
+          '--disable-background-timer-throttling',
+          '--disable-backgrounding-occluded-windows',
+          '--disable-renderer-backgrounding',
+        ],
+      },
     },
   ],
   logLevel: 'warn',
