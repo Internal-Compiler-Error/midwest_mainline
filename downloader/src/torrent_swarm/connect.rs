@@ -125,6 +125,7 @@ impl TorrentSwarm {
     /// Our side of the opening exchange, in the order BEP 10 and BEP 6 expect.
     pub(super) fn open(&self, peer: &mut Peer, extensions: bool, dht: bool) -> io::Result<()> {
         if extensions {
+            peer.tex_offered = self.announcers.lock().unwrap().verified();
             peer.send_extended_handshake(
                 self.torrent.metadata_size(),
                 self.torrent.private,

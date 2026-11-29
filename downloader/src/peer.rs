@@ -1,3 +1,4 @@
+use crate::announcer::exchange;
 use crate::defs::Identity;
 use crate::settings::{
     BLOCK_SIZE, MAX_QUEUED_UPLOADS, MAX_REQUEST_WINDOW, MIN_REQUEST_WINDOW, PEER_OUTBOX, RATE_WINDOW,
@@ -14,7 +15,7 @@ use bitvec::prelude::*;
 use futures::StreamExt;
 use juicy_bencode::BencodeItemView;
 use midwest_mainline::message::{compact_addr, parse_compact_addr};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::AbortHandle;
 use tokio_util::bytes::{Buf, Bytes, BytesMut};
 use tokio_util::codec::{Encoder, FramedRead};
+use url::Url;
 
 /// The BEP 10 extensions we speak. Each one's value is the message id we ask peers to send it
 /// to us on: entirely our own choice, only the ids peers want from us are negotiated.
@@ -39,12 +41,15 @@ pub(crate) enum Extension {
     LtDonthave = 3,
     /// BEP 55
     UtHolepunch = 4,
+    /// BEP 28
+    LtTex = 5,
 }
 
 impl Extension {
     /// In name order, which is the order bencode wants them in in the handshake's `m`.
-    const ALL: [Extension; 4] = [
+    const ALL: [Extension; 5] = [
         Extension::LtDonthave,
+        Extension::LtTex,
         Extension::UtHolepunch,
         Extension::UtMetadata,
         Extension::UtPex,
@@ -65,6 +70,7 @@ impl Extension {
             Extension::UtPex => "ut_pex",
             Extension::LtDonthave => "lt_donthave",
             Extension::UtHolepunch => "ut_holepunch",
+            Extension::LtTex => "lt_tex",
         }
     }
 }
@@ -292,6 +298,12 @@ pub(crate) struct Peer {
     pub yourip: Option<IpAddr>,
     /// BEP 5: it told us where its DHT node listens
     dht_port: Option<u16>,
+    /// BEP 28: our verified trackers when it connected, sorted, which our handshake's `tr` is
+    /// the hash of
+    pub tex_offered: Vec<String>,
+    /// BEP 28: the trackers it knows of from us, or by its own `tr` had already; `None`
+    /// until its extended handshake
+    tex_told: Option<HashSet<String>>,
 
     /// identifies this connection in `Incoming`
     pub conn: u64,
@@ -501,6 +513,8 @@ impl Peer {
             upload_only: false,
             yourip: None,
             dht_port: None,
+            tex_offered: vec![],
+            tex_told: None,
             listen_port: None,
             their_reqq: None,
             learned_reqq: None,
@@ -694,6 +708,18 @@ impl Peer {
                 }
             }
         }
+        // BEP 28: a peer whose list was ours when we shook hands has nothing to hear of it; a
+        // later handshake doesn't put that in question again
+        if self.tex_told.is_none() {
+            let same = matches!(
+                dict.get(b"tr".as_slice()),
+                Some(BencodeItemView::ByteString(tr)) if **tr == exchange::list_hash(&self.tex_offered)
+            );
+            self.tex_told = Some(match same {
+                true => self.tex_offered.iter().cloned().collect(),
+                false => HashSet::new(),
+            });
+        }
         if let Some(BencodeItemView::Integer(reqq)) = dict.get(b"reqq".as_slice()) {
             self.their_reqq = usize::try_from(*reqq).ok().filter(|n| *n > 0);
         }
@@ -851,6 +877,7 @@ impl Peer {
             listen_port,
             self.remote_addr.ip().to_canonical(),
             client_name,
+            (!private).then(|| exchange::list_hash(&self.tex_offered)),
         );
         self.send(BtMessage::Extended(Extended {
             ext_id: 0,
@@ -976,6 +1003,25 @@ impl Peer {
     /// BEP 11 (PEX)
     pub fn send_pex(&mut self, added: &[(SocketAddr, u8)]) -> io::Result<()> {
         self.send_extended(Extension::UtPex, build_pex_message(added))
+    }
+
+    /// BEP 28: tells the peer of the trackers in `verified` it hasn't heard of from us, which
+    /// the first time is all of them unless its list was ours. Nothing is sent when there's
+    /// nothing new, or before its extended handshake.
+    pub fn send_tex(&mut self, verified: &[String]) -> io::Result<()> {
+        if self.their_id(Extension::LtTex).is_none() {
+            return Ok(());
+        }
+        let Some(told) = &mut self.tex_told else {
+            return Ok(());
+        };
+        let added: Vec<String> = verified.iter().filter(|url| !told.contains(*url)).cloned().collect();
+        if added.is_empty() {
+            return Ok(());
+        }
+        let message = build_tex_message(&added);
+        told.extend(added);
+        self.send_extended(Extension::LtTex, message)
     }
 }
 
@@ -1136,8 +1182,9 @@ async fn write_loop(
 
 /// BEP 10 extended handshake payload: the message ids we want the remote to use for each
 /// `Extension`, minus ut_pex for a BEP 27 private torrent (offering it would invite a compliant
-/// peer to use PEX with us, whose peers must come only from the trackers), plus the total
-/// metadata size. `yourip` (BEP 10) tells the peer where we see it from, which helps it learn
+/// peer to use PEX with us, whose peers must come only from the trackers) and lt_tex, whose
+/// trackers are its own, plus the total metadata size. `tr` is BEP 28's hash of our tracker
+/// list (`exchange::list_hash`), `None` for a private torrent. `yourip` (BEP 10) tells the peer where we see it from, which helps it learn
 /// its own public address; `v` is what we call ourselves (`ClientId::name`). Keys in bencode order.
 fn build_extended_handshake(
     metadata_size: u32,
@@ -1146,20 +1193,22 @@ fn build_extended_handshake(
     listen_port: Option<u16>,
     yourip: IpAddr,
     version: &str,
+    tr: Option<[u8; 20]>,
 ) -> Vec<u8> {
     let m: String = Extension::ALL
         .into_iter()
-        .filter(|&ext| !(private && ext == Extension::UtPex))
+        .filter(|&ext| !(private && matches!(ext, Extension::UtPex | Extension::LtTex)))
         .map(|ext| format!("{}:{}i{}e", ext.name().len(), ext.name(), ext.id()))
         .collect();
     let m = format!("d{m}e");
     let upload_only = if upload_only { "11:upload_onlyi1e" } else { "" };
     let port = listen_port.map(|port| format!("1:pi{port}e")).unwrap_or_default();
-    let mut out = format!(
-        "d1:m{m}13:metadata_sizei{metadata_size}e{port}4:reqqi{MAX_QUEUED_UPLOADS}e{upload_only}1:v{}:{version}",
-        version.len()
-    )
-    .into_bytes();
+    let mut out = format!("d1:m{m}13:metadata_sizei{metadata_size}e{port}4:reqqi{MAX_QUEUED_UPLOADS}e").into_bytes();
+    if let Some(tr) = tr {
+        out.extend_from_slice(b"2:tr20:");
+        out.extend_from_slice(&tr);
+    }
+    out.extend_from_slice(format!("{upload_only}1:v{}:{version}", version.len()).as_bytes());
     let ip = match yourip {
         IpAddr::V4(v4) => v4.octets().to_vec(),
         IpAddr::V6(v6) => v6.octets().to_vec(),
@@ -1168,6 +1217,31 @@ fn build_extended_handshake(
     out.extend_from_slice(&ip);
     out.push(b'e');
     out
+}
+
+/// BEP 28 (tracker exchange) message: the trackers the peer hasn't heard of from us.
+fn build_tex_message(added: &[String]) -> Vec<u8> {
+    let urls: String = added.iter().map(|url| format!("{}:{url}", url.len())).collect();
+    format!("d5:addedl{urls}ee").into_bytes()
+}
+
+/// BEP 28: the trackers of an incoming message that are ones to take (`exchange::named`),
+/// of its first `exchange::MAX_PER_MESSAGE`.
+pub(crate) fn parse_tex_message(payload: &[u8]) -> Vec<Url> {
+    let Ok((_, dict)) = crate::bencode::PEER.parse_bencode_dict(payload) else {
+        return vec![];
+    };
+    let Some(BencodeItemView::List(added)) = dict.get(b"added".as_slice()) else {
+        return vec![];
+    };
+    added
+        .iter()
+        .take(exchange::MAX_PER_MESSAGE)
+        .filter_map(|url| match url {
+            BencodeItemView::ByteString(url) => exchange::named(url),
+            _ => None,
+        })
+        .collect()
 }
 
 /// BEP 11 "added.f" bits: what a gossiping peer knows about the one it names.
@@ -1506,6 +1580,7 @@ mod test {
             Some(6881),
             "203.0.113.9".parse().unwrap(),
             "downloader 0.1.0",
+            None,
         );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(
@@ -1541,6 +1616,7 @@ mod test {
             None,
             "203.0.113.9".parse().unwrap(),
             "downloader 0.1.0",
+            None,
         );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
@@ -1556,6 +1632,7 @@ mod test {
             Some(6881),
             "::1".parse().unwrap(),
             "downloader 0.1.0",
+            None,
         );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
@@ -1571,6 +1648,104 @@ mod test {
             !m.contains_key(b"ut_pex".as_slice()),
             "BEP 27: a private torrent must not offer PEX to its peers"
         );
+        assert!(!m.contains_key(b"lt_tex".as_slice()), "nor its trackers");
+        assert!(!dict.contains_key(b"tr".as_slice()));
+    }
+
+    /// BEP 28: `lt_tex` in `m`, and the tracker list's hash as `tr`, in its place among the
+    /// sorted keys.
+    #[test]
+    fn extended_handshake_carries_the_tracker_list_hash() {
+        let tr = exchange::list_hash(&["udp://tracker.example:6969".to_string()]);
+        let payload = build_extended_handshake(1, false, true, Some(6881), "::1".parse().unwrap(), "dl", Some(tr));
+        let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
+        assert!(remaining.is_empty());
+        let BencodeItemView::Dictionary(m) = dict.get(b"m".as_slice()).unwrap() else {
+            panic!("\"m\" must be a dict");
+        };
+        assert!(matches!(m.get(b"lt_tex".as_slice()), Some(BencodeItemView::Integer(5))));
+        assert!(matches!(dict.get(b"tr".as_slice()), Some(BencodeItemView::ByteString(sent)) if **sent == tr));
+        let mut around = b"4:reqqi500e2:tr20:".to_vec();
+        around.extend_from_slice(&tr);
+        around.extend_from_slice(b"11:upload_onlyi1e");
+        assert!(payload.windows(around.len()).any(|w| w == around));
+    }
+
+    #[test]
+    fn tex_message_round_trips_and_takes_only_plain_trackers() {
+        let urls = [
+            "http://tracker.example/announce".to_string(),
+            "udp://tracker.example:6969".to_string(),
+        ];
+        let message = build_tex_message(&urls);
+        assert_eq!(
+            message,
+            b"d5:addedl31:http://tracker.example/announce26:udp://tracker.example:6969ee"
+        );
+        let parsed: Vec<String> = parse_tex_message(&message).iter().map(Url::to_string).collect();
+        assert_eq!(parsed, urls);
+
+        let mixed = b"d5:addedli7e35:http://tracker.example/key/announce26:udp://tracker.example:6969ee";
+        assert_eq!(parse_tex_message(mixed).len(), 1);
+        for junk in [&b""[..], b"de", b"d5:added3:udpe", b"d5:addedi1ee"] {
+            assert!(parse_tex_message(junk).is_empty());
+        }
+
+        let many: Vec<String> = (0..exchange::MAX_PER_MESSAGE + 10)
+            .map(|n| format!("udp://tracker.example:{}", 1000 + n))
+            .collect();
+        assert_eq!(
+            parse_tex_message(&build_tex_message(&many)).len(),
+            exchange::MAX_PER_MESSAGE
+        );
+    }
+
+    /// BEP 28: a peer whose `tr` is the hash we sent has our list already and hears only of
+    /// what's added; any other gets the whole list first. Each tracker is told once.
+    #[tokio::test]
+    async fn a_peer_is_told_of_the_trackers_new_to_it() {
+        let (a, b) = (
+            "http://tracker.example/announce".to_string(),
+            "udp://tracker.example:6969".to_string(),
+        );
+        let told = |peer: &Peer| {
+            let mut told: Vec<String> = peer.tex_told.clone().unwrap().into_iter().collect();
+            told.sort();
+            told
+        };
+        let handshake = |tr: [u8; 20]| {
+            let mut payload = b"d1:md6:lt_texi7ee2:tr20:".to_vec();
+            payload.extend_from_slice(&tr);
+            payload.push(b'e');
+            payload
+        };
+
+        let (mut same, _other_end, _incoming) = test_peer(1).await;
+        same.tex_offered = vec![a.clone()];
+        same.send_tex(std::slice::from_ref(&a)).unwrap();
+        assert!(same.tex_told.is_none(), "nothing before its handshake");
+        same.handle_extended_handshake(&handshake(exchange::list_hash(std::slice::from_ref(&a))));
+        assert_eq!(told(&same), std::slice::from_ref(&a), "its list was ours");
+        same.handle_extended_handshake(&handshake([0; 20]));
+        assert_eq!(
+            told(&same),
+            std::slice::from_ref(&a),
+            "a later handshake changes nothing"
+        );
+        same.send_tex(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(told(&same), [a.clone(), b.clone()]);
+
+        let (mut other, _other_end, _incoming) = test_peer(1).await;
+        other.tex_offered = vec![a.clone()];
+        other.handle_extended_handshake(&handshake([0; 20]));
+        assert!(told(&other).is_empty());
+        other.send_tex(std::slice::from_ref(&a)).unwrap();
+        assert_eq!(told(&other), std::slice::from_ref(&a));
+
+        let (mut deaf, _other_end, _incoming) = test_peer(1).await;
+        deaf.handle_extended_handshake(b"d1:md6:ut_pexi1eee");
+        deaf.send_tex(std::slice::from_ref(&a)).unwrap();
+        assert!(told(&deaf).is_empty(), "it doesn't speak lt_tex");
     }
 
     #[test]

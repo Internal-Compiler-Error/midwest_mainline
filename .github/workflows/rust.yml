@@ -42,6 +42,10 @@ jobs:
     - name: Page tests
       working-directory: gui
       run: pnpm test:ui
+    # what the page may cost, timed, so with nothing running beside it
+    - name: Page budgets
+      working-directory: gui
+      run: pnpm test:ui:timed
     - name: Build
       run: cargo build --workspace --all-targets
     - name: Run tests

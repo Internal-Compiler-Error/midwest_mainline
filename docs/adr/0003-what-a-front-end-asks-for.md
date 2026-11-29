@@ -61,7 +61,7 @@ every frame are the page laid out and painted sixty times a second for good: in 
 500 peers showing and every rate moving, the main thread was busy 42% of the time at rest that
 way and 12% this way (measured twice each, alternating).
 
-**A budget, tested.** `ui-tests/budget.spec.ts` runs a session of 62 torrents, 500 peers on
+**A budget, tested.** `ui-tests/budget.timed.ts` runs a session of 62 torrents, 500 peers on
 the shown one, every figure changing at every poll: the page's heap after a forced collection
 may grow 15 MB in 20 s (with the leak it grew 109 MB, and 32 MB once the list was light), the page may hold 4,500 elements, and
 showing another busy torrent may not hold a frame for 400 ms. Loose on purpose: they catch a

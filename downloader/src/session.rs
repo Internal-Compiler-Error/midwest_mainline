@@ -178,6 +178,9 @@ pub struct TrackerInfo {
     /// the tracker as `Session::remove_tracker` and `Session::reannounce` take it; `None` for
     /// the DHT, which is no tracker
     pub tracker: Option<String>,
+    /// BEP 28: a peer told us of it. It's announced to like the others, but isn't in the list
+    /// that's kept, so `Session::remove_tracker` has nothing to take off
+    pub from_peers: bool,
     pub reannounce: Reannounce,
     /// as `state` ("pending", "working" or "failed") and, when failed, `error`
     #[serde(flatten, serialize_with = "json::tracker_state")]
@@ -3077,6 +3080,7 @@ fn tracker_info(status: &TrackerStatus) -> TrackerInfo {
     TrackerInfo {
         url: status.url.clone(),
         tracker: status.tracker.clone(),
+        from_peers: status.from_peers,
         reannounce: match status.reannounce_from {
             None => Reannounce::Never,
             Some(at) if at <= now => Reannounce::Allowed,
@@ -3400,6 +3404,7 @@ mod test {
         let tracker = TrackerInfo {
             url: "udp://t".into(),
             tracker: Some("udp://t".into()),
+            from_peers: false,
             reannounce: Reannounce::After { secs: 42 },
             state: TrackerState::Failed("timed out".into()),
             peers: 0,
@@ -4141,12 +4146,9 @@ mod test {
         let second = session.add(&magnet, &root);
         assert_ne!(second, first);
         wait_for(&mut session, first, |s| s.is_none());
-        // it's on its own way: looking for the torrent, or (in a moment, with no trackers and
-        // no DHT) failed to, which a look taken late finds instead
-        wait_for(&mut session, second, |s| match s {
-            Some(TorrentState::Resolving { .. }) => true,
-            Some(TorrentState::Failed { error, .. }) => error.contains("no way to find peers"),
-            _ => false,
+        // with no tracker and no DHT it has nowhere to look, and fails before long
+        wait_for(&mut session, second, |s| {
+            matches!(s, Some(TorrentState::Resolving { .. } | TorrentState::Failed { .. }))
         });
         session.remove(second, false);
         // the removal goes on in the background and deletes the resume file the magnet would

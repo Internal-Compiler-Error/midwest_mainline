@@ -99,6 +99,7 @@ export function tracker(url: string, over: Partial<Tracker> = {}): Tracker {
   return {
     url,
     tracker: url.startsWith('DHT') ? null : url,
+    from_peers: false,
     reannounce: url.startsWith('DHT') ? { kind: 'never' } : { kind: 'allowed' },
     state: 'working',
     error: null,

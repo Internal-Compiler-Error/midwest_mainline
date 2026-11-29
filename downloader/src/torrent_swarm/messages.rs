@@ -145,6 +145,7 @@ impl TorrentSwarm {
             Some(Extension::UtMetadata) => self.serve_metadata(idx, &ext.payload),
             Some(Extension::UtPex) => self.on_pex(idx, &ext.payload),
             Some(Extension::LtDonthave) => self.on_donthave(idx, &ext.payload),
+            Some(Extension::LtTex) => self.on_tex(idx, &ext.payload),
             Some(Extension::UtHolepunch) => {
                 if let Some(msg) = Holepunch::decode(&ext.payload) {
                     self.on_holepunch(idx, msg);

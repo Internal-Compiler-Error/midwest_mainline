@@ -393,6 +393,8 @@ impl Tracker {
                 );
                 self.row.update(|row| {
                     row.state = TrackerState::Working;
+                    row.answered = true;
+                    row.failures = 0;
                     row.peers = count;
                     row.next_announce = Some(next);
                     row.swarm = row.swarm.updated(counts);
@@ -418,6 +420,8 @@ impl Tracker {
                 span.record("error", &error);
                 warn!("Tracker [{}]: {error}", self.url);
                 self.failures += 1;
+                let failures = self.failures;
+                self.row.update(|row| row.failures = failures);
                 let refusal = e.downcast_ref::<Refusal>();
                 match refusal.and_then(|refusal| refusal.retry) {
                     Some(RetryIn::Never) => {
