@@ -92,7 +92,7 @@ describe('the default view', () => {
     expect(await $$('canvas').length).toBe(0)
     // the first torrent is selected: what it is, how far, how fast, how long, and where
     expect(await heading()).toBe('film.mkv')
-    for (const said of ['Downloading', '858.3 MiB of 1.4 GiB', '1.91 MiB/s', '5 min', 'Ratio', 'Swarm', 'Peers (2)', 'Trackers (2)', 'Super-seeding', 'Pieces', 'Wasted', 'DHT 412 nodes', 'Saved in', '/Users/someone/Downloads']) {
+    for (const said of ['Downloading', '858.3 MiB of 1.4 GiB', '1.9 MiB/s', '5 min', 'Ratio', 'Swarm', 'Peers (2)', 'Trackers (2)', 'Super-seeding', 'Pieces', 'Wasted', 'DHT 412 nodes', 'Saved in', '/Users/someone/Downloads']) {
       expect(page).toContain(said)
     }
 

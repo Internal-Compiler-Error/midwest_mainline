@@ -1,5 +1,5 @@
-// A slow shared beat for what mustn't move often: the order of sorted rows. Figures don't
-// wait for it; they follow every poll smoothly (see Num.svelte).
+// A slow shared beat for what mustn't move often: the order of sorted rows. Figures have
+// a quicker one of their own (`beat` in rates.svelte.ts).
 export const REORDER_MS = 2000
 
 export const clock = $state({ tick: 0 })

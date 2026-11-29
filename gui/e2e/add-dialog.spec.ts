@@ -76,7 +76,8 @@ describe('adding a torrent', () => {
 
     await $(DIALOG).waitForDisplayed({ reverse: true })
     await browser.waitUntil(async () => (await torrents()).some((t) => t.kind === 'downloading'))
-    const [started] = await torrents()
+    // the list for which one it is, and that one by itself for its files
+    const started = (await invoke('torrent', { id: (await torrents())[0].id })) as Awaited<ReturnType<typeof torrents>>[number]
     expect(started.root).toBe(downloads())
     expect((started.files as { path: string; selected: boolean }[]).map((f) => f.selected)).toEqual([true, false])
     expect(existsSync(`${downloads()}/${torrent.name}`)).toBe(true)

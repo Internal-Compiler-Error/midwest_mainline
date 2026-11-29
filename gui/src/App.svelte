@@ -13,12 +13,13 @@
   import { Input } from '$lib/components/ui/input'
   import { Separator } from '$lib/components/ui/separator'
   import * as api from './lib/api'
-  import { isKnown, type Resumable, type Status, type TorrentId, type TorrentRow } from './lib/api'
+  import { isKnown, type Resumable, type Status, type TorrentId, type TorrentRow, type TorrentSummary } from './lib/api'
   import { Insights } from './lib/bus.svelte'
   import { subscribe as subscribeEvents } from './lib/events'
   import { Logs } from './lib/logs.svelte'
   import { rise } from './lib/motion'
   import { every } from './lib/poll'
+  import { record } from './lib/rates.svelte'
   import AddDialog from './lib/AddDialog.svelte'
   import ConsolePane from './lib/Console.svelte'
   import Details from './lib/Details.svelte'
@@ -45,7 +46,7 @@
     return () => cancelAnimationFrame(frame)
   })
 
-  let torrents = $state<TorrentRow[]>([])
+  let torrents = $state<TorrentSummary[]>([])
 
   /// What's typed in the filter box, and the torrents it leaves: the ones whose name, or
   /// what they're doing ("paused", "seeding"), has every word of it, whatever the case.
@@ -61,7 +62,24 @@
     })
   })
   let selected = $state<TorrentId | null>(null)
-  let selectedTorrent = $derived(torrents.find((t) => t.id === selected))
+  /// The torrent whose details show, with the lists the rows above don't have; asked for by
+  /// itself, as often as the list is. For the moment after another row is clicked it's still
+  /// the last one's, and then the clicked one's: a panel that showed nothing in between
+  /// would blink.
+  let detail = $state.raw<TorrentRow | null>(null)
+  async function loadDetail(id: TorrentId) {
+    const row = await api.torrent(id)
+    if (selected !== id || !row) return
+    if ('peers' in row)
+      for (const peer of row.peers) {
+        record(`peer ${id} ${peer.addr} down`, peer.download_bps)
+        record(`peer ${id} ${peer.addr} up`, peer.upload_bps)
+      }
+    detail = row
+  }
+  $effect(() => {
+    if (selected === null) detail = null
+  })
   /// The details were closed, and stay closed (from one run to the next, too) until a torrent
   /// is asked for by a click or arrives by being added. While they aren't, a torrent is
   /// always selected: the first, when nothing else says which.
@@ -70,6 +88,7 @@
   function show(id: TorrentId) {
     selected = id
     detailsClosed = false
+    void loadDetail(id)
   }
 
   function closeDetails() {
@@ -192,8 +211,9 @@
     if (link) await navigator.clipboard.writeText(link)
   }
 
-  function reveal(id: TorrentId) {
-    const t = torrents.find((t) => t.id === id)
+  async function reveal(id: TorrentId) {
+    // which of the two it is takes its files, which the list's rows don't have
+    const t = detail?.id === id ? detail : await api.torrent(id)
     if (t && isKnown(t)) {
       // a multi-file torrent is a directory named after it, a single-file one is the file
       revealItemInDir(`${t.root}/${t.files.length > 1 ? t.name : t.files[0]?.path ?? t.name}`)
@@ -208,12 +228,20 @@
     const asked = changes
     const [rows, now] = await Promise.all([api.torrents(), api.status()])
     if (asked !== changes) return
+    for (const row of rows) {
+      if (!('download_bps' in row)) continue
+      record(`torrent ${row.id} down`, row.download_bps)
+      record(`torrent ${row.id} up`, row.upload_bps)
+    }
+    record('session down', now.download_bps)
+    record('session up', now.upload_bps)
     torrents = rows
     status = now
     notifyCompletions()
     // torrents that were there at startup (resumed, or given on the command line) get the
     // details panel too, without a click, and so does the next one when the selected one goes
     if (!torrents.some((t) => t.id === selected)) selected = detailsClosed ? null : (torrents[0]?.id ?? null)
+    if (selected !== null) await loadDetail(selected)
     if (diagnostics && pane === 'console') await logs.poll()
   }
 
@@ -241,7 +269,9 @@
         .then((granted) => (granted ? 'granted' : requestPermission()))
         .then((state) => (notifyReady = state === 'granted'))
     })
-    const stopPolling = every(250, refresh)
+    // slower while nobody can see it (minimised, or put away in the tray): the polls are then
+    // for the completion notice alone
+    const stopPolling = every(() => (document.hidden ? 2000 : 250), refresh)
     // the library's event bus feeds the insights panel, whether or not it's showing
     const unlistenEvents = subscribeEvents((batch) => insights.ingest(batch))
     // .torrent files dropped on the window are added to the default download dir
@@ -271,7 +301,7 @@
     changes++
   }
 
-  type Choosing = Extract<TorrentRow, { kind: 'choosing' }>
+  type Choosing = Extract<TorrentSummary, { kind: 'choosing' }>
   /// answered in the dialog, though the next poll may still show them waiting
   let answered = $state(new Set<TorrentId>())
   /// the torrent the add dialog is asking about
@@ -294,7 +324,10 @@
     await api.removeTorrent(id, deleteFiles)
     changes++
     torrents = torrents.filter((t) => t.id !== id)
-    if (selected === id) selected = detailsClosed ? null : (torrents[0]?.id ?? null)
+    if (selected === id) {
+      selected = detailsClosed ? null : (torrents[0]?.id ?? null)
+      if (selected !== null) void loadDetail(selected)
+    }
     rescanSoon()
   }
 
@@ -406,7 +439,8 @@
         {/if}
       </div>
 
-      {#if selectedTorrent}
+      {#if detail}
+        {@const shown = detail}
         <!-- The details and the divider at their head are one sheet, which rises from the foot
              of the window and sinks back the same way; the divider is its top edge and goes
              with it, where on its own it stood at the top waiting for the rest to arrive. -->
@@ -428,26 +462,24 @@
             onkeydown={nudgeDivider}
           ></div>
           <div class="min-h-0 flex-1 overflow-auto p-3">
-            <!-- a fresh panel per torrent: its figures would otherwise glide over from the last one's -->
-            {#key selectedTorrent.id}
+            <!-- one panel for whichever torrent is shown: what is a torrent's own it resets itself -->
               <Details
-                torrent={selectedTorrent}
-                pieces={'info_hash' in selectedTorrent ? insights.pieces.get(selectedTorrent.info_hash) : undefined}
+                torrent={shown}
+                pieces={'info_hash' in shown ? insights.pieces.get(shown.info_hash) : undefined}
                 bind:tab={detailsTab}
                 onclose={closeDetails}
-                onreveal={() => reveal(selectedTorrent.id)}
-                onmove={() => move(selectedTorrent.id)}
-                moveError={moveErrors[selectedTorrent.id] ?? null}
-                ondismissmoveerror={() => delete moveErrors[selectedTorrent.id]}
-                onselectfiles={(files) => api.selectFiles(selectedTorrent.id, files)}
-                onpriorities={(priorities) => api.setFilePriorities(selectedTorrent.id, priorities)}
-                onsequential={(on) => api.setSequential(selectedTorrent.id, on)}
-                onsuperseed={(on) => api.setSuperSeed(selectedTorrent.id, on)}
-                onaddtracker={(url) => api.addTracker(selectedTorrent.id, url)}
-                onremovetracker={(tracker) => api.removeTracker(selectedTorrent.id, tracker)}
-                onreannounce={(tracker) => api.reannounce(selectedTorrent.id, tracker)}
+                onreveal={() => reveal(shown.id)}
+                onmove={() => move(shown.id)}
+                moveError={moveErrors[shown.id] ?? null}
+                ondismissmoveerror={() => delete moveErrors[shown.id]}
+                onselectfiles={(files) => api.selectFiles(shown.id, files)}
+                onpriorities={(priorities) => api.setFilePriorities(shown.id, priorities)}
+                onsequential={(on) => api.setSequential(shown.id, on)}
+                onsuperseed={(on) => api.setSuperSeed(shown.id, on)}
+                onaddtracker={(url) => api.addTracker(shown.id, url)}
+                onremovetracker={(tracker) => api.removeTracker(shown.id, tracker)}
+                onreannounce={(tracker) => api.reannounce(shown.id, tracker)}
               />
-            {/key}
           </div>
         </div>
       {/if}

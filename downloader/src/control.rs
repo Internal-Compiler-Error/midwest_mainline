@@ -63,8 +63,18 @@ impl Control {
             .collect()
     }
 
+    /// The torrents without their lists (see `Session::summaries`): what a list of them shows.
+    pub fn summaries(&self) -> Vec<TorrentRow> {
+        self.session()
+            .summaries()
+            .into_iter()
+            .map(|(id, state)| TorrentRow { id, state })
+            .collect()
+    }
+
     pub fn torrent(&self, id: TorrentId) -> Option<TorrentRow> {
-        self.torrents().into_iter().find(|row| row.id == id)
+        let state = self.session().torrent(id)?;
+        Some(TorrentRow { id, state })
     }
 
     /// A magnet link or a path to a `.torrent` on this machine; see `Session::add`.

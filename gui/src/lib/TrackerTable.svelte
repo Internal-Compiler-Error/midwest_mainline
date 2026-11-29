@@ -15,12 +15,15 @@
 
   let {
     trackers,
+    of,
     private: closed,
     onadd,
     onremove,
     onreannounce,
   }: {
     trackers: Tracker[]
+    /** whose trackers: what was typed or said about another's doesn't carry over */
+    of?: unknown
     /** BEP 27: no tracker can be added */
     private: boolean
     /** rejects with the sentence to show */
@@ -57,6 +60,14 @@
     clearing = setTimeout(() => (note = null), 8000)
   }
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
+  /// as something that changes only when it's another's: a prop is looked up anew whenever
+  /// anything it's worked out from changes, which for a torrent is every poll
+  let whose = $derived(of)
+  $effect.pre(() => {
+    whose
+    clearTimeout(clearing)
+    ;[url, note] = ['', null]
+  })
 
   async function add(e: SubmitEvent) {
     e.preventDefault()
@@ -132,7 +143,7 @@
     <p class={['text-xs select-text', note.refused ? 'text-destructive' : 'text-muted-foreground']} role="status" transition:tuck>{note.text}</p>
   {/if}
 
-  <DataTable name="trackers" rows={trackers} rowKey={(t) => t.url} {columns} class="text-xs" actionsWidth={60}>
+  <DataTable name="trackers" {of} rows={trackers} rowKey={(t) => t.url} {columns} class="text-xs" actionsWidth={60}>
     {#snippet cell(tracker, col)}
       {#if col.key === 'url'}
         <span title={tracker.url}>{tracker.url}</span>

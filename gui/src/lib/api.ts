@@ -1,5 +1,7 @@
-// The Tauri commands in src-tauri/src/main.rs, typed. Everything the UI knows about a
-// torrent comes through `torrents()`; everything it does to one is one of the other commands.
+// The Tauri commands in src-tauri/src/main.rs, typed. What the UI knows about the torrents
+// comes through `torrents()`, which leaves out each one's lists (files, peers, trackers), and
+// through `torrent(id)` for the one whose details show, which has them; everything it does to
+// one is one of the other commands.
 import { invoke } from '@tauri-apps/api/core'
 
 export type TorrentId = number
@@ -161,7 +163,12 @@ export type TorrentRow = { id: TorrentId } & (
 /** A row whose torrent is known: running, paused, or waiting its turn. */
 export type Known = Extract<TorrentRow, { kind: 'downloading' | 'paused' | 'queued' }>
 
-export function isKnown(row: TorrentRow): row is Known {
+/** A torrent as the list of them has it: without the lists a known one has (its files, peers
+ * and trackers), which are most of what there is to a torrent and which only its details
+ * show. A `TorrentRow` is one too. */
+export type TorrentSummary = TorrentRow extends infer Row ? (Row extends Known ? Omit<Row, 'files' | 'peers' | 'trackers'> : Row) : never
+
+export function isKnown<Row extends TorrentSummary>(row: Row): row is Extract<Row, { kind: 'downloading' | 'paused' | 'queued' }> {
   return row.kind === 'downloading' || row.kind === 'paused' || row.kind === 'queued'
 }
 
@@ -208,7 +215,9 @@ export interface LogChunk {
   lines: string[]
 }
 
-export const torrents = () => invoke<TorrentRow[]>('torrents')
+export const torrents = () => invoke<TorrentSummary[]>('torrents')
+/** one torrent with its lists; null once it's gone */
+export const torrent = (id: TorrentId) => invoke<TorrentRow | null>('torrent', { id })
 export const status = () => invoke<Status>('status')
 export const addTorrent = (source: string, root: string) => invoke<TorrentId>('add_torrent', { source, root })
 /** adds a torrent that stops as `choosing` once it's known, until `startTorrent`; `root` is only suggested */

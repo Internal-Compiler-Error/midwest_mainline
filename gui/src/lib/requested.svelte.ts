@@ -19,6 +19,11 @@ export class Requested<T> {
     return this.#asked ? this.#asked.value : this.#polled()
   }
 
+  /** Drops what was asked: the poll's word is about something else now. */
+  forget() {
+    this.#asked = null
+  }
+
   /** Shows `value` and sends it; if sending fails, the poll's word stands again. */
   ask(value: T, send: (value: T) => Promise<unknown>) {
     const asked = { value }

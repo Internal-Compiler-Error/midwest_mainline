@@ -1,5 +1,4 @@
-// How figures read across the UI. Animated figures (see Num.svelte) pass the value they're
-// gliding towards as `like`, so the unit is the destination's and never flips mid-glide.
+// How figures read across the UI.
 
 export function fraction(part: number, total: number): number {
   if (total === 0) return 0
@@ -22,17 +21,37 @@ function binaryUnit(like: number, units: string[]): [number, string] {
 const BYTES = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
 const RATES = ['B/s', 'KiB/s', 'MiB/s', 'GiB/s']
 
-export function humanBytes(bytes: number, like: number = bytes): string {
-  const [scale, unit] = binaryUnit(like, BYTES)
+export function humanBytes(bytes: number): string {
+  const [scale, unit] = binaryUnit(bytes, BYTES)
   return scale === 1 ? `${Math.round(bytes)} B` : `${(bytes / scale).toFixed(1)} ${unit}`
 }
 
 /** A transfer rate to about three significant figures, so only digits that mean something move. */
-export function rate(bps: number, like: number = bps): string {
-  const [scale, unit] = binaryUnit(like, RATES)
+export function rate(bps: number): string {
+  const [scale, unit] = binaryUnit(bps, RATES)
   const v = Math.max(bps, 0) / scale
   const digits = scale === 1 || v >= 100 ? 0 : v >= 10 ? 1 : 2
   return `${v.toFixed(digits)} ${unit}`
+}
+
+/** A rate for reading and not for watching, in a form that never changes shape, so that one
+ * lines up with the next and with itself a second ago: a whole number of up to three
+ * digits, one decimal, and a unit from KiB/s up (a rate too slow for that is a fraction of one, and
+ * nobody is the poorer for not seeing it in bytes).
+ *
+ * The unit is the one it was last shown in (`held`, an index to pass back next time) until
+ * the rate is clearly out of it, so one that hovers about a boundary isn't in one unit and
+ * the other by turns: up a unit at a thousand of this one, which keeps the whole number to
+ * three digits, and back down an eighth short of one of that. */
+export function steadyRate(bps: number, held: number | null): { whole: string; fraction: string; unit: string; held: number } {
+  const rate = Math.max(bps, 0)
+  let natural = 1
+  while (natural < RATES.length - 1 && rate >= 1024 ** (natural + 1)) natural++
+  let unit = held ?? natural
+  if (unit < RATES.length - 1 && rate >= 999.95 * 1024 ** unit) unit = Math.max(natural, unit + 1)
+  else if (natural < unit && rate < 0.88 * 1024 ** unit) unit = natural
+  const [whole, fraction] = (rate / 1024 ** unit).toFixed(1).split('.')
+  return { whole, fraction, unit: RATES[unit], held: unit }
 }
 
 /** How long something is still to take, said as coarsely as it matters: to the second in

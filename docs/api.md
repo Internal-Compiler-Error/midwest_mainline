@@ -99,6 +99,11 @@ is arriving.
 curl -s -H "$AUTH" $API/torrents | jq '.[] | {id, kind, name, completed}'
 ```
 
+`GET /torrents?lists=0` is the same with every torrent's `files`, `peers` and `trackers` left
+empty (a `choosing` one keeps its `files`): far less to build and to send when the torrents
+have hundreds of peers or thousands of files. A client that shows a list and asks for it often
+should ask this way, and `GET /torrents/{id}` for the one torrent it shows more of.
+
 ### `GET /torrents/{id}`
 
 One torrent, the same object as in the list; `404` if there's no such torrent.

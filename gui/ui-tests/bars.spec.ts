@@ -18,7 +18,7 @@ const bars = () =>
 
 describe('the torrents in a narrow window', () => {
   it("are all there without scrolling sideways: the name gives up room, and the figures keep theirs", async () => {
-    await open(state({ torrents: [downloading(1, 'a-rather-long-name-for-a-torrent-that-would-fill-its-column.iso')] }), [840, 600])
+    await open(state({ torrents: [downloading(1, 'a-rather-long-name-for-a-torrent-that-would-fill-its-column.iso')] }), [920, 600])
     const fit = () =>
       browser.execute(() => {
         const table = [...document.querySelectorAll('main table')][0] as HTMLElement
@@ -30,12 +30,12 @@ describe('the torrents in a narrow window', () => {
     expect(narrow.scrolls).toBe(false)
     expect(narrow.name).toBeGreaterThanOrEqual(120)
     // the others are as wide as they ask to be
-    expect(narrow.figures).toEqual([80, 130, 90, 105, 105, 130])
+    expect(narrow.figures).toEqual([80, 130, 90, 145, 145, 130])
 
     // narrower than the name can give way to, and only then, it scrolls
     await viewport([600, 600])
     const narrowest = await fit()
-    expect(narrowest).toEqual({ scrolls: true, name: 120, figures: [80, 130, 90, 105, 105, 130] })
+    expect(narrowest).toEqual({ scrolls: true, name: 120, figures: [80, 130, 90, 145, 145, 130] })
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 })
