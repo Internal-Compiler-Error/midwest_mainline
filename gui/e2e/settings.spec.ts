@@ -4,7 +4,10 @@
 import { SIZES, choose, dialogOpen, invoke, layoutProblems, reset, resize } from './app'
 
 const DIALOG = '[role="dialog"]'
-type Settings = { proxy: null | { kind: string; host: string; port: number; trackers: boolean; peers: boolean } }
+type Settings = {
+  proxy: null | { kind: string; host: string; port: number; trackers: boolean; peers: boolean }
+  encryption: { outgoing: string; incoming: string; stream: string }
+}
 
 describe('the settings dialog', () => {
   let original: Settings
@@ -46,6 +49,25 @@ describe('the settings dialog', () => {
     await expect($(DIALOG)).toHaveText(expect.stringContaining('after a restart'))
     const saved = await invoke<Settings>('settings')
     expect(saved.proxy).toMatchObject({ kind: 'socks5', host: '127.0.0.1', port: 1080, trackers: true, peers: false })
+  })
+
+  it('saves the obfuscation choices as the session reads them, with the reasoning open at every size', async () => {
+    // the run's settings have obfuscation off both ways, which leaves the third choice nothing to decide
+    expect(original.encryption).toEqual({ outgoing: 'plaintext', incoming: 'plaintext', stream: 'prefer_plaintext' })
+    await $('#obfuscation-stream').scrollIntoView()
+    await expect($('#obfuscation-stream')).toBeDisabled()
+
+    await choose('#obfuscation-outgoing', 'Obfuscated, plaintext if refused')
+    await choose('#obfuscation-stream', 'RC4 only')
+    await $('summary*=why you probably').click()
+    for (const size of SIZES) {
+      await resize(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await $('button=Save').click()
+
+    await expect($(DIALOG)).toHaveText(expect.stringContaining('after a restart'))
+    expect((await invoke<Settings>('settings')).encryption).toEqual({ outgoing: 'mse_first', incoming: 'plaintext', stream: 'rc4' })
   })
 
   it("won't save a proxy with no host", async () => {
