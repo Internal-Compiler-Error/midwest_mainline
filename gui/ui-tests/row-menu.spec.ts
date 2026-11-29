@@ -51,10 +51,17 @@ describe("a torrent's right-click menu", () => {
     await browser.execute(() => {
       ;(window.__backend.state.torrents[0] as { private: boolean }).private = true
     })
-    await browser.pause(1200)
-    await row('running.iso').click({ button: 'right' })
-    await expect($('[role="menuitem"]*=Copy magnet link')).toHaveAttribute('aria-disabled', 'true')
-    await browser.keys('Escape')
+    // the page learns of it at a poll of its own, and a menu shows the torrent as it was when
+    // it opened: so the menu is opened again until it has
+    await browser.waitUntil(
+      async () => {
+        await row('running.iso').click({ button: 'right' })
+        const disabled = await $('[role="menuitem"]*=Copy magnet link').getAttribute('aria-disabled')
+        await browser.keys('Escape')
+        return disabled === 'true'
+      },
+      { timeout: 20_000, timeoutMsg: "a private torrent's magnet link could still be copied" },
+    )
 
     await row('running.iso').click({ button: 'right' })
     await $('[role="menuitem"]*=Remove, keep files').click()
