@@ -51,7 +51,6 @@ describe("a torrent's right-click menu", () => {
     await browser.execute(() => {
       ;(window.__backend.state.torrents[0] as { private: boolean }).private = true
     })
-    await browser.pause(1200)
     await row('running.iso').click({ button: 'right' })
     await expect($('[role="menuitem"]*=Copy magnet link')).toHaveAttribute('aria-disabled', 'true')
     await browser.keys('Escape')

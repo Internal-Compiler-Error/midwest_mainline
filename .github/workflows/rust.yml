@@ -28,7 +28,7 @@ jobs:
         version: 11
     - uses: actions/setup-node@v7
       with:
-        node-version: 24
+        node-version: 26
         cache: pnpm
         cache-dependency-path: gui/pnpm-lock.yaml
     # the Tauri crate embeds gui/dist at compile time
@@ -65,7 +65,7 @@ jobs:
         version: 11
     - uses: actions/setup-node@v7
       with:
-        node-version: 24
+        node-version: 26
         cache: pnpm
         cache-dependency-path: gui/pnpm-lock.yaml
     - run: pnpm install --frozen-lockfile
