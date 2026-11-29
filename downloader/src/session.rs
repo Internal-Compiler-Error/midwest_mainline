@@ -23,7 +23,7 @@ use crate::resume::{
     Modes, ResumeData, ResumeInputs, ResumeSummary, keep_saving, list_resume_files, scan_resume_files,
 };
 use crate::torrent::{FilePriority, Torrent};
-use crate::torrent_swarm::TorrentSwarmStats;
+use crate::torrent_swarm::{Reach, TorrentSwarmStats};
 use crate::utp::UtpWatch;
 use crate::{BtClient, Loaded, load_source};
 use anyhow::Context;
@@ -158,6 +158,8 @@ pub struct Progress {
     /// The connected peers. Of a paused torrent, the ones it had when it stopped, as they
     /// were then and with nothing moving; after a restart only their addresses are known.
     pub peers: Vec<PeerInfo>,
+    /// how it stands with the addresses it has tried; None unless it's running
+    pub reach: Option<Reach>,
     /// pieces are fetched in order, see `Session::set_sequential`
     pub sequential: bool,
     /// BEP 16, see `Session::set_super_seed`
@@ -1450,6 +1452,10 @@ impl TorrentTask {
             anyhow::bail!("torrent was added but reported no stats");
         };
         let connected = self.client.peers(torrent).unwrap_or_else(|| watch::channel(vec![]).1);
+        let reach = self
+            .client
+            .reach(torrent)
+            .unwrap_or_else(|| watch::channel(Reach::default()).1);
         let trackers = self
             .client
             .trackers(torrent)
@@ -1467,6 +1473,7 @@ impl TorrentTask {
             shown: self.shown(torrent, root),
             stats: stats.clone(),
             peers: connected.clone(),
+            reach,
             trackers,
         });
         self.bus.emit(Event::TorrentStarted {
@@ -1788,6 +1795,7 @@ impl Shown {
             upload_bps: rates.upload_bps,
             time_left: None,
             peers: vec![],
+            reach: None,
             sequential: modes.sequential,
             super_seed: modes.super_seed,
             private: torrent.private,
@@ -1818,6 +1826,7 @@ enum Phase {
         shown: Shown,
         stats: watch::Receiver<TorrentSwarmStats>,
         peers: watch::Receiver<Vec<PeerSnapshot>>,
+        reach: watch::Receiver<Reach>,
         trackers: watch::Receiver<Vec<TrackerStatus>>,
     },
     Paused {
@@ -2917,6 +2926,7 @@ impl Entry {
                 shown,
                 stats,
                 peers,
+                reach,
                 trackers,
             } => {
                 let stats = stats.borrow().clone();
@@ -2924,6 +2934,7 @@ impl Entry {
                 self.pace.record(stats.left as u64);
                 let mut progress = shown.progress(&stats, &self.rates, lists);
                 progress.time_left = self.pace.time_left(stats.left as u64, self.rates.download_bps);
+                progress.reach = Some(*reach.borrow());
                 if lists == Lists::Full {
                     progress.peers = self.peers(&peers.borrow());
                     progress.trackers = trackers.borrow().iter().map(tracker_info).collect();
@@ -3341,6 +3352,7 @@ mod test {
             upload_bps: 0.0,
             time_left: None,
             peers: vec![],
+            reach: None,
             sequential: false,
             super_seed: false,
             private: false,

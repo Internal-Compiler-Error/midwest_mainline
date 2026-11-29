@@ -13,7 +13,7 @@ use crate::settings::MAX_INBOUND_HANDSHAKES;
 use crate::storage::TorrentStorage;
 use crate::stream::PeerStream;
 use crate::torrent::{FilePriority, Torrent};
-use crate::torrent_swarm::{ConnectedPeer, Shared, TorrentSwarm, TorrentSwarmHandle, TorrentSwarmStats};
+use crate::torrent_swarm::{ConnectedPeer, Reach, Shared, TorrentSwarm, TorrentSwarmHandle, TorrentSwarmStats};
 use crate::utp::{self, UtpWatch};
 use anyhow::{Context, bail};
 use bitvec::prelude::*;
@@ -180,6 +180,11 @@ impl BtClient {
     /// The connected peers of a torrent, refreshed once a second.
     pub fn peers(&self, torrent: &Torrent) -> Option<watch::Receiver<Vec<PeerSnapshot>>> {
         self.swarm(&torrent.info_hash).as_ref().map(TorrentSwarmHandle::peers)
+    }
+
+    /// How a torrent's dialling stands, refreshed once a second.
+    pub fn reach(&self, torrent: &Torrent) -> Option<watch::Receiver<Reach>> {
+        self.swarm(&torrent.info_hash).as_ref().map(TorrentSwarmHandle::reach)
     }
 
     /// What each tracker of a torrent has done lately, refreshed as they announce.

@@ -1,7 +1,7 @@
 //! Getting connected: dialing what discovery hands out, taking on handshaken sockets (making
 //! room at the connection cap by BEP 40), and our side of the opening exchange.
 
-use crate::events::{Event, PeerSource};
+use crate::events::{DialFailure, Event, PeerSource};
 use crate::peer::Peer;
 use crate::settings::MAX_HALF_OPEN;
 use crate::stream::DialHints;
@@ -183,14 +183,15 @@ impl TorrentSwarm {
 
     /// A dial has failed: the address waits out a backoff, and one PEX told us about may be
     /// reachable through a holepunch.
-    pub(super) fn dial_failed(&mut self, addr: SocketAddr) {
+    pub(super) fn dial_failed(&mut self, addr: SocketAddr, reason: DialFailure) {
         self.shared.events.emit(Event::DialFailed {
             info_hash: self.torrent.info_hash,
             addr,
+            reason,
         });
         self.directory.dialing.remove(&addr);
         let addr = canonical(addr);
-        self.directory.entry(addr).dial_failed(Instant::now());
+        self.directory.entry(addr).dial_failed(reason, Instant::now());
         self.try_holepunch(addr);
     }
 
@@ -297,9 +298,9 @@ impl TorrentSwarm {
                     SwarmEvent::PeerConnected(connected)
                 }
                 Err(e) => {
-                    tracing::debug!("couldn't connect to {addr}: {e:#}");
-                    span.record("error", format!("{e:#}"));
-                    SwarmEvent::DialFailed(addr)
+                    tracing::debug!("couldn't connect to {addr}: {e}");
+                    span.record("error", e.to_string());
+                    SwarmEvent::DialFailed(addr, e.why)
                 }
             };
             drop(span);

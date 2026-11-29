@@ -48,6 +48,7 @@ mod web_seeds;
 
 use in_flight::InFlightPieces;
 use known::Directory;
+pub use known::Reach;
 use schedule::Picker;
 use super_seed::SuperSeed;
 use upload::Uploads;
@@ -134,6 +135,7 @@ pub struct TorrentSwarmHandle {
     tx: mpsc::Sender<SwarmEvent>,
     stats: watch::Receiver<TorrentSwarmStats>,
     peers: watch::Receiver<Vec<PeerSnapshot>>,
+    reach: watch::Receiver<Reach>,
     trackers: watch::Receiver<Vec<TrackerStatus>>,
     announcers: Arc<std::sync::Mutex<Announcers>>,
     /// what handshakes for this torrent say about BEP 52, for the inbound listener's answer
@@ -171,6 +173,11 @@ impl TorrentSwarmHandle {
     /// The connected peers as of the last housekeeping tick (once a second).
     pub fn peers(&self) -> watch::Receiver<Vec<PeerSnapshot>> {
         self.peers.clone()
+    }
+
+    /// How its dialling stands, as of the last housekeeping tick.
+    pub fn reach(&self) -> watch::Receiver<Reach> {
+        self.reach.clone()
     }
 
     /// Hands a freshly handshaken socket to the swarm, which owns it from here on. Used by both
@@ -268,7 +275,7 @@ pub(crate) enum SwarmEvent {
     /// sit in `dialing` forever, and since dedup against re-discovering the same address checks
     /// `dialing`, it could never be retried -- an address a peer keeps re-gossiping over PEX
     /// needs to actually leave the set on failure.
-    DialFailed(SocketAddr),
+    DialFailed(SocketAddr, crate::events::DialFailure),
     /// the answer to a hash request below the piece layer, see `answer_from_data`
     HashesRead {
         to: SocketAddr,
@@ -341,6 +348,7 @@ pub struct TorrentSwarm {
     stat: TorrentSwarmStats,
     stat_snapshot_tx: watch::Sender<TorrentSwarmStats>,
     peers_snapshot_tx: watch::Sender<Vec<PeerSnapshot>>,
+    reach_tx: watch::Sender<Reach>,
     /// tells when the blocklist changed, to drop the peers it now covers
     blocklist: watch::Receiver<Arc<crate::blocklist::Ranges>>,
 
@@ -385,6 +393,7 @@ impl TorrentSwarm {
         let (events_tx, events_rx) = mpsc::channel(512);
         let (inbox, incoming) = mpsc::channel(SWARM_INBOX);
         let (peers_tx, peers_rx) = watch::channel(vec![]);
+        let (reach_tx, reach_rx) = watch::channel(Reach::default());
         let events_tx_weak = events_tx.downgrade();
         let announcers = shared.shutdown.child_token();
         let announcing = spawn_announcers(Announcing {
@@ -411,6 +420,7 @@ impl TorrentSwarm {
             tx: events_tx,
             stats: stat_rx,
             peers: peers_rx,
+            reach: reach_rx,
             trackers: announcing.lock().unwrap().statuses(),
             announcers: announcing.clone(),
             v2: torrent.v2_support(),
@@ -456,6 +466,7 @@ impl TorrentSwarm {
             stat,
             stat_snapshot_tx: stat_tx,
             peers_snapshot_tx: peers_tx,
+            reach_tx,
             blocklist,
             announcers: announcing,
             _stop_announcers: announcers.drop_guard(),
@@ -606,7 +617,7 @@ impl TorrentSwarm {
             SwarmEvent::HashTreeBuilt(answers) => self.hash_tree_built(answers),
             SwarmEvent::WebSeedBlock { seed, job, block } => self.web_block_arrived(seed, job, block),
             SwarmEvent::WebSeedDone { seed, job, outcome } => self.web_job_done(seed, job, outcome),
-            SwarmEvent::DialFailed(addr) => self.dial_failed(addr),
+            SwarmEvent::DialFailed(addr, why) => self.dial_failed(addr, why),
         }
     }
 
@@ -677,6 +688,10 @@ impl TorrentSwarm {
         self.sample_peers();
         let peers = self.peers.iter().map(Peer::snapshot).chain(self.web_seed_snapshots());
         let _ = self.peers_snapshot_tx.send(peers.collect());
+        self.reach_tx.send_if_modified(|published| {
+            let reach = self.reach();
+            std::mem::replace(published, reach) != reach
+        });
     }
 
     /// Drops the peers that have gone silent, and takes back the pieces of those that stopped

@@ -33,7 +33,7 @@ export type Event =
   | { kind: 'torrent_removed'; info_hash: string; deleted_files: boolean }
   | { kind: 'torrent_update_found'; info_hash: string; update: string; seq: number }
   | { kind: 'peers_discovered'; info_hash: string; source: PeerSource; count: number }
-  | { kind: 'dial_failed'; info_hash: string; addr: string }
+  | { kind: 'dial_failed'; info_hash: string; addr: string; reason: 'refused' | 'no_answer' | 'no_route' | 'turned_away' | 'other' }
   | { kind: 'peer_connected'; info_hash: string; addr: string; client: string; dialed: boolean; encrypted: boolean; utp: boolean }
   | { kind: 'peer_disconnected'; info_hash: string; addr: string; downloaded: number; uploaded: number; reason: string }
   | { kind: 'choke_changed'; info_hash: string; addr: string; choked: boolean; by_us: boolean }

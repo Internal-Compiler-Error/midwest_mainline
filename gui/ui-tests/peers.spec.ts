@@ -40,6 +40,49 @@ describe('the peer table', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('says how many peers it tried beside the ones it has, and by what they failed when asked', async () => {
+    const reach = { connected: 34, incoming: 0, trying: 8, refused: 26, no_answer: 1429, no_route: 16, turned_away: 145, other: 0, limit: null }
+    const peers = Array.from({ length: 34 }, (_, i) => peer(`10.0.0.${i + 1}:6881`))
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers, reach })] }))
+    const line = $('[data-reach]')
+    await line.waitForDisplayed()
+    expect(await line.getText()).toBe('8 trying · 1,616 didn’t connect')
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('section:has([data-reach]) header')).toEqual([])
+    }
+
+    await viewport(SIZES[1])
+    await line.click()
+    const opened = $('[data-slot="popover-content"]')
+    await opened.waitForDisplayed()
+    const rows = await browser.execute(() =>
+      [...document.querySelectorAll('[data-slot="popover-content"] dl > div')].map((row) =>
+        [row.querySelector('dt')?.textContent, row.querySelector('dd [role=img]')?.getAttribute('aria-label')].join(' '),
+      ),
+    )
+    expect(rows).toEqual([
+      'Connected 34',
+      'called us 0',
+      'Trying 8',
+      'Didn’t connect 1,616',
+      'No answer 1,429',
+      'Turned us away 145',
+      'Refused 26',
+      'No route 16',
+    ])
+    // with this many connected and none of them having dialled us, the port is the suspect
+    expect(await opened.$('p').getText()).toContain('Nobody has called in')
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('says nothing of the peers it tried when it tried none', async () => {
+    const quiet = { connected: 3, incoming: 1, trying: 0, refused: 0, no_answer: 0, no_route: 0, turned_away: 0, other: 0, limit: 100 }
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers: [peer('10.0.0.1:6881')], reach: quiet })] }))
+    await $$(ADDRESSES)[0].waitForDisplayed()
+    expect(await $('[data-reach]').isExisting()).toBe(false)
+  })
+
   it('holds three hundred peers without anything spilling', async () => {
     const peers = Array.from({ length: 300 }, (_, i) =>
       peer(`${(i * 37) % 256}.${(i * 91) % 256}.${(i * 7) % 256}.${i % 256}:${1024 + i * 211}`, {

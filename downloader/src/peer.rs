@@ -10,7 +10,6 @@ use crate::wire::{
     BitField, BlockRef, BtCodec, BtMessage, Choke, Extended, Have, HaveAll, HaveNone, Interested, KeepAlive,
     NotInterested, Piece, Port, Unchoke,
 };
-use anyhow::Context;
 use bitvec::prelude::*;
 use futures::StreamExt;
 use juicy_bencode::BencodeItemView;
@@ -172,7 +171,9 @@ impl ConnectedPeer {
         our_id: &Identity,
         utp: Option<Arc<librqbit_utp::UtpSocketUdp>>,
         hints: DialHints,
-    ) -> anyhow::Result<ConnectedPeer> {
+    ) -> Result<ConnectedPeer, crate::stream::DialError> {
+        // a transport connects within seconds or not at all, so what runs out of time here is
+        // a peer that connected and then left the opening exchange hanging
         let (stream, handshake) = tokio::time::timeout(
             crate::settings::HANDSHAKE_TIMEOUT,
             crate::stream::connect(
@@ -185,8 +186,7 @@ impl ConnectedPeer {
             ),
         )
         .await
-        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
-        .with_context(|| format!("Failed to connect to {addr}"))?;
+        .unwrap_or_else(|_| Err(crate::stream::DialError::turned_away(io::ErrorKind::TimedOut.into())))?;
         tracing::info!(
             "Peer connection to {addr} established{}{}",
             if stream.is_utp() { " over uTP" } else { "" },

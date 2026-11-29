@@ -6,6 +6,7 @@
 
 use crate::config::{Encryption, Incoming, Outgoing};
 use crate::defs::Identity;
+use crate::events::DialFailure;
 use crate::mse;
 use crate::net::Net;
 use crate::wire::{HANDSHAKE_STR, Handshake, V2Support, read_handshake, read_handshake_body, shake_hands};
@@ -99,6 +100,46 @@ fn hung_up(e: &io::Error) -> bool {
     )
 }
 
+/// A dial that failed, and how far it had got.
+#[derive(Debug)]
+pub(crate) struct DialError {
+    pub why: DialFailure,
+    pub source: io::Error,
+}
+
+impl DialError {
+    fn other(source: io::Error) -> Self {
+        let why = DialFailure::Other;
+        DialError { why, source }
+    }
+
+    /// A failure after the transport connected: whatever went wrong, the peer was there.
+    pub(crate) fn turned_away(source: io::Error) -> Self {
+        let why = DialFailure::TurnedAway;
+        DialError { why, source }
+    }
+}
+
+impl std::fmt::Display for DialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl std::error::Error for DialError {}
+
+/// Why a transport couldn't connect, as far as its error says.
+fn unreached(e: &io::Error) -> DialFailure {
+    match e.kind() {
+        ErrorKind::ConnectionRefused => DialFailure::Refused,
+        ErrorKind::TimedOut => DialFailure::NoAnswer,
+        ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::AddrNotAvailable => {
+            DialFailure::NoRoute
+        }
+        _ => DialFailure::Other,
+    }
+}
+
 /// How a second connection to the same peer is made, when the first opening was turned down.
 #[derive(Clone)]
 enum Transport {
@@ -160,14 +201,20 @@ pub(crate) async fn connect(
     our_id: &Identity,
     utp: Option<&Arc<UtpSocketUdp>>,
     hints: DialHints,
-) -> io::Result<(PeerStream, Handshake)> {
+) -> Result<(PeerStream, Handshake), DialError> {
     if our_id.blocklist.blocks(addr.ip()) {
-        return Err(io::Error::new(ErrorKind::PermissionDenied, "the address is blocked"));
+        let blocked = io::Error::new(ErrorKind::PermissionDenied, "the address is blocked");
+        return Err(DialError::other(blocked));
     }
     let (first, transport) = if hints.utp_only {
-        let utp = utp.ok_or_else(|| io::Error::other("holepunch without a uTP socket"))?;
+        let utp = utp.ok_or_else(|| DialError::other(io::Error::other("holepunch without a uTP socket")))?;
         let transport = Transport::Utp(utp.clone());
-        (transport.dial(addr, &our_id.net).await?, transport)
+        let dialed = transport.dial(addr, &our_id.net).await;
+        let stream = dialed.map_err(|source| DialError {
+            why: unreached(&source),
+            source,
+        })?;
+        (stream, transport)
     } else {
         open_transport(addr, utp, hints.prefer_utp, &our_id.net).await?
     };
@@ -191,10 +238,14 @@ pub(crate) async fn connect(
         (Ok(opened), _) => Ok(opened),
         (Err((e, true)), Some(fallback)) => {
             tracing::debug!("{addr} didn't take a {opening:?} opening ({e}); dialling again with {fallback:?}");
-            let second = transport.dial(addr, &our_id.net).await?;
-            open(second, fallback).await.map_err(|(e, _)| e)
+            // it answered a moment ago, so not answering now is still its doing
+            let second = transport
+                .dial(addr, &our_id.net)
+                .await
+                .map_err(DialError::turned_away)?;
+            open(second, fallback).await.map_err(|(e, _)| DialError::turned_away(e))
         }
-        (Err((e, _)), _) => Err(e),
+        (Err((e, _)), _) => Err(DialError::turned_away(e)),
     }
 }
 
@@ -205,12 +256,12 @@ async fn open_transport(
     utp: Option<&Arc<UtpSocketUdp>>,
     utp_first: bool,
     net: &Net,
-) -> io::Result<(PeerStream, Transport)> {
+) -> Result<(PeerStream, Transport), DialError> {
     let Some(utp) = utp else {
-        let stream = Transport::Tcp
-            .dial(addr, net)
-            .await
-            .map_err(|e| io::Error::other(format!("tcp: {e}")))?;
+        let stream = Transport::Tcp.dial(addr, net).await.map_err(|e| DialError {
+            why: unreached(&e),
+            source: io::Error::other(format!("tcp: {e}")),
+        })?;
         return Ok((stream, Transport::Tcp));
     };
     let utp = Transport::Utp(utp.clone());
@@ -225,15 +276,17 @@ async fn open_transport(
 /// Happy eyeballs (RFC 8305) over two transports: `first` is dialled at once and `second`
 /// after `head_start`, or as soon as `first` fails. The first connection up wins and the other
 /// dial is dropped mid-flight; the race is to connect rather than to handshake, so a peer both
-/// reach never sees two of our handshakes and drops one as a duplicate.
+/// reach never sees two of our handshakes and drops one as a duplicate. With both down, why is
+/// what TCP's error says, or uTP's where TCP's says nothing: a refusal is the host answering,
+/// which uTP's silence from the same address doesn't take back.
 async fn race(
     addr: SocketAddr,
     first: &Transport,
     second: &Transport,
     head_start: Duration,
     net: &Net,
-) -> io::Result<(PeerStream, Transport)> {
-    let failed = |transport: &Transport, e: io::Error| format!("{}: {e}", transport.name());
+) -> Result<(PeerStream, Transport), DialError> {
+    let failed = |transport: &Transport, e: io::Error| (transport.clone(), e);
     let mut first_dial = pin!(first.dial(addr, net));
     let early_failure = tokio::select! {
         result = &mut first_dial => match result {
@@ -258,7 +311,18 @@ async fn race(
     };
     match last_dial.await {
         Ok(stream) => Ok((stream, last.clone())),
-        Err(e) => Err(io::Error::other(format!("{failure}; {}", failed(last, e)))),
+        Err(e) => {
+            let (early, late) = (failure, failed(last, e));
+            let why = [&early, &late]
+                .into_iter()
+                .map(|(transport, e)| (matches!(transport, Transport::Utp(_)), unreached(e)))
+                .filter(|&(_, why)| why != DialFailure::Other)
+                .min_by_key(|&(utp, _)| utp)
+                .map_or(DialFailure::Other, |(_, why)| why);
+            let said = |(transport, e): &(Transport, io::Error)| format!("{}: {e}", transport.name());
+            let source = io::Error::other(format!("{}; {}", said(&early), said(&late)));
+            Err(DialError { why, source })
+        }
     }
 }
 
@@ -431,7 +495,7 @@ mod test {
                 DialHints::default(),
             )
             .await;
-            assert_eq!(dialed.err().map(|e| e.kind()), Some(ErrorKind::PermissionDenied));
+            assert_eq!(dialed.err().map(|e| e.source.kind()), Some(ErrorKind::PermissionDenied));
         }
         let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
         assert!(accepted.is_err(), "the address was dialled");
@@ -818,8 +882,9 @@ mod test {
         let err = race(addr, &Transport::Tcp, &utp, Duration::from_secs(60), &Net::any())
             .await
             .err()
-            .unwrap()
-            .to_string();
+            .unwrap();
+        assert_eq!(err.why, DialFailure::Refused, "TCP's refusal is why");
+        let err = err.to_string();
         assert!(err.starts_with("tcp: ") && err.contains("; utp: "), "{err}");
     }
 }

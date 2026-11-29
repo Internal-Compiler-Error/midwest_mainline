@@ -21,6 +21,7 @@
   import Rate from './Rate.svelte'
   import Num from './Num.svelte'
   import PeerTable from './PeerTable.svelte'
+  import Reach from './Reach.svelte'
   import { Requested } from './requested.svelte'
   import ProgressBar from './ProgressBar.svelte'
   import MiddleTruncate from './MiddleTruncate.svelte'
@@ -36,6 +37,7 @@
   let {
     torrent,
     pieces,
+    listening = true,
     onselectfiles,
     onpriorities,
     onsequential,
@@ -53,6 +55,8 @@
     torrent: TorrentRow
     /** which of its pieces are here, once the session has said (it does when a torrent runs) */
     pieces?: PieceMap
+    /** whether peers can dial us: not through a proxy */
+    listening?: boolean
     /** which of the peers and trackers tables shows */
     tab?: 'peers' | 'trackers'
     onselectfiles: (selected: boolean[]) => Promise<void>
@@ -327,6 +331,7 @@
               <Tabs.Trigger value="peers">Peers ({torrent.peers.length})</Tabs.Trigger>
               <Tabs.Trigger value="trackers">Trackers ({torrent.trackers.length})</Tabs.Trigger>
             </Tabs.List>
+            {#if torrent.reach}<Reach reach={torrent.reach} {listening} />{/if}
           {:else}
             <h3 class="font-medium" title="It isn't connected to them now. They're the first it tries when it's resumed.">
               Peers when paused <span class="font-normal text-muted-foreground">{keptPeers.length}</span>
