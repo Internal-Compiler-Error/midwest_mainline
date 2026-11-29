@@ -223,6 +223,33 @@ pub(crate) struct SuperSeedView {
     pub current: Option<(u32, u32, Instant)>,
 }
 
+/// BEP 6: what a peer was told it may have from us while choked.
+pub(crate) struct AllowedFastGrant {
+    /// each piece, and the bytes of it still to be had that way: a piece's worth, or a peer
+    /// that never says what it has could fetch its set over and over
+    pieces: Vec<(u32, u32)>,
+    /// the most pieces a peer can have and still be starting out; BEP 6's reference
+    /// implementation draws the same line, at the size of the set
+    starting: usize,
+}
+
+impl AllowedFastGrant {
+    pub fn new(starting: usize) -> Self {
+        Self {
+            pieces: Vec::new(),
+            starting,
+        }
+    }
+
+    pub fn add(&mut self, piece: u32, bytes: u32) {
+        self.pieces.push((piece, bytes));
+    }
+
+    pub fn pieces(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pieces.iter().map(|&(piece, _)| piece)
+    }
+}
+
 /// One connected peer, owned by its `TorrentSwarm`. The socket itself belongs to two tasks: a
 /// reader that forwards each message to the swarm's inbox, and a writer that drains this peer's
 /// outbox, batching whatever is queued into one flush. The swarm never waits on a socket, so a
@@ -259,6 +286,8 @@ pub(crate) struct Peer {
     pub dialed: bool,
     /// BEP 16: what super-seeding has shown this peer; `None` when it saw our real bitfield
     pub super_seed: Option<SuperSeedView>,
+    /// BEP 6: `None` until the peer declares interest, which is when it's decided
+    pub allowed_fast: Option<AllowedFastGrant>,
     /// BEP 10 `yourip`: our address as the peer sees it, until the swarm takes it to vote with
     pub yourip: Option<IpAddr>,
     /// BEP 5: it told us where its DHT node listens
@@ -477,6 +506,7 @@ impl Peer {
             learned_reqq: None,
             dialed,
             super_seed: None,
+            allowed_fast: None,
             conn,
             outbox,
             io_tasks: [reader.abort_handle(), writer.abort_handle()],
@@ -735,6 +765,30 @@ impl Peer {
             self.upload_bytes += req.length as usize;
         }
         new
+    }
+
+    /// BEP 6: whether `req` is for a piece the peer was granted, and may be served while the
+    /// peer is choked: it is still starting out and hasn't had that much of the piece yet.
+    pub fn allowed_fast(&self, req: &BlockRef) -> bool {
+        self.allowed_fast.as_ref().is_some_and(|grant| {
+            let left = grant.pieces.iter().find(|(piece, _)| *piece == req.index);
+            left.is_some_and(|&(_, left)| req.length <= left) && self.has.count_ones() <= grant.starting
+        })
+    }
+
+    /// Counts `req`, accepted while the peer was choked, against what its grant has left.
+    pub fn spend_allowed_fast(&mut self, req: &BlockRef) {
+        let grant = self.allowed_fast.iter_mut().flat_map(|grant| &mut grant.pieces);
+        for (_, left) in grant.filter(|(piece, _)| *piece == req.index) {
+            *left = left.saturating_sub(req.length);
+        }
+    }
+
+    /// Whether `piece` is one the peer was granted, spent or not.
+    pub fn granted_fast(&self, piece: u32) -> bool {
+        self.allowed_fast
+            .as_ref()
+            .is_some_and(|grant| grant.pieces().any(|p| p == piece))
     }
 
     /// Whether `req` is still to be served: accepted, and neither cancelled nor sent.

@@ -111,23 +111,26 @@ impl TorrentSwarm {
     }
 
     /// Sends a block read for the peer at `idx`, if it still wants it (no Cancel came) and may
-    /// have it (it isn't choked: then it's rejected). A block stays in the peer's `uploads`
-    /// until it's sent, and is handed back if the upload limit says not yet.
+    /// have it: it isn't choked, or the piece is one it was granted (BEP 6 asks that a choke
+    /// not take those back, so one accepted before the choke goes out too). Otherwise it's
+    /// rejected. A block stays in the peer's `uploads` until it's sent, and is handed back if
+    /// the upload limit says not yet.
     fn deliver(&mut self, idx: usize, block: Piece) -> Option<Piece> {
         let peer = &mut self.peers[idx];
         let request = block.block();
         if !peer.wants_upload(&request) {
             return None;
         }
-        if !peer.choked_them && !self.shared.limiter.take_upload(block.len() as usize) {
+        let entitled = !peer.choked_them || peer.granted_fast(request.index);
+        if entitled && !self.shared.limiter.take_upload(block.len() as usize) {
             return Some(block);
         }
         peer.take_upload(&request);
-        let sent = if peer.choked_them {
-            peer.send_reject(request)
-        } else {
+        let sent = if entitled {
             self.stat.uploaded += block.len() as u64;
             peer.send_block(block)
+        } else {
+            peer.send_reject(request)
         };
         if sent.is_err() {
             self.drop_peer(idx, "send failed");
@@ -135,17 +138,13 @@ impl TorrentSwarm {
         None
     }
 
-    /// BEP 3: a choked peer isn't entitled to any data, full stop. BEP 6 turns "ignore it"
-    /// into "must say so": once Fast Extension is negotiated a declined request needs an
-    /// explicit RejectRequest, which `send_reject` no-ops on its own if it isn't.
+    /// BEP 3: a choked peer isn't entitled to any data, but for the pieces BEP 6 had us grant
+    /// it (`grant_allowed_fast`). BEP 6 also turns "ignore it" into "must say so": once Fast
+    /// Extension is negotiated a declined request needs an explicit RejectRequest, which
+    /// `send_reject` no-ops on its own if it isn't.
     pub(super) fn serve_request(&mut self, idx: usize, request: BlockRef) {
         let peer = &mut self.peers[idx];
-        if peer.choked_them {
-            if peer.send_reject(request).is_err() {
-                self.drop_peer(idx, "send failed");
-            }
-            return;
-        }
+        let entitled = !peer.choked_them || peer.allowed_fast(&request);
 
         // never serve a piece we haven't hash-verified, nor a block size or queue depth past
         // what a well-behaved peer asks for: each accepted request costs a disk read and its
@@ -158,7 +157,7 @@ impl TorrentSwarm {
         let sane = request.length > 0 && request.length <= MAX_SERVED_BLOCK;
         let room = peer.queued_uploads() < MAX_QUEUED_UPLOADS
             && peer.upload_backlog() + request.length as usize <= MAX_UPLOAD_BACKLOG;
-        if !verified || !sane || !room {
+        if !entitled || !verified || !sane || !room {
             if peer.send_reject(request).is_err() {
                 self.drop_peer(idx, "send failed");
             }
@@ -168,6 +167,10 @@ impl TorrentSwarm {
         if !peer.accept_upload(request) {
             // asked twice; the first one is already on its way
             return;
+        }
+        if peer.choked_them {
+            tracing::debug!(parent: &peer.span, ?request, "serving an allowed fast piece to a choked peer");
+            peer.spend_allowed_fast(&request);
         }
         // The disk read happens off this loop, so a slow disk doesn't hold up every other
         // peer; the block comes back as an event and is written to the socket then. Only

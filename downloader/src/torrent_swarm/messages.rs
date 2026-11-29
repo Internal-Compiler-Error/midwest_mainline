@@ -108,7 +108,9 @@ impl TorrentSwarm {
                 }
                 self.schedule_soon();
             } else if became_interested {
-                self.unchoke_if_slot_free(idx);
+                if self.grant_allowed_fast(idx) {
+                    self.unchoke_if_slot_free(idx);
+                }
             } else if gained || !lost.is_empty() || choke_changed {
                 // an unchoke or new pieces may have made pieces requestable, and released
                 // ones are up for grabs; a peer flipping these can't have a pass each time

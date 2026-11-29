@@ -29,6 +29,7 @@ use tokio::time::interval;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::info;
 
+mod allowed_fast;
 mod connect;
 mod disk;
 mod download;

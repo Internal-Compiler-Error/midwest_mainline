@@ -1055,3 +1055,39 @@ It isn't any more, so both are gone.
   done, where it had fallen to ~100 MiB/s and 69% as the peers came in; 920 pieces in
   flight where the old budget allowed 512, 55 MiB waiting at most, 322 MiB peak RSS (261).
   The old budget had been holding that swarm back all along.
+
+# Allowed fast pieces for newcomers, 2026-11-29 (MID-28)
+We parsed BEP 6's `AllowedFast` and never sent it, so a peer with nothing to trade got
+nothing from us until a slot or the optimistic unchoke came its way.
+
+- The set is the BEP's (`allowed_fast::allowed_fast_set`, checked against its two vectors):
+  SHA-1 over the peer's address masked to its /24 and the info hash, hashed again for as
+  many indices as it takes. Every client that follows the BEP grants one network the same
+  pieces, so asking around or changing address gets a peer no more than the set.
+  libtorrent's differs: it hashes the whole address (`peer_connection.cpp`
+  `send_allowed_set`) and grants 5 (`allowed_fast_set_size`).
+- IPv6 isn't in the BEP. The address is masked to its /64 and its sixteen bytes hashed the
+  same way: a /64 is the least a host is given, so it is what the /24 is to IPv4. Granting
+  nothing was the other choice; it would have left IPv6 newcomers where everyone was before.
+- Ten pieces (the BEP's `k`), and no more than a quarter of the torrent (`set_size`), or a
+  torrent of ten pieces would be free to anyone choked. Under four pieces there is no set.
+- Sent on the peer's first Interested, once per connection (`grant_allowed_fast`), as
+  libtorrent does it, not in `open`: by then its bitfield is in, so a peer with more pieces
+  than the set is big gets none, and the pieces it has are left out. Pieces we don't have
+  are granted all the same (the BEP allows it); a request for one is rejected like any
+  other for an unverified piece, until we have it.
+- What bounds it, in `serve_request` while the peer is choked: the piece is in its grant,
+  it has no more pieces than the set is big (the BEP's reference implementation draws the
+  line there too), and it has asked for no more than a piece's worth of that piece
+  (`Peer::allowed_fast`, `spend_allowed_fast`). The last is for the peer that never says
+  what it has. A piece that failed its hash at the peer can't be had again that way.
+- Granted blocks go through the upload limit and count as uploaded like any others. A choke
+  doesn't take back a granted piece's blocks that were accepted before it (`deliver`), as
+  the BEP asks; those weren't counted against the grant, and are at most the queue.
+- No set under super-seeding (a grant would hand out pieces the reveal didn't choose; with
+  it switched on later, `serve_request` still serves only what was shown) and none for a
+  partial seed. A private torrent is no different: the grant tells the peer nothing and
+  takes it nowhere.
+- Not done: the count is per connection, so a peer that reconnects can have its ten pieces
+  again, the same ten. And the other direction: `AllowedFast` from a peer still isn't
+  used to request while choked.
