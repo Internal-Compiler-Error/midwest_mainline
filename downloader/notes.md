@@ -27,6 +27,7 @@ survives context resets; re-read before acting.
 - [x] Port mapping: NAT-PMP/PCP via `crab_nat`, UPnP via `igd-next`
 - [x] Force recheck
 - [x] Sequential download
+- [x] Edges first: each file's first and last pieces before the rest
 - [x] Status bar: total rates, DHT node count, listen port, port mapping state
 - [x] Download queue: `max_active_downloads`, seeding doesn't count
 - [x] Tracker status in the details panel; announce retries with backoff
@@ -1091,3 +1092,22 @@ nothing from us until a slot or the optimistic unchoke came its way.
 - Not done: the count is per connection, so a peer that reconnects can have its ten pieces
   again, the same ten. And the other direction: `AllowedFast` from a peer still isn't
   used to request while choked.
+
+# Edges first, 2026-11-29
+
+A per-torrent switch that fetches the first and last hundredth of each file (a piece's worth
+at least) before the rest of it, so a video's index (an MP4 `moov`, Matroska cues) is there
+and what has arrived can be played. The reasoning is in `docs/adr/0005-edges-first.md`. The
+edges are a tier under the file priority: the rank is `(priority, edge, rarity)`, or
+`(priority, edge, index)` when sequential (`schedule::Tier`, `TorrentSwarm::rank`), and with
+the switch off no piece is an edge, so the picks are as before. `Torrent::edge_pieces` works
+the pieces out from bytes, for the selected files, in `rank_pieces` beside the priorities. A
+web seed's run stops where the tier drops. Plumbed like sequential:
+`Session::set_edges_first`, `Modes::edges_first`, `edges first` in the resume file,
+`edges_first` in `PATCH /torrents/{id}` and in a row, "First and last pieces first" in the
+details panel. Tests: `edge_pieces_cover_each_selected_files_two_ends`,
+`a_files_first_and_last_pieces_are_picked_before_its_middle`,
+`edges_go_first_within_a_priority_not_across`,
+`the_edges_follow_the_switch_and_the_selection`,
+`a_web_seeds_run_stops_where_a_files_edge_does`, `a_resumed_torrent_keeps_its_modes`. Not
+measured on a real swarm.

@@ -50,6 +50,11 @@ impl FilePriority {
     }
 }
 
+/// A file's edges are this share of it at each end, see `Torrent::edge_pieces`. A film's
+/// index (an MP4 `moov`, Matroska cues) runs to a few megabytes at most; a hundredth is what
+/// qBittorrent takes.
+const EDGE_SHARE: u64 = 100;
+
 /// BEP 47 attributes of one file.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
 pub struct FileAttr {
@@ -365,6 +370,27 @@ impl Torrent {
             by_piece[piece] = FilePriority::Normal;
         }
         by_piece
+    }
+
+    /// One bit per piece: set if the piece holds any of the first or the last
+    /// `EDGE_SHARE`th (a piece's worth at least) of a selected file's bytes. That is where
+    /// media files keep what a player needs before it can show anything (see
+    /// docs/adr/0005-edges-first.md). A file its two edges cover whole is all edge.
+    pub fn edge_pieces(&self, selected: &[bool]) -> BitBox<u8, Msb0> {
+        let mut edges = bitvec![u8, Msb0; 0; self.num_pieces];
+        let piece = self.piece_size as u64;
+        for (index, file) in self.files.iter().enumerate() {
+            if file.attr.pad || file.len == 0 || !selected.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            let edge = file.len.div_ceil(EDGE_SHARE).max(piece).min(file.len);
+            let end = file.offset + file.len;
+            for bytes in [file.offset..file.offset + edge, end - edge..end] {
+                let pieces = (bytes.start / piece) as usize..bytes.end.div_ceil(piece) as usize;
+                edges[pieces].fill(true);
+            }
+        }
+        edges.into_boxed_bitslice()
     }
 
     /// The parts of `piece` that are padding, relative to the piece's start: zeros nobody

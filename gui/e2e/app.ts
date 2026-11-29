@@ -72,8 +72,29 @@ export const SIZES: [number, number][] = [
 
 export async function resize([width, height]: [number, number]) {
   await browser.setWindowSize(width, height)
-  // layout settles a frame or two after the window does
-  await browser.pause(150)
+  // macOS animates the resize, and WebKit's `vh` trails the window while it does: a dialog
+  // sized in `vh` measured then is the size of a window that is already gone. Settled is the
+  // viewport and `vh` agreeing, and the same twice running.
+  const viewport = () =>
+    browser.execute(() => {
+      const probe = document.createElement('div')
+      probe.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;visibility:hidden'
+      document.body.append(probe)
+      const { width, height } = probe.getBoundingClientRect()
+      probe.remove()
+      return { width, height, agree: Math.abs(width - window.innerWidth) < 1 && Math.abs(height - window.innerHeight) < 1 }
+    })
+  let last = await viewport()
+  await browser.waitUntil(
+    async () => {
+      await browser.pause(100)
+      const now = await viewport()
+      const settled = now.agree && now.width === last.width && now.height === last.height
+      last = now
+      return settled
+    },
+    { timeout: 5000, interval: 0, timeoutMsg: `the window never settled at ${width}x${height}` },
+  )
 }
 
 /** What's wrong with the layout under `root`, as sentences; empty when nothing is.

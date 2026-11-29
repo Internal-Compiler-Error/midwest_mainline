@@ -214,6 +214,12 @@ impl TorrentSwarmHandle {
         let _ = self.tx.send(SwarmEvent::Sequential(on)).await;
     }
 
+    /// Fetch the first and last pieces of each file before the rest of it: where a media
+    /// file's index is, which a player needs before it can play what has arrived.
+    pub(crate) async fn set_edges_first(&self, on: bool) {
+        let _ = self.tx.send(SwarmEvent::EdgesFirst(on)).await;
+    }
+
     /// BEP 16: while we have every piece, show each new peer only a piece at a time.
     pub(crate) async fn set_super_seed(&self, on: bool) {
         let _ = self.tx.send(SwarmEvent::SuperSeed(on)).await;
@@ -247,6 +253,8 @@ pub(crate) enum SwarmEvent {
     FilePriorities(Vec<FilePriority>),
     /// see `TorrentSwarmHandle::set_sequential`
     Sequential(bool),
+    /// see `TorrentSwarmHandle::set_edges_first`
+    EdgesFirst(bool),
     SuperSeed(bool),
     /// a socket finished its handshake and is ours to own
     PeerConnected(ConnectedPeer),
@@ -593,6 +601,7 @@ impl TorrentSwarm {
             SwarmEvent::FilesSelected(selected) => self.select_files(&selected),
             SwarmEvent::FilePriorities(priorities) => self.set_file_priorities(priorities),
             SwarmEvent::Sequential(on) => self.picker.sequential = on,
+            SwarmEvent::EdgesFirst(on) => self.set_edges_first(on),
             SwarmEvent::SuperSeed(on) => self.set_super_seed(on),
             SwarmEvent::PeerConnected(connected) => self.add_peer(connected),
             SwarmEvent::BlockRead { to, block } => self.send_block(to, block),
@@ -650,10 +659,23 @@ impl TorrentSwarm {
         self.schedule();
     }
 
+    /// Fetches each file's first and last pieces before the rest of its priority from now
+    /// on; what's in flight carries on.
+    fn set_edges_first(&mut self, on: bool) {
+        self.picker.edges_first = on;
+        self.rank_pieces();
+        self.schedule();
+    }
+
     fn rank_pieces(&mut self) {
         self.picker.priority = self
             .torrent
             .piece_priorities(&self.picker.selected, &self.picker.file_priorities);
+        self.picker.edge = if self.picker.edges_first {
+            self.torrent.edge_pieces(&self.picker.selected)
+        } else {
+            bitbox![u8, Msb0; 0; self.torrent.num_pieces()]
+        };
     }
 
     /// Once a second: time out stalled requests, drop silent peers, keep the request pipeline

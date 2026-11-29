@@ -39,6 +39,7 @@
     onselectfiles,
     onpriorities,
     onsequential,
+    onedgesfirst,
     onsuperseed,
     onaddtracker,
     onremovetracker,
@@ -58,6 +59,7 @@
     onselectfiles: (selected: boolean[]) => Promise<void>
     onpriorities: (priorities: FilePriority[]) => Promise<void>
     onsequential: (on: boolean) => Promise<void>
+    onedgesfirst: (on: boolean) => Promise<void>
     onsuperseed: (on: boolean) => Promise<void>
     onaddtracker: (url: string) => Promise<void>
     onremovetracker: (tracker: string) => Promise<void>
@@ -115,6 +117,7 @@
     (asked, polled) => asked.every((p, i) => p === polled[i]),
   )
   const sequential = new Requested(() => isKnown(torrent) && torrent.sequential)
+  const edgesFirst = new Requested(() => isKnown(torrent) && torrent.edges_first)
   const superSeed = new Requested(() => isKnown(torrent) && torrent.super_seed)
 
   // The panel stays when another torrent is shown: building it anew, tables and menus and
@@ -127,7 +130,7 @@
   let shown = $derived(torrent.id)
   $effect.pre(() => {
     shown
-    for (const asked of [files, priorities, sequential, superSeed]) asked.forget()
+    for (const asked of [files, priorities, sequential, edgesFirst, superSeed]) asked.forget()
   })
   $effect(() => {
     shown
@@ -299,6 +302,10 @@
       <div class="flex items-center gap-2" title="pieces are fetched in order, so a video can be watched while it arrives">
         <Switch id="sequential" checked={sequential.value} onCheckedChange={(on) => sequential.ask(on, onsequential)} />
         <Label for="sequential">Download in order</Label>
+      </div>
+      <div class="flex items-center gap-2" title="the start and end of each file are fetched before the rest of it: a video keeps its index at one or the other, and can't be played without it">
+        <Switch id="edges-first" checked={edgesFirst.value} onCheckedChange={(on) => edgesFirst.ask(on, onedgesfirst)} />
+        <Label for="edges-first">First and last pieces first</Label>
       </div>
       <div class="flex items-center gap-2" title="once complete: a piece at a time to each peer, for the first seeder of a new torrent">
         <Switch id="super-seed" checked={superSeed.value} onCheckedChange={(on) => superSeed.ask(on, onsuperseed)} />
