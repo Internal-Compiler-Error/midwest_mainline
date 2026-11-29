@@ -8,12 +8,16 @@ import { createServer, type ViteDevServer } from 'vite'
 // Two runs at once (from two checkouts, say) need a port each, or one is served the other's
 // page: `UI_TEST_PORT` gives a run its own.
 const PORT = Number(process.env.UI_TEST_PORT ?? 5183)
+// A spec that holds the page to a time (`*.timed.ts`) is a run of its own, `pnpm test:ui:timed`,
+// one at a time: beside three other browsers on a machine with two cores, a frame takes several
+// times what it does alone, and the time says how busy the machine was.
+const TIMED = process.env.UI_TIMED === '1'
 let server: ViteDevServer | undefined
 
 export const config: WebdriverIO.Config = {
   runner: 'local',
-  specs: ['./ui-tests/**/*.spec.ts'],
-  maxInstances: 4,
+  specs: [TIMED ? './ui-tests/**/*.timed.ts' : './ui-tests/**/*.spec.ts'],
+  maxInstances: TIMED ? 1 : 4,
   baseUrl: `http://localhost:${PORT}`,
   capabilities: [
     {

@@ -112,7 +112,7 @@
           {priorities}
           onchange={(next) => (selected = next)}
           onpriorities={(next) => (priorities = next)}
-          class="min-h-9 overflow-y-auto rounded-md border"
+          class="min-h-9 overflow-y-auto rounded-md border bg-popover"
         />
       </div>
 

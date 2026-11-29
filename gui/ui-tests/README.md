@@ -6,7 +6,12 @@ calls is answered from a state the spec wrote (`backend.ts`). Nothing is built f
 ```sh
 pnpm test:ui
 pnpm test:ui --spec ui-tests/peers.spec.ts
+pnpm test:ui:timed
 ```
+
+`test:ui` runs the `*.spec.ts` files, four at a time. A spec that holds the page to a time is
+named `*.timed.ts` and is `test:ui:timed`'s, run one at a time with nothing beside it: among
+three other browsers its figures say how busy the machine was, not what the page costs.
 
 ## These, or the end-to-end tests?
 

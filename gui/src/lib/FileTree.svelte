@@ -1,10 +1,32 @@
+<script lang="ts" module>
+  type Sort = { by: 'name' | 'size'; way: 'ascending' | 'descending' }
+
+  const KEY = 'files:sort'
+  function remembered(): Sort | null {
+    try {
+      const was = JSON.parse(localStorage.getItem(KEY) ?? 'null')
+      return (was?.by === 'name' || was?.by === 'size') && (was.way === 'ascending' || was.way === 'descending') ? { by: was.by, way: was.way } : null
+    } catch {
+      return null
+    }
+  }
+  /// What every tree is sorted by, wherever it's shown: nothing is the torrent's own order.
+  /// One for all of them, so the dialog a torrent is added from and its details afterwards
+  /// list it alike.
+  let sort = $state<Sort | null>(remembered())
+
+  /// names as a file manager orders them: "e2" before "e10", and case no matter
+  const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+</script>
+
 <script lang="ts">
   // A torrent's files as the tree they are on disk: a folder is said once, with what's in it
   // indented under it, where a flat list would say it again on every line. Each file has a
   // checkbox for whether it's wanted; a folder's ticks or clears everything under it, and
   // shows by a dash when only some of it is wanted. A wanted file has a priority at the end of
   // its row, and a folder one for everything under it ("Mixed" when the wanted files in it
-  // differ). Folders fold away, their contents closing up under them.
+  // differ). Folders fold away, their contents closing up under them. A heading over the rows
+  // sorts what's in each folder by name or by size, its folders still before its files.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
   import ChevronsDown from '@lucide/svelte/icons/chevrons-down'
   import ChevronsUp from '@lucide/svelte/icons/chevrons-up'
@@ -14,6 +36,7 @@
   import { humanBytes } from './format'
   import MiddleTruncate, { distinct } from './MiddleTruncate.svelte'
   import { tuck } from './motion'
+  import { cn } from './utils'
 
   let {
     name,
@@ -71,8 +94,32 @@
       folder.files.forEach((f, i) => (f.keep = keeps[i]))
     }
     finish(root)
+    if (sort) arrange(root, sort)
     return root
   })
+
+  function arrange(folder: Folder, { by, way }: Sort) {
+    const flip = way === 'descending' ? -1 : 1
+    // flipped, not reversed: what ties stays in the torrent's order either way
+    const order = (a: Leaf | Folder, b: Leaf | Folder) => flip * (by === 'size' ? a.size - b.size : names.compare(a.name, b.name))
+    folder.folders.sort(order)
+    folder.files.sort(order)
+    for (const sub of folder.folders) arrange(sub, { by, way })
+  }
+
+  /// a heading's clicks go round as a table's do: one way, the other, then out of the sort
+  function sortBy(by: Sort['by']) {
+    // sizes are more interesting from the top, names from A
+    const first = by === 'size' ? 'descending' : 'ascending'
+    if (sort?.by !== by) sort = { by, way: first }
+    else if (sort.way === first) sort = { by, way: first === 'descending' ? 'ascending' : 'descending' }
+    else sort = null
+    try {
+      localStorage.setItem(KEY, JSON.stringify(sort))
+    } catch {
+      // storage that's full or switched off costs the sort its memory, nothing else
+    }
+  }
 
   /// folders folded away, by path
   let folded = $state(new Set<string>())
@@ -211,6 +258,31 @@
   {/each}
 {/snippet}
 
-<ul class={['py-1', className]}>
-  {@render contents(tree, 0)}
-</ul>
+{#snippet heading(by: Sort['by'], label: string)}
+  <button
+    type="button"
+    class="cursor-pointer hover:text-foreground"
+    aria-pressed={sort?.by === by}
+    title={sort?.by === by ? `sorted by ${by}, ${sort.way}` : `sort by ${by}`}
+    onclick={() => sortBy(by)}
+  >
+    {label}
+    {#if sort?.by === by}<span aria-hidden="true">{sort.way === 'descending' ? '▼' : '▲'}</span>{/if}
+  </button>
+{/snippet}
+
+<!-- The background is the headings': they stay put over the rows that scroll under them, and
+     have to hide them. Whoever shows the tree on another surface names it in `class`. -->
+<div class={cn('bg-background', className)}>
+  <!-- one file has nothing to be sorted among. Ending where the rows' sizes do, short of
+       the room their priorities have. -->
+  {#if tree.under.length > 1}
+    <div class="sticky top-0 z-10 flex justify-between border-b bg-inherit py-1 pr-6 pl-2 text-xs font-medium text-muted-foreground select-none">
+      {@render heading('name', 'Name')}
+      {@render heading('size', 'Size')}
+    </div>
+  {/if}
+  <ul class="py-1">
+    {@render contents(tree, 0)}
+  </ul>
+</div>
