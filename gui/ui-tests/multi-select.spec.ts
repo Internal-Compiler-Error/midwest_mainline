@@ -1,12 +1,11 @@
 // Picking several torrents at once, and doing one thing to all of them from the row menu.
-import { calls, open, settled, trouble } from './backend'
+import { COMMAND, calls, open, settled, trouble } from './backend'
 import { downloading, state } from './fixtures'
 
 const TABLE = '(//main//table)[1]'
 const row = (name: string) => $(TABLE).$(`tr*=${name}`)
 const picked = () => $$(`${TABLE}//tbody/tr[@data-state="selected"]/td[1]`).map((cell) => cell.getText())
 const items = () => $$('[role="menu"] [role="menuitem"]').map((item) => item.getText())
-const CTRL = '\uE009'
 const SHIFT = '\uE008'
 /// a click with a key held
 async function clickWith(key: string, name: string) {
@@ -24,11 +23,11 @@ describe('several torrents picked at once', () => {
     // one row alone is the selected one, whose details show
     expect(await picked()).toEqual(['a.iso'])
 
-    // Ctrl adds a row and takes one out, and the details stay as they were
-    await clickWith(CTRL, 'c.iso')
+    // the command key adds a row and takes one out, and the details stay as they were
+    await clickWith(COMMAND, 'c.iso')
     expect(await picked()).toEqual(['a.iso', 'c.iso'])
-    await clickWith(CTRL, 'e.iso')
-    await clickWith(CTRL, 'c.iso')
+    await clickWith(COMMAND, 'e.iso')
+    await clickWith(COMMAND, 'c.iso')
     expect(await picked()).toEqual(['a.iso', 'e.iso'])
     await expect($('main h2')).toHaveText('a.iso')
 
@@ -62,10 +61,10 @@ describe('several torrents picked at once', () => {
     expect(await calls('remove_torrent')).toEqual([2, 3, 4].map((id) => ({ id, deleteFiles: false })))
     await browser.waitUntil(async () => (await $$(`${TABLE}//tbody/tr`).length) === 2)
 
-    // Ctrl with A takes every row, and a plain click is back to one
+    // the command key with A takes every row, and a plain click is back to one
     await row('e.iso').click()
     await settled()
-    await browser.action('key').down(CTRL).down('a').up('a').up(CTRL).perform()
+    await browser.action('key').down(COMMAND).down('a').up('a').up(COMMAND).perform()
     expect(await picked()).toEqual(['a.iso', 'e.iso'])
     await row('a.iso').click()
     await settled()

@@ -59,7 +59,11 @@
 <!-- whitespace-pre on the pieces, where a space on either side of a cut is part of the name;
      on the row it would make boxes of the line breaks between the pieces in this markup, and
      show them as gaps in the name -->
-<span class={['flex min-w-0 *:whitespace-pre', className]} title={text}>
+<!-- for the room so small that what never gives way doesn't fit either: the name is cut at
+     its own edge, not drawn over what follows it in the row, and it's the start that goes.
+     Packed to the end, a row too long for its box runs out of its start; the empty last piece
+     takes the room a short name leaves, so that one still sits at the start. -->
+<span class={['flex min-w-0 justify-end overflow-hidden *:whitespace-pre', className]} title={text}>
   {#if kept}
     <!-- what's shared gives way on both sides; the kept stretch never does -->
     <span class="min-w-[3ch] truncate">{text.slice(0, kept[0])}</span>
@@ -69,4 +73,5 @@
     <span class="min-w-0 truncate">{text.slice(0, end)}</span>
   {/if}
   <span class="shrink-0">{text.slice(end)}</span>
+  <span class="flex-1"></span>
 </span>
