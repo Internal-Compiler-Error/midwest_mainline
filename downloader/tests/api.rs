@@ -289,11 +289,15 @@ async fn a_torrent_is_added_watched_to_completion_and_removed() {
         .call(
             Method::PATCH,
             &format!("/torrents/{id}"),
-            Some(json!({"sequential": true})),
+            Some(json!({"sequential": true, "edges_first": true})),
         )
         .await;
     assert_eq!(change.status(), StatusCode::NO_CONTENT);
-    daemon.wait_for(id, "sequential", |row| row["sequential"] == true).await;
+    daemon
+        .wait_for(id, "sequential", |row| {
+            row["sequential"] == true && row["edges_first"] == true
+        })
+        .await;
     let wrong_files = daemon
         .call(
             Method::PATCH,

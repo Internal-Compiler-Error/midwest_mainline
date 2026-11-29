@@ -162,6 +162,8 @@ pub struct Progress {
     pub reach: Option<Reach>,
     /// pieces are fetched in order, see `Session::set_sequential`
     pub sequential: bool,
+    /// each file's first and last pieces are fetched first, see `Session::set_edges_first`
+    pub edges_first: bool,
     /// BEP 16, see `Session::set_super_seed`
     pub super_seed: bool,
     /// BEP 27: its peers come from its own trackers alone, and no tracker can be added to it
@@ -386,6 +388,7 @@ impl Resolved {
                 }
             }
             Switch::Sequential(on) => self.modes.sequential = on,
+            Switch::EdgesFirst(on) => self.modes.edges_first = on,
             Switch::SuperSeed(on) => self.modes.super_seed = on,
             Switch::Category(_) | Switch::Tags(_) | Switch::DropCategory(_) => {
                 switch.label(&mut self.labels);
@@ -486,6 +489,7 @@ enum Switch {
     Files(Vec<bool>),
     Priorities(Vec<FilePriority>),
     Sequential(bool),
+    EdgesFirst(bool),
     SuperSeed(bool),
     Category(Option<String>),
     Tags(BTreeSet<String>),
@@ -544,6 +548,7 @@ impl Controls {
                 Switch::Files(selected) => client.select_files(info_hash, selected.clone()),
                 Switch::Priorities(priorities) => client.set_file_priorities(info_hash, priorities.clone()),
                 Switch::Sequential(on) => client.set_sequential(info_hash, *on),
+                Switch::EdgesFirst(on) => client.set_edges_first(info_hash, *on),
                 Switch::SuperSeed(on) => client.set_super_seed(info_hash, *on),
                 Switch::Category(_)
                 | Switch::Tags(_)
@@ -560,6 +565,7 @@ impl Controls {
                 self.priorities.send_replace(priorities);
             }
             Switch::Sequential(on) => self.modes.send_modify(|m| m.sequential = on),
+            Switch::EdgesFirst(on) => self.modes.send_modify(|m| m.edges_first = on),
             Switch::SuperSeed(on) => self.modes.send_modify(|m| m.super_seed = on),
             Switch::Category(_) | Switch::Tags(_) | Switch::DropCategory(_) => self.label(&switch),
             Switch::AddTracker(_) | Switch::RemoveTracker(_) => {
@@ -1444,6 +1450,9 @@ impl TorrentTask {
         if modes.sequential {
             self.client.set_sequential(info_hash, true);
         }
+        if modes.edges_first {
+            self.client.set_edges_first(info_hash, true);
+        }
         if modes.super_seed {
             self.client.set_super_seed(info_hash, true);
         }
@@ -1797,6 +1806,7 @@ impl Shown {
             peers: vec![],
             reach: None,
             sequential: modes.sequential,
+            edges_first: modes.edges_first,
             super_seed: modes.super_seed,
             private: torrent.private,
             trackers: vec![],
@@ -2493,6 +2503,14 @@ impl Session {
     /// downloads. Remembered across restarts.
     pub fn set_sequential(&mut self, id: TorrentId, on: bool) {
         self.command(id, Command::Set(Switch::Sequential(on)));
+    }
+
+    /// Fetches the first and last pieces of each file before the rest of it (within the
+    /// files' priorities, see docs/adr/0005-edges-first.md): a media file keeps its index at
+    /// one end or the other, and a player can't show what has arrived without it. Remembered
+    /// across restarts.
+    pub fn set_edges_first(&mut self, id: TorrentId, on: bool) {
+        self.command(id, Command::Set(Switch::EdgesFirst(on)));
     }
 
     /// BEP 16 super-seeding: once the torrent is complete, each newly connected peer is shown
@@ -3354,6 +3372,7 @@ mod test {
             peers: vec![],
             reach: None,
             sequential: false,
+            edges_first: false,
             super_seed: false,
             private: false,
             trackers: vec![],
@@ -4624,7 +4643,7 @@ mod test {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// What the resume file says about sequential mode, the files' priorities (and the file
+    /// What the resume file says about sequential mode, edges first, the files' priorities (and the file
     /// selection) comes back with the torrent. These go through `watch` senders that have no receiver yet at that
     /// point, where a plain `send` silently drops the value.
     #[test]
@@ -4635,12 +4654,13 @@ mod test {
         let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
         session.set_sequential(id, true);
+        session.set_edges_first(id, true);
         session.set_super_seed(id, true);
         session.set_file_priorities(id, vec![FilePriority::High]);
         wait_for(
             &mut session,
             id,
-            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.sequential && p.super_seed && p.files[0].priority == FilePriority::High),
+            |s| matches!(s, Some(TorrentState::Downloading(p)) if p.sequential && p.edges_first && p.super_seed && p.files[0].priority == FilePriority::High),
         );
         session.pause(id);
         wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Paused { .. })));
@@ -4651,7 +4671,7 @@ mod test {
         wait_for(
             &mut session,
             ids[0],
-            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.sequential && p.super_seed && p.files[0].priority == FilePriority::High),
+            |s| matches!(s, Some(TorrentState::Paused { progress: p, .. }) if p.sequential && p.edges_first && p.super_seed && p.files[0].priority == FilePriority::High),
         );
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();

@@ -5,6 +5,7 @@ use crate::events::Event;
 use crate::peer::Peer;
 use crate::settings::{BLOCK_SIZE, ENDGAME_LAST_PIECES, ENDGAME_LAST_RACERS, ENDGAME_RACERS, MAX_UNWRITTEN_BYTES};
 use crate::torrent::FilePriority;
+use bitvec::prelude::*;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
 use std::cmp::Reverse;
@@ -27,7 +28,12 @@ pub(super) struct Picker {
     /// per piece, the tier it's picked in before rarity (or order) counts; see
     /// `Torrent::piece_priorities`
     pub(super) priority: Vec<FilePriority>,
-    /// the user's, one per file, what `priority` is worked out from
+    /// take the files' first and last pieces before the rest, within a priority
+    pub(super) edges_first: bool,
+    /// per piece, whether it's one of those; none is while `edges_first` is off. See
+    /// `Torrent::edge_pieces`
+    pub(super) edge: BitBox<u8, Msb0>,
+    /// the user's, one per file, what `priority` and `edge` are worked out from
     pub(super) selected: Vec<bool>,
     pub(super) file_priorities: Vec<FilePriority>,
     /// Peers that haven't sent us anything yet and are being given pieces to find out how
@@ -64,6 +70,8 @@ impl Picker {
             availability: vec![0; pieces],
             sequential: false,
             priority: vec![FilePriority::Normal; pieces],
+            edges_first: false,
+            edge: bitbox![u8, Msb0; 0; pieces],
             selected: vec![],
             file_priorities: vec![],
             exploring: BTreeSet::new(),
@@ -81,6 +89,10 @@ impl Picker {
 pub(super) fn explore_slots(pieces: usize) -> usize {
     ((pieces as f64).sqrt().ceil() as usize).max(1)
 }
+
+/// The group of pieces a pick is made in, lowest first: a file priority, and in it the
+/// files' edges ahead of the rest when those go first.
+pub(super) type Tier = (Reverse<FilePriority>, Reverse<bool>);
 
 /// Who a piece can be handed to.
 #[derive(Clone, Copy)]
@@ -167,7 +179,7 @@ impl TorrentSwarm {
     }
 
     /// Hands out missing pieces to eligible peers with room in their window, best UCB score
-    /// first, each taking the rarest piece of the highest priority it has (lowest, when
+    /// first, each taking the rarest piece of the best tier it has (lowest, when
     /// sequential). Peers go round by round, a piece each, so that where peers are after the
     /// same pieces the better ones don't take them all. `only` limits this to one peer.
     ///
@@ -239,18 +251,23 @@ impl TorrentSwarm {
         self.in_flight.start(piece, in_flight);
     }
 
-    /// Where a piece stands in the pick, lowest first: its priority, then its rarity (its
-    /// index when sequential).
-    pub(super) fn rank(&self, piece: u32) -> (Reverse<FilePriority>, u32) {
+    pub(super) fn tier(&self, piece: u32) -> Tier {
+        let piece = piece as usize;
+        (Reverse(self.picker.priority[piece]), Reverse(self.picker.edge[piece]))
+    }
+
+    /// Where a piece stands in the pick, lowest first: its tier, then its rarity (its index
+    /// when sequential).
+    pub(super) fn rank(&self, piece: u32) -> (Tier, u32) {
         let within = if self.picker.sequential {
             piece
         } else {
             self.picker.availability[piece as usize]
         };
-        (Reverse(self.picker.priority[piece as usize]), within)
+        (self.tier(piece), within)
     }
 
-    /// Where in `missing` the piece for this peer is: of the highest priority it has, the
+    /// Where in `missing` the piece for this peer is: of the best tier it has, the
     /// rarest, ties broken at random so peers starting together spread out; the lowest one
     /// when sequential.
     pub(super) fn pick_piece_for(&self, idx: usize) -> Option<usize> {
@@ -263,7 +280,7 @@ impl TorrentSwarm {
         // breaks ties at random with one draw rather than one per tied piece (early on, that's
         // nearly every piece)
         let offset = rand::rng().random_range(0..n);
-        let mut best: Option<(usize, (Reverse<FilePriority>, u32))> = None;
+        let mut best: Option<(usize, (Tier, u32))> = None;
         for pos in (offset..n).chain(0..offset) {
             let piece = self.picker.missing[pos];
             if !peer.they_have(piece) || !self.verifiable(piece) {
@@ -796,6 +813,60 @@ mod test {
         swarm.set_file_priorities(vec![Normal, High]);
         swarm.select_files(&[true, false]);
         assert_eq!(swarm.picker.priority, [Normal, Normal, Normal]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With pieces 0 and 2 a file's edges, a seeder is handed them before 1, however rare 1
+    /// is; in order, when sequential too.
+    #[tokio::test]
+    async fn a_files_first_and_last_pieces_are_picked_before_its_middle() {
+        let (mut swarm, _handle, path) = swarm("edges-pick");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(crate::wire::HaveAll));
+        swarm.picker.availability = vec![5, 1, 5];
+        assert_eq!(pick_order(&mut swarm)[0], 1);
+
+        swarm.picker.edge = bitbox![u8, Msb0; 1, 0, 1];
+        for _ in 0..20 {
+            let order = pick_order(&mut swarm);
+            assert_eq!(order[2], 1, "the middle comes last: {order:?}");
+        }
+        swarm.picker.sequential = true;
+        assert_eq!(pick_order(&mut swarm), [0, 2, 1]);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The pieces that are edges are those of the selected files while the switch is on, and
+    /// none while it's off. `a` is pieces 0 and 1 and `b` 1 and 2, each all edge at this size.
+    #[tokio::test]
+    async fn the_edges_follow_the_switch_and_the_selection() {
+        let (mut swarm, _handle, dir) = two_file_swarm("edges-switch");
+        let edges = |swarm: &TorrentSwarm| swarm.picker.edge.iter_ones().collect::<Vec<_>>();
+        assert!(swarm.picker.edge.not_any());
+        swarm.set_edges_first(true);
+        assert_eq!(edges(&swarm), [0, 1, 2]);
+        swarm.select_files(&[true, false]);
+        assert_eq!(edges(&swarm), [0, 1]);
+        swarm.set_edges_first(false);
+        assert!(swarm.picker.edge.not_any());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file's priority counts before its edges do: the middle of a high file is picked
+    /// ahead of the first piece of a normal one.
+    #[tokio::test]
+    async fn edges_go_first_within_a_priority_not_across() {
+        use crate::torrent::FilePriority::*;
+        let (mut swarm, _handle, dir) = two_file_swarm("edges-priority");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(crate::wire::HaveAll));
+        swarm.set_file_priorities(vec![Normal, High]);
+        // files this short are all edge, so say which pieces are
+        swarm.picker.edge = bitbox![u8, Msb0; 1, 0, 1];
+        swarm.picker.availability = vec![1, 1, 5];
+        assert_eq!(pick_order(&mut swarm), [2, 1, 0]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

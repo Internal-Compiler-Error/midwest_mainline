@@ -31,6 +31,7 @@ export interface Progress {
   reach: Reach | null
   /** pieces are fetched in order, for playing a file while it downloads */
   sequential: boolean
+  edges_first: boolean
   super_seed: boolean
   /** BEP 27: its peers come from its own trackers alone, and no tracker can be added to it */
   private: boolean
@@ -291,6 +292,7 @@ export const defineCategory = (name: string, dir: string | null) => invoke<void>
 /** deletes it; the torrents in it are in none afterwards, and their files stay where they are */
 export const removeCategory = (name: string) => invoke<void>('remove_category', { name })
 export const setSequential = (id: TorrentId, on: boolean) => invoke<void>('set_sequential', { id, on })
+export const setEdgesFirst = (id: TorrentId, on: boolean) => invoke<void>('set_edges_first', { id, on })
 export const setSuperSeed = (id: TorrentId, on: boolean) => invoke<void>('set_super_seed', { id, on })
 /** rejects with the sentence to show: a private torrent, a URL that isn't a tracker, one already listed */
 export const addTracker = (id: TorrentId, url: string) => invoke<void>('add_tracker', { id, url })

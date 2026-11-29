@@ -134,6 +134,7 @@ export function downloading(id: number, name: string, over: Partial<Running> = {
     peers: [],
     reach: null,
     sequential: false,
+    edges_first: false,
     super_seed: false,
     private: false,
     trackers: [],

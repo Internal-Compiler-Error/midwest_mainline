@@ -83,7 +83,8 @@ there:
 
 Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `priority`, `pad`),
 `total_size`, `downloaded`, `wasted`, `uploaded`, `left`, `verified_pieces`, `total_pieces`,
-`completed`, `download_bps`, `upload_bps`, `time_left`, `peers`, `reach`, `sequential`, `super_seed`, `trackers` and
+`completed`, `download_bps`, `upload_bps`, `time_left`, `peers`, `reach`, `sequential`, `edges_first`, `super_seed`,
+`trackers` and
 `feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
 they are never on disk; leave them out of what you show, but keep them in `selected` lists.
 
@@ -172,7 +173,8 @@ what the magnet's `so=` chose, else every file, and `priorities` (one of `low`, 
 Changes how a torrent downloads; any of
 
 ```json
-{"selected": [true, false], "priorities": ["high", "normal"], "sequential": true, "super_seed": false,
+{"selected": [true, false], "priorities": ["high", "normal"], "sequential": true, "edges_first": true,
+ "super_seed": false,
  "category": "Films", "tags": ["seen"]}
 ```
 
@@ -183,7 +185,9 @@ none). Neither moves its files.
 (pieces they share with others are still fetched). `priorities` has one of `low`, `normal`
 and `high` per file: the pieces of higher ones are fetched first, the rarest first among
 them. `sequential` fetches pieces in order, for
-playing a file while it downloads. `super_seed` is BEP 16, for the first seeder of a torrent.
+playing a file while it downloads. `edges_first` fetches the first and last hundredth of each
+file (a piece at least) before the rest of it, within the files' priorities: a video's index
+is at one end or the other, and it can't be played without it. `super_seed` is BEP 16, for the first seeder of a torrent.
 `204`.
 
 ### `POST /torrents/{id}/pause`, `/unpause`, `/recheck`
