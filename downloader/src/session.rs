@@ -3794,7 +3794,7 @@ mod test {
         });
         let config = || {
             let mut config = test_config(&dir);
-            config.settings.encryption = crate::config::Encryption::Disabled;
+            config.settings.encryption = crate::config::Encryption::plaintext();
             config
         };
         let known = |session: &mut Session, id| {

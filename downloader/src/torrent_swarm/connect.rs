@@ -75,9 +75,8 @@ impl TorrentSwarm {
         }
         let known = self.directory.entry(remote_addr);
         known.connected();
-        // a dialled peer that came up plaintext under `Prefer` refused the encrypted opening
-        if connected.dialed && self.shared.id.encryption == crate::config::Encryption::Prefer {
-            known.plaintext_only = !connected.stream.is_encrypted();
+        if connected.dialed {
+            known.opening = Some(connected.stream.opening());
         }
 
         self.next_conn += 1;

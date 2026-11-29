@@ -254,8 +254,13 @@ export interface Settings {
   upload_limit: number
   /** stop seeding at uploaded / size, 0 to seed forever */
   seed_ratio_limit: number
-  /** MSE protocol encryption; obfuscation against traffic shaping, not secrecy */
-  encryption: 'disabled' | 'prefer' | 'require'
+  /** MSE: obfuscation against traffic shaping, not secrecy. How connections we dial open, which
+   * openings are taken from peers, and what an MSE exchange may leave the stream in. */
+  encryption: {
+    outgoing: 'plaintext' | 'plaintext_first' | 'mse_first' | 'mse'
+    incoming: 'plaintext' | 'either' | 'mse'
+    stream: 'plaintext' | 'prefer_plaintext' | 'prefer_rc4' | 'rc4'
+  }
   /** dial and accept peers over uTP as well as TCP */
   utp: boolean
   /** ask the router to forward our ports (NAT-PMP, PCP, or UPnP) */

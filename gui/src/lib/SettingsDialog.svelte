@@ -1,6 +1,6 @@
 <script lang="ts">
   // Edits a copy of the settings and saves on OK; the port, the interface, the proxy, the DHT, uTP and
-  // port mapping switches, and the encryption policy only take effect after a restart, which
+  // port mapping switches, and the obfuscation choices only take effect after a restart, which
   // the dialog says when they changed.
   import Palette from '@lucide/svelte/icons/palette'
   import X from '@lucide/svelte/icons/x'
@@ -20,7 +20,53 @@
   import ThemePicker from './ThemePicker.svelte'
   import type { NetworkInterface, Proxy, Settings, ShellSettings, Status } from './api'
 
-  const ENCRYPTION: Record<Settings['encryption'], string> = { disabled: 'Disabled', prefer: 'Prefer', require: 'Require' }
+  type Obfuscation = Settings['encryption']
+  const OUTGOING: Record<Obfuscation['outgoing'], string> = {
+    plaintext: 'Plaintext only',
+    plaintext_first: 'Plaintext, obfuscated if refused',
+    mse_first: 'Obfuscated, plaintext if refused',
+    mse: 'Obfuscated only',
+  }
+  const INCOMING: Record<Obfuscation['incoming'], string> = {
+    plaintext: 'Plaintext only',
+    either: 'Plaintext or obfuscated',
+    mse: 'Obfuscated only',
+  }
+  const STREAM: Record<Obfuscation['stream'], string> = {
+    plaintext: 'In the clear only',
+    prefer_plaintext: 'In the clear, RC4 if the peer insists',
+    prefer_rc4: 'RC4, in the clear if the peer insists',
+    rc4: 'RC4 only',
+  }
+  const DEFAULT_OBFUSCATION: Obfuscation = { outgoing: 'plaintext_first', incoming: 'either', stream: 'prefer_plaintext' }
+
+  /** What the chosen combination costs or cuts off, most serious first; nothing for the default. */
+  function consequences(o: Obfuscation): string[] {
+    const out: string[] = []
+    const dialsMse = o.outgoing !== 'plaintext'
+    const takesMse = o.incoming !== 'plaintext'
+    if (!dialsMse && !takesMse) {
+      out.push('Peers that require obfuscation are out of reach, both ways.')
+      return out
+    }
+    if (o.outgoing === 'plaintext') out.push("Peers that require obfuscation can't be dialled.")
+    if (o.outgoing === 'mse') out.push("Peers with obfuscation turned off can't be dialled.")
+    if (o.incoming === 'plaintext') out.push('Peers that open with obfuscation are turned away.')
+    if (o.incoming === 'mse') out.push('Peers that open in plaintext are turned away, which is most of them.')
+    if (o.stream === 'plaintext')
+      out.push(
+        o.outgoing === 'mse'
+          ? "qBittorrent takes only RC4 after an obfuscated opening, so its peers can't be dialled at all."
+          : 'qBittorrent takes only RC4 after an obfuscated opening, so an obfuscated connection with it fails.',
+      )
+    if (o.stream === 'rc4') out.push("Peers set to cleartext only can't complete an obfuscated opening.")
+    const rc4Likely = o.stream === 'rc4' || o.stream === 'prefer_rc4' || o.outgoing === 'mse_first' || o.outgoing === 'mse'
+    if (rc4Likely)
+      out.push(
+        'Most connections will be RC4: about a third of a CPU core per gigabit on each end, and no more than roughly 1.4 Gbit/s over one connection.',
+      )
+    return out
+  }
 
   let {
     open: isOpen = $bindable(),
@@ -33,6 +79,8 @@
     onsaved: (settings: Settings) => void
   } = $props()
   let draft = $state<Settings | null>(null)
+  const usesMse = $derived(!!draft && (draft.encryption.outgoing !== 'plaintext' || draft.encryption.incoming !== 'plaintext'))
+  const warnings = $derived(draft ? consequences(draft.encryption) : [])
   // the settings have "any port" as port 0; here it's a switch, and the field keeps the number
   // to go back to
   let anyPort = $state(false)
@@ -150,7 +198,8 @@
     // an address typed and not yet added is meant to be in the list
     if (!addAddress()) return
     const settings: Settings = {
-      ...draft,
+      // a snapshot: `encryption` is an object, and spread alone would hand on its proxy
+      ...$state.snapshot(draft),
       listen_port: anyPort ? 0 : Math.min(65535, Math.max(1, Math.round(port) || 6881)),
       download_limit: Math.max(0, downloadKib) * 1024,
       upload_limit: Math.max(0, uploadKib) * 1024,
@@ -387,15 +436,111 @@
         <Label for="ratio" title="Uploaded over downloaded: at 2, seeding stops once twice the torrent's size has been uploaded.">Stop seeding at a ratio</Label>
         <Limit id="ratio" bind:value={draft.seed_ratio_limit} start={2} step={0.1} label="seeding ratio" />
 
-        <Label for="encryption">Encryption</Label>
-        <Select.Root type="single" bind:value={draft.encryption}>
-          <Select.Trigger id="encryption" size="sm" class="w-40 max-w-full">{ENCRYPTION[draft.encryption]}</Select.Trigger>
+        <!-- obfuscation is three choices that only make sense together, with what the
+             combination costs said under them and the reasoning one click away -->
+        <div class="col-span-2 mt-2 text-sm font-medium">Obfuscation (MSE)</div>
+
+        <Label for="obfuscation-outgoing" title="How a connection we dial starts. The two that try both dial a second time when a peer refuses the first way, and remember what each peer took."
+          >Connections we open</Label
+        >
+        <Select.Root type="single" bind:value={draft.encryption.outgoing}>
+          <Select.Trigger id="obfuscation-outgoing" size="sm" class="w-full min-w-0">
+            <span class="truncate">{OUTGOING[draft.encryption.outgoing]}</span>
+          </Select.Trigger>
           <Select.Content>
-            {#each Object.entries(ENCRYPTION) as [value, label] (value)}
-              <Select.Item {value} {label} />
+            {#each Object.entries(OUTGOING) as [value, label] (value)}
+              <Select.Item {value} label={value === DEFAULT_OBFUSCATION.outgoing ? `${label} (default)` : label} />
             {/each}
           </Select.Content>
         </Select.Root>
+
+        <Label for="obfuscation-incoming" title="Which ways of starting a connection are taken from peers that dial us.">Connections we accept</Label>
+        <Select.Root type="single" bind:value={draft.encryption.incoming}>
+          <Select.Trigger id="obfuscation-incoming" size="sm" class="w-full min-w-0">
+            <span class="truncate">{INCOMING[draft.encryption.incoming]}</span>
+          </Select.Trigger>
+          <Select.Content>
+            {#each Object.entries(INCOMING) as [value, label] (value)}
+              <Select.Item {value} label={value === DEFAULT_OBFUSCATION.incoming ? `${label} (default)` : label} />
+            {/each}
+          </Select.Content>
+        </Select.Root>
+
+        <Label
+          for="obfuscation-stream"
+          title="What follows an obfuscated opening: the data in the clear, or all of it through the RC4 cipher. The peer that was dialled chooses among what both sides allow, so a preference only counts for connections we accept."
+          >After an obfuscated opening</Label
+        >
+        <Select.Root type="single" bind:value={draft.encryption.stream} disabled={!usesMse}>
+          <Select.Trigger id="obfuscation-stream" size="sm" class="w-full min-w-0">
+            <span class="truncate">{STREAM[draft.encryption.stream]}</span>
+          </Select.Trigger>
+          <Select.Content>
+            {#each Object.entries(STREAM) as [value, label] (value)}
+              <Select.Item {value} label={value === DEFAULT_OBFUSCATION.stream ? `${label} (default)` : label} />
+            {/each}
+          </Select.Content>
+        </Select.Root>
+
+        <div class="col-span-2 flex flex-col gap-2 text-xs text-muted-foreground">
+          {#if warnings.length}
+            <ul class="flex list-disc flex-col gap-1 pl-4 text-foreground" aria-label="what this choice costs">
+              {#each warnings as warning (warning)}
+                <li>{warning}</li>
+              {/each}
+            </ul>
+          {:else}
+            <p>The default: every peer can be reached, and nothing is paid for a cipher unless a peer insists on one.</p>
+          {/if}
+          <details class="rounded-md border px-3 py-2 [&[open]>summary]:mb-2">
+            <summary class="cursor-pointer text-foreground select-none">Why the default, and why you probably don't want RC4</summary>
+            <div class="flex flex-col gap-2 leading-relaxed">
+              <p>
+                Obfuscation (Message Stream Encryption) dates from 2006. Its one job is to get BitTorrent past network equipment that slows
+                or blocks connections it recognises by their first bytes. It is not privacy:
+              </p>
+              <ul class="flex list-disc flex-col gap-1 pl-4">
+                <li>
+                  Neither side proves who it is, and the keys come from a 768-bit exchange plus the torrent's info hash, which trackers and
+                  the DHT give to anyone who asks. RC4 itself has been banned from TLS since 2015.
+                </li>
+                <li>
+                  Every peer in the swarm sees your address and what you have. So do the trackers and the DHT, and none of that goes
+                  through the obfuscation. Hiding from them takes a VPN (the network interface setting) or a proxy.
+                </li>
+                <li>Only the opening is padded. After it, the sizes and timing of what's sent are still BitTorrent's.</li>
+              </ul>
+              <p>
+                RC4 has a price on every byte, at both ends. Measured on one core of a Ryzen 2600X, this app's RC4 does 344 MiB/s; OpenSSL's
+                hand-tuned assembly does 441, and other libraries land in between or below. The cipher works one byte after another, so a
+                faster implementation, more cores or vector instructions don't help a connection. On a local test one RC4 connection carried
+                170 to 210 MiB/s where a plain one carried 420 to 750. Real encryption is far cheaper: TLS 1.3 with AES-GCM ran at about
+                2900 MiB/s on the same core. Below about a gigabit per connection you won't see RC4 in the speed, only in CPU use and battery.
+              </p>
+              <p>So the default avoids RC4 without locking anyone out:</p>
+              <ul class="flex list-disc flex-col gap-1 pl-4">
+                <li>
+                  <strong class="font-medium text-foreground">Open in plaintext first.</strong> Opening obfuscated would mean RC4 with nearly
+                  everyone: qBittorrent accepts nothing but RC4 after an obfuscated opening, and Transmission picks RC4 unless told to prefer
+                  cleartext. Both accept plaintext as they come. A peer that requires obfuscation hangs up, is dialled once more with it,
+                  and is remembered.
+                </li>
+                <li><strong class="font-medium text-foreground">Accept either.</strong> Turning peers away gains nothing.</li>
+                <li>
+                  <strong class="font-medium text-foreground">In the clear afterwards, when the peer allows it.</strong> The opening is
+                  disguised and the rest isn't. That hides next to nothing; it's there so peers that open obfuscated still connect, at no
+                  cost.
+                </li>
+              </ul>
+              <p>
+                Change it if your network throttles or blocks BitTorrent, which looks like peers that never connect, or transfers that
+                crawl on that network and not on others. Then choose "Obfuscated, plaintext if refused" and "RC4, in the clear if the peer
+                insists": that is what this was built for. "Obfuscated only", both ways, with "RC4 only" is what other apps call "require
+                encryption", and it cuts you off from every peer that has it turned off.
+              </p>
+            </div>
+          </details>
+        </div>
 
         {#if shell}
           <Label

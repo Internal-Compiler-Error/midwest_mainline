@@ -8,16 +8,175 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
-/// Whether connections use MSE (see `mse`). Inbound: `Disabled` refuses encrypted peers,
-/// `Require` refuses plaintext ones. Outbound: `Prefer` tries encryption first and falls back
-/// to plaintext on a fresh connection.
+/// How peer connections are disguised, if at all, with MSE (see `mse`). Three independent
+/// choices, every combination of which is allowed: how we open connections we dial, which
+/// openings we take from peers dialling us, and what an MSE exchange may leave the stream in.
+/// Takes effect at the next start.
+///
+/// # Why the default is plaintext first, either, plaintext stream
+///
+/// MSE was made in 2006 to get BitTorrent past ISP equipment that throttled connections
+/// starting with the protocol's name. It does that and nothing else:
+///
+/// - It is not privacy. The key exchange is 768-bit Diffie-Hellman with nothing
+///   authenticating either side, and the keys are derived from it and the info hash, which
+///   trackers and the DHT hand to anyone. RC4 has been banned from TLS since 2015 (RFC 7465).
+///   Whoever sits in the path and knows the info hash can sit in the exchange too.
+/// - It hides nothing from the parties that learn the most. Every peer in the swarm sees our
+///   address and what we have, as do the trackers and the DHT we announce to, and none of
+///   those messages go through MSE. Not being seen takes a VPN (`Settings::interface`) or a
+///   proxy, not this.
+/// - It disguises the bytes and not the shape: only the exchange is padded, so message sizes
+///   and timing after it are those of BitTorrent.
+///
+/// Against that, RC4 over the stream costs something on every byte. This client's RC4 does
+/// about 344 MiB/s on one core of a Ryzen 2600X, and nothing does much better: OpenSSL's
+/// hand-written assembly manages 441 there, libgcrypt 412, Go and nettle about 345. Each byte
+/// depends on the one before, so neither SIMD nor more cores help one connection. Both ends
+/// pay it, and on loopback one RC4 connection carried 170-210 MiB/s where an unencrypted one
+/// carried 420-750. For comparison, rustls does TLS 1.3 with AES-128-GCM, which is actual
+/// encryption, at about 2900 MiB/s on the same core. Below roughly a gigabit per connection
+/// the cost is CPU and battery, not speed: about 3.5% of that core per 100 Mbit/s, each way.
+///
+/// So the default pays for RC4 only when a peer leaves no other way to reach it:
+///
+/// - `outgoing: PlaintextFirst`. Dialling MSE first would mean RC4 with nearly everyone:
+///   qBittorrent takes RC4 and nothing else from an MSE exchange (it sets libtorrent's
+///   `allowed_enc_level` to `pe_rc4`), and Transmission picks RC4 unless it's set to prefer
+///   cleartext. Both take a plaintext connection at their defaults. A peer that insists on MSE
+///   hangs up on the plaintext opening and is dialled again with MSE, once; after that the
+///   swarm remembers which opening worked.
+/// - `incoming: Either`. Turning peers away helps nobody.
+/// - `stream: PreferPlaintext`. When a peer does open with MSE and offers the choice, the
+///   exchange is disguised and the stream isn't. Then our side of the exchange RC4s 14 or 16
+///   bytes in all, and the BitTorrent handshake after it is readable, so this hides next to
+///   nothing; it is there so that peers who open with MSE still connect, for free.
+///
+/// The case for changing it is a network that throttles or blocks what it recognises as
+/// BitTorrent, which shows as peers that never connect or transfers that crawl there and not
+/// elsewhere. Then `MseFirst` (or `Mse`) with `Rc4` is what MSE was built for. `Mse` in both
+/// directions with `Rc4` is what other clients call "require encryption"; it cuts off every
+/// peer that has MSE off. `Plaintext` in both directions cuts off every peer that requires it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Encryption {
-    Disabled,
+#[serde(from = "EncryptionRepr")]
+pub struct Encryption {
+    pub outgoing: Outgoing,
+    pub incoming: Incoming,
+    pub stream: Methods,
+}
+
+impl Encryption {
+    /// No MSE either way: peers that require it are out of reach.
+    pub const fn plaintext() -> Self {
+        Self {
+            outgoing: Outgoing::Plaintext,
+            incoming: Incoming::Plaintext,
+            stream: Methods::PreferPlaintext,
+        }
+    }
+
+    /// MSE with RC4 over the whole stream or no connection: "require encryption" elsewhere.
+    pub const fn rc4_only() -> Self {
+        Self {
+            outgoing: Outgoing::Mse,
+            incoming: Incoming::Mse,
+            stream: Methods::Rc4,
+        }
+    }
+
+    /// Whether any connection can go through an MSE exchange, so `stream` matters at all.
+    pub fn uses_mse(&self) -> bool {
+        self.outgoing != Outgoing::Plaintext || self.incoming != Incoming::Plaintext
+    }
+}
+
+/// How a connection we dial opens. The two `First` ones dial again with the other opening
+/// when the peer turns the first down, which costs a connection, so the swarm remembers what
+/// worked per peer (`DialHints::opening`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Outgoing {
+    /// the BitTorrent handshake, never MSE
+    Plaintext,
+    /// the BitTorrent handshake, then MSE if the peer hangs up on it
     #[default]
+    PlaintextFirst,
+    /// MSE, then the BitTorrent handshake if the peer doesn't complete the exchange
+    MseFirst,
+    /// MSE, never a plaintext handshake
+    Mse,
+}
+
+/// Which openings are taken from peers that dial us.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Incoming {
+    Plaintext,
+    #[default]
+    Either,
+    Mse,
+}
+
+/// What an MSE exchange may settle on for the stream after it (`mse::Method`). The side that
+/// dials offers, the side that answers selects, so the two `Prefer` ones offer both and only
+/// get their preference when they answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Methods {
+    /// only the exchange is disguised; a peer that takes nothing but RC4 (qBittorrent) can't
+    /// complete one with us
+    Plaintext,
+    #[default]
+    PreferPlaintext,
+    PreferRc4,
+    /// RC4 over the whole stream; a peer set to cleartext only can't complete an exchange
+    Rc4,
+}
+
+/// What `Encryption` is read from: its three parts, any of them left out, or one of the
+/// three words it used to be, which settings files and API clients still hold.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EncryptionRepr {
+    Legacy(LegacyEncryption),
+    Parts(EncryptionParts),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LegacyEncryption {
+    Disabled,
+    /// was MSE first with RC4, and the default, so a file holding it mostly records that
+    /// nobody chose: it becomes today's default
     Prefer,
     Require,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct EncryptionParts {
+    outgoing: Outgoing,
+    incoming: Incoming,
+    stream: Methods,
+}
+
+impl From<EncryptionRepr> for Encryption {
+    fn from(repr: EncryptionRepr) -> Self {
+        match repr {
+            EncryptionRepr::Legacy(LegacyEncryption::Disabled) => Self::plaintext(),
+            EncryptionRepr::Legacy(LegacyEncryption::Prefer) => Self::default(),
+            EncryptionRepr::Legacy(LegacyEncryption::Require) => Self::rc4_only(),
+            EncryptionRepr::Parts(EncryptionParts {
+                outgoing,
+                incoming,
+                stream,
+            }) => Self {
+                outgoing,
+                incoming,
+                stream,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +259,7 @@ pub struct Settings {
     /// live. The upload total survives restarts, so a torrent that seeded 1.5 last week and
     /// comes back with a limit of 2 keeps going until it has uploaded 2 sizes in all.
     pub seed_ratio_limit: f64,
-    /// MSE protocol encryption policy. Next start.
+    /// whether and how connections are disguised with MSE. Next start.
     pub encryption: Encryption,
     /// accept and dial peers over uTP as well as TCP. Next start.
     pub utp: bool,
@@ -132,7 +291,7 @@ impl Default for Settings {
             download_limit: 0,
             upload_limit: 0,
             seed_ratio_limit: 0.0,
-            encryption: Encryption::Prefer,
+            encryption: Encryption::default(),
             utp: true,
             port_mapping: true,
             max_active_downloads: 0,
@@ -241,6 +400,36 @@ mod test {
             ..before.clone()
         };
         assert!(read_only.restart_needed(&before));
+    }
+
+    /// The three words `encryption` used to be still load, as do its parts with some left
+    /// out; a part that doesn't exist is an error, not a silent default.
+    #[test]
+    fn encryption_reads_its_parts_and_its_old_words() {
+        let read = |json: &str| serde_json::from_str::<Encryption>(json);
+        assert_eq!(read(r#""disabled""#).unwrap(), Encryption::plaintext());
+        assert_eq!(read(r#""prefer""#).unwrap(), Encryption::default());
+        assert_eq!(read(r#""require""#).unwrap(), Encryption::rc4_only());
+        assert_eq!(read("{}").unwrap(), Encryption::default());
+        assert_eq!(
+            read(r#"{"outgoing": "mse_first", "stream": "rc4"}"#).unwrap(),
+            Encryption {
+                outgoing: Outgoing::MseFirst,
+                incoming: Incoming::Either,
+                stream: Methods::Rc4,
+            }
+        );
+        assert!(read(r#"{"outgoing": "sometimes"}"#).is_err());
+        assert!(read(r#"{"outbound": "mse"}"#).is_err());
+        assert!(read(r#""always""#).is_err());
+
+        let written = serde_json::to_string(&Encryption::default()).unwrap();
+        assert_eq!(
+            written,
+            r#"{"outgoing":"plaintext_first","incoming":"either","stream":"prefer_plaintext"}"#
+        );
+        assert_eq!(read(&written).unwrap(), Encryption::default());
+        assert!(!Encryption::plaintext().uses_mse() && Encryption::default().uses_mse());
     }
 
     #[test]

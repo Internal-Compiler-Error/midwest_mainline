@@ -227,9 +227,22 @@ Totals and the network: `download_bps`, `upload_bps`, `dht_nodes` (null without 
 The settings, as the app's Settings dialog has them: `listen_port` (0 for a free one found at
 each start; `/status` has the one in use), `download_dir`, `dht`,
 `dht_read_only`, `max_peers_per_torrent`, `download_limit`, `upload_limit` (bytes per second),
-`seed_ratio_limit`, `encryption` (`disabled`, `prefer`, `require`), `utp`, `port_mapping`,
+`seed_ratio_limit`, `encryption` (see below), `utp`, `port_mapping`,
 `max_active_downloads`, `interface`, `proxy` (null, or its `kind`, `host`, `port`, `username`,
 `password`, `trackers`, `peers`). For the limits and caps, 0 means none.
+
+`encryption` is how peer connections are disguised with MSE, as three parts:
+
+- `outgoing`, how connections we dial open: `plaintext`, `plaintext_first` (the default: MSE
+  only if the peer hangs up on a plaintext handshake), `mse_first`, `mse`.
+- `incoming`, what is taken from peers dialling us: `plaintext`, `either` (default), `mse`.
+- `stream`, what follows an MSE exchange: `plaintext`, `prefer_plaintext` (default),
+  `prefer_rc4`, `rc4`.
+
+A `PATCH` gives the parts it wants and the others go back to their defaults:
+`{"encryption": {"outgoing": "mse_first", "stream": "rc4"}}`. The words it used to be are
+still taken: `"disabled"` (plaintext both ways), `"prefer"` (the default) and `"require"`
+(`mse` both ways with `rc4`).
 
 ### `PATCH /settings`
 

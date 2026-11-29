@@ -849,7 +849,7 @@ mod test {
             peer_id: *b"-DL0100-resume-test.",
             serving: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into(),
             dht: false,
-            encryption: crate::config::Encryption::Disabled,
+            encryption: crate::config::Encryption::plaintext(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
         }

@@ -184,7 +184,11 @@ impl ConnectedPeer {
         tracing::info!(
             "Peer connection to {addr} established{}{}",
             if stream.is_utp() { " over uTP" } else { "" },
-            if stream.is_encrypted() { " (encrypted)" } else { "" }
+            match stream.mse() {
+                Some(crate::mse::Method::Rc4) => " (encrypted)",
+                Some(crate::mse::Method::Plaintext) => " (MSE opening, stream in the clear)",
+                None => "",
+            }
         );
         Ok(ConnectedPeer {
             stream,

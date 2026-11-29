@@ -148,7 +148,7 @@ pub(super) fn shared(settings: crate::config::SettingsWatch) -> Shared {
             peer_id: *b"-DL0100-swarm-test..",
             serving: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into(),
             dht: false,
-            encryption: crate::config::Encryption::Prefer,
+            encryption: crate::config::Encryption::default(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
         }),

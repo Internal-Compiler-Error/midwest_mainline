@@ -362,3 +362,64 @@ describe('the colour scheme in settings', () => {
     expect(dim).toEqual([])
   })
 })
+
+describe('obfuscation in settings', () => {
+  const WARNINGS = '[aria-label="what this choice costs"]'
+
+  it('is three choices, says what a combination costs, and explains the default', async () => {
+    await open(state({ shown: ['settings'] }))
+    await $('#obfuscation-outgoing').waitForDisplayed()
+    await $('#obfuscation-outgoing').scrollIntoView()
+
+    // the default is marked in each list, costs nothing worth a warning, and says so
+    await expect($('#obfuscation-outgoing')).toHaveText('Plaintext, obfuscated if refused')
+    await expect($('#obfuscation-incoming')).toHaveText('Plaintext or obfuscated')
+    await expect($('#obfuscation-stream')).toHaveText('In the clear, RC4 if the peer insists')
+    await expect($(WARNINGS)).not.toExist()
+    expect(await $(DIALOG).getText()).toContain('every peer can be reached')
+
+    // the reasoning is on the page, folded away until asked for
+    const why = $('summary*=why you probably')
+    await expect($('details')).not.toHaveAttribute('open')
+    await why.click()
+    const reasoning = await $('details').getText()
+    for (const part of ['It is not privacy', '344 MiB/s', 'qBittorrent accepts nothing but RC4', 'Change it if your network throttles']) {
+      expect(reasoning).toContain(part)
+    }
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await viewport(SIZES[0])
+    await why.click()
+
+    // a choice that costs something or cuts peers off says which
+    await choose('#obfuscation-outgoing', 'Obfuscated only')
+    await choose('#obfuscation-stream', 'RC4 only')
+    const costs = await $(WARNINGS).getText()
+    expect(costs).toContain("Peers with obfuscation turned off can't be dialled.")
+    expect(costs).toContain('Most connections will be RC4')
+    await choose('#obfuscation-stream', 'In the clear only')
+    expect(await $(WARNINGS).getText()).toContain("its peers can't be dialled at all")
+
+    // with no obfuscation either way there is nothing for the third choice to decide
+    await choose('#obfuscation-outgoing', 'Plaintext only')
+    await choose('#obfuscation-incoming', 'Plaintext only')
+    await expect($('#obfuscation-stream')).toBeDisabled()
+    await expect($(WARNINGS)).toHaveText('Peers that require obfuscation are out of reach, both ways.')
+
+    await choose('#obfuscation-outgoing', 'Obfuscated, plaintext if refused')
+    await expect($('#obfuscation-stream')).toBeEnabled()
+    await choose('#obfuscation-stream', 'RC4, in the clear if the peer insists')
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await viewport(SIZES[0])
+
+    await $('button=Save').click()
+    const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
+    expect(saved.encryption).toEqual({ outgoing: 'mse_first', incoming: 'plaintext', stream: 'prefer_rc4' })
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})

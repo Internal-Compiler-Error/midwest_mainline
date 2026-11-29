@@ -3,7 +3,7 @@
 
 use crate::peer::PeerStatistics;
 use crate::settings::{BAD_PEER_BAN, DIAL_BACKOFF, DIAL_BACKOFF_MAX, FRUITLESS_PEER_COOLDOWN};
-use crate::stream::DialHints;
+use crate::stream::{DialHints, Opening};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -22,8 +22,8 @@ pub(super) struct KnownPeer {
     pub(super) banned_until: Option<Instant>,
     /// PEX flagged it uTP-capable
     pub(super) prefers_utp: bool,
-    /// it refused the encrypted opening when we dialled it
-    pub(super) plaintext_only: bool,
+    /// what it took when we last dialled it
+    pub(super) opening: Option<Opening>,
     /// the peer whose PEX told us about it: who to ask for a holepunch if dialing fails
     pub(super) via: Option<SocketAddr>,
     /// a holepunch was asked for already; one try per address
@@ -34,7 +34,7 @@ impl KnownPeer {
     pub(super) fn dial_hints(&self) -> DialHints {
         DialHints {
             prefer_utp: self.prefers_utp,
-            plaintext: self.plaintext_only,
+            opening: self.opening,
             utp_only: false,
         }
     }

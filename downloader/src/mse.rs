@@ -3,11 +3,17 @@
 //! Obfuscation, not security: a 768-bit Diffie-Hellman exchange derives RC4 keys, and the
 //! torrent's info hash is what ties the keys to a torrent so a responder serving several can
 //! tell which one is meant. It hides the BitTorrent protocol from shallow packet inspection
-//! and nothing more. Only RC4 is offered and accepted; a peer that insists on the spec's
-//! "plaintext after the key exchange" option is treated as not supporting encryption.
+//! and nothing more.
+//!
+//! The exchange ends by agreeing on a `Method` for the rest of the stream. RC4 costs a core
+//! about 350 MiB/s of it, and no implementation does much better, so the spec's other method,
+//! "plaintext after the key exchange", is taken too: the exchange is disguised and the
+//! BitTorrent handshake and everything after it are not. Which of the two a side offers and
+//! selects is `config::Methods`; why the default leans to plaintext is on `config::Encryption`.
 //!
 //! Spec: <https://wiki.vuze.com/w/Message_Stream_Encryption>.
 
+use crate::config::Methods;
 use midwest_mainline::types::InfoHash;
 use num_bigint::BigUint;
 use sha1::{Digest, Sha1};
@@ -28,6 +34,7 @@ const KEY_LEN: usize = 96;
 const MAX_PAD: usize = 512;
 /// the "verification constant": 8 zero bytes, sent encrypted, that prove the keys agree
 const VC: [u8; 8] = [0; 8];
+const CRYPTO_PLAINTEXT: u32 = 0x01;
 const CRYPTO_RC4: u32 = 0x02;
 /// the spec discards this much RC4 output before use, to dodge the cipher's weak start
 const RC4_DISCARD: usize = 1024;
@@ -188,11 +195,69 @@ fn u16_of(bytes: &[u8]) -> usize {
     u16::from_be_bytes([bytes[0], bytes[1]]) as usize
 }
 
-/// A stream whose bytes are RC4'd both ways, once the handshake has agreed on keys.
-pub(crate) struct Encrypted<S> {
-    inner: S,
+/// What the exchange settles on for everything after itself. The exchange's own fields are
+/// RC4'd either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Method {
+    /// the stream continues in the clear: only the opening is disguised, and nothing is paid
+    /// per byte
+    Plaintext,
+    Rc4,
+}
+
+impl Method {
+    fn bit(self) -> u32 {
+        match self {
+            Method::Plaintext => CRYPTO_PLAINTEXT,
+            Method::Rc4 => CRYPTO_RC4,
+        }
+    }
+
+    /// The bits `methods` puts in `crypto_provide`, and takes from a peer's.
+    fn offered(methods: Methods) -> u32 {
+        match methods {
+            Methods::Plaintext => CRYPTO_PLAINTEXT,
+            Methods::Rc4 => CRYPTO_RC4,
+            Methods::PreferPlaintext | Methods::PreferRc4 => CRYPTO_PLAINTEXT | CRYPTO_RC4,
+        }
+    }
+
+    /// The initiator's reading of `crypto_select`: exactly one method, and one it offered. A
+    /// peer answering with anything else could otherwise talk us out of RC4.
+    fn selected(select: u32, methods: Methods) -> io::Result<Self> {
+        let method = match select {
+            CRYPTO_PLAINTEXT => Method::Plaintext,
+            CRYPTO_RC4 => Method::Rc4,
+            _ => return Err(err("peer selected no single method")),
+        };
+        if Self::offered(methods) & select == 0 {
+            return Err(err("peer selected a method we didn't offer"));
+        }
+        Ok(method)
+    }
+
+    /// The responder's pick from `crypto_provide`: what both sides take, and of two, ours.
+    fn choose(provide: u32, methods: Methods) -> io::Result<Self> {
+        match Self::offered(methods) & provide {
+            CRYPTO_PLAINTEXT => Ok(Method::Plaintext),
+            CRYPTO_RC4 => Ok(Method::Rc4),
+            0 => Err(err("peer offers no method we take")),
+            _ if methods == Methods::PreferRc4 => Ok(Method::Rc4),
+            _ => Ok(Method::Plaintext),
+        }
+    }
+}
+
+struct Ciphers {
     rx: Rc4,
     tx: Rc4,
+}
+
+/// A stream that opened with an MSE exchange. With `Method::Rc4` its bytes are RC4'd both
+/// ways; with `Method::Plaintext` it only hands out `leftover` and is the inner stream after.
+pub(crate) struct MseStream<S> {
+    inner: S,
+    ciphers: Option<Ciphers>,
     /// plaintext that arrived in the same read as the handshake's last field, handed out
     /// before anything more is read from `inner`
     leftover: Bytes,
@@ -203,12 +268,11 @@ pub(crate) struct Encrypted<S> {
     written: usize,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Encrypted<S> {
-    fn new(inner: S, rx: Rc4, tx: Rc4, leftover: Bytes) -> Self {
+impl<S: AsyncRead + AsyncWrite + Unpin> MseStream<S> {
+    fn new(inner: S, method: Method, rx: Rc4, tx: Rc4, leftover: Bytes) -> Self {
         Self {
             inner,
-            rx,
-            tx,
+            ciphers: (method == Method::Rc4).then_some(Ciphers { rx, tx }),
             leftover,
             pending: Vec::new(),
             written: 0,
@@ -217,6 +281,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Encrypted<S> {
 
     pub fn get_ref(&self) -> &S {
         &self.inner
+    }
+
+    pub fn method(&self) -> Method {
+        if self.ciphers.is_some() {
+            Method::Rc4
+        } else {
+            Method::Plaintext
+        }
     }
 
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -233,7 +305,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Encrypted<S> {
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Encrypted<S> {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for MseStream<S> {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if !this.leftover.is_empty() {
@@ -244,22 +316,46 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Encrypted<S> {
         }
         let before = buf.filled().len();
         ready!(Pin::new(&mut this.inner).poll_read(cx, buf))?;
-        this.rx.apply(&mut buf.filled_mut()[before..]);
+        if let Some(ciphers) = &mut this.ciphers {
+            ciphers.rx.apply(&mut buf.filled_mut()[before..]);
+        }
         Poll::Ready(Ok(()))
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Encrypted<S> {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for MseStream<S> {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if this.ciphers.is_none() {
+            return Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
         ready!(this.drain(cx))?;
         this.pending.extend_from_slice(buf);
-        this.tx.apply(&mut this.pending);
+        if let Some(ciphers) = &mut this.ciphers {
+            ciphers.tx.apply(&mut this.pending);
+        }
         // best effort now; whatever doesn't go out is flushed by the next write or flush
         if let Poll::Ready(Err(e)) = this.drain(cx) {
             return Poll::Ready(Err(e));
         }
         Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.ciphers.is_none() {
+            return Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        }
+        let first = bufs.iter().find(|b| !b.is_empty()).map_or(&[][..], |b| &**b);
+        Pin::new(this).poll_write(cx, first)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.ciphers.is_none() && self.inner.is_write_vectored()
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -277,10 +373,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Encrypted<S> {
 
 /// The initiator's side, for a connection we opened to a peer of `info_hash`. On success the
 /// BitTorrent handshake goes through the returned stream like through a plain one.
+/// `methods` is what the peer is offered.
 pub(crate) async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     info_hash: &InfoHash,
-) -> io::Result<Encrypted<S>> {
+    methods: Methods,
+) -> io::Result<MseStream<S>> {
     let keys = keypair();
     let mut hello = keys.public.to_vec();
     hello.extend(random_pad());
@@ -298,7 +396,7 @@ pub(crate) async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
     msg.extend(xor(sha1(&[b"req2", skey]), sha1(&[b"req3", &secret])));
     let mut sealed = Vec::new();
     sealed.extend(VC);
-    sealed.extend(CRYPTO_RC4.to_be_bytes());
+    sealed.extend(Method::offered(methods).to_be_bytes());
     sealed.extend(0u16.to_be_bytes()); // no PadC
     sealed.extend(0u16.to_be_bytes()); // no initial payload: the handshake follows separately
     tx.apply(&mut sealed);
@@ -311,23 +409,26 @@ pub(crate) async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
     let mut ahead = skip_to(&mut stream, &marker, MAX_PAD).await?;
     rx.apply(&mut [0u8; VC.len()]); // advance past the marker we matched raw
     let select = take(&mut stream, &mut ahead, Some(&mut rx), 4).await?;
-    if u32::from_be_bytes(select.try_into().unwrap()) != CRYPTO_RC4 {
-        return Err(err("peer didn't select RC4"));
-    }
+    let method = Method::selected(u32::from_be_bytes(select.try_into().unwrap()), methods)?;
     let pad_len = pad_len(&take(&mut stream, &mut ahead, Some(&mut rx), 2).await?)?;
     take(&mut stream, &mut ahead, Some(&mut rx), pad_len).await?;
-    rx.apply(&mut ahead);
-    Ok(Encrypted::new(stream, rx, tx, ahead.into()))
+    // PadD is the last thing RC4'd whatever was selected; what follows is in `method`
+    if method == Method::Rc4 {
+        rx.apply(&mut ahead);
+    }
+    Ok(MseStream::new(stream, method, rx, tx, ahead.into()))
 }
 
 /// The responder's side, for an inbound connection whose first bytes (`head`, already read
 /// to tell it apart from a plaintext handshake) weren't a BitTorrent handshake. `served` is
 /// every torrent this client could be dialled for; the one the peer means is returned.
+/// The method is selected from what the peer offers and `methods` takes.
 pub(crate) async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     head: &[u8],
     served: &[InfoHash],
-) -> io::Result<(Encrypted<S>, InfoHash)> {
+    methods: Methods,
+) -> io::Result<(MseStream<S>, InfoHash)> {
     let mut their_public = [0u8; KEY_LEN];
     their_public[..head.len()].copy_from_slice(head);
     stream.read_exact(&mut their_public[head.len()..]).await?;
@@ -353,28 +454,30 @@ pub(crate) async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(err("verification constant didn't decrypt to zeros"));
     }
     let provide = u32::from_be_bytes(fields[VC.len()..VC.len() + 4].try_into().unwrap());
-    if provide & CRYPTO_RC4 == 0 {
-        return Err(err("peer doesn't offer RC4"));
-    }
+    let method = Method::choose(provide, methods)?;
     let pad_len = pad_len(&fields[VC.len() + 4..])?;
     take(&mut stream, &mut ahead, Some(&mut rx), pad_len).await?;
     let payload_len = u16_of(&take(&mut stream, &mut ahead, Some(&mut rx), 2).await?);
+    // the initial payload is RC4'd whatever was selected; what follows it is in `method`
     let mut leftover = take(&mut stream, &mut ahead, Some(&mut rx), payload_len).await?;
-    rx.apply(&mut ahead);
+    if method == Method::Rc4 {
+        rx.apply(&mut ahead);
+    }
     leftover.extend(ahead);
 
     let mut reply = Vec::new();
     reply.extend(VC);
-    reply.extend(CRYPTO_RC4.to_be_bytes());
+    reply.extend(method.bit().to_be_bytes());
     reply.extend(0u16.to_be_bytes()); // no PadD
     tx.apply(&mut reply);
     stream.write_all(&reply).await?;
-    Ok((Encrypted::new(stream, rx, tx, leftover.into()), info_hash))
+    Ok((MseStream::new(stream, method, rx, tx, leftover.into()), info_hash))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn rc4_matches_the_known_answer() {
@@ -391,38 +494,179 @@ mod test {
         assert_eq!(shared_secret(&a, &b.public), shared_secret(&b, &a.public));
     }
 
-    /// The whole exchange over an in-memory pipe, with a responder serving several torrents
-    /// and data flowing both ways afterwards, including some sent before the initiator has
-    /// even read the responder's last field.
-    #[tokio::test]
-    async fn a_handshake_agrees_on_keys_and_the_torrent() {
-        let served: Vec<InfoHash> = (0u8..3).map(|i| InfoHash::from_bytes(&[i; 20])).collect();
-        let wanted = served[1];
-        let (a, b) = tokio::io::duplex(4096);
+    /// Records what goes out on the wire, to hold it against what the callers wrote.
+    struct Tap<S> {
+        inner: S,
+        sent: Arc<Mutex<Vec<u8>>>,
+    }
 
-        let initiator = tokio::spawn(async move {
-            let mut stream = initiate(a, &wanted).await.unwrap();
-            stream.write_all(b"hello from A").await.unwrap();
-            let mut reply = [0u8; 12];
-            stream.read_exact(&mut reply).await.unwrap();
-            reply
+    fn tap<S>(inner: S) -> (Tap<S>, Arc<Mutex<Vec<u8>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        (
+            Tap {
+                inner,
+                sent: sent.clone(),
+            },
+            sent,
+        )
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for Tap<S> {
+        fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for Tap<S> {
+        fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            let n = ready!(Pin::new(&mut this.inner).poll_write(cx, buf))?;
+            this.sent.lock().unwrap().extend_from_slice(&buf[..n]);
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+        }
+    }
+
+    /// The whole exchange over an in-memory pipe, with a responder serving several torrents
+    /// and data flowing both ways afterwards. The responder's data is written right behind
+    /// its last field, so the initiator reads both at once and has to know where the
+    /// exchange ends. The responder's preference decides between two methods both take, and with
+    /// plaintext the data is on the
+    /// wire as written; with RC4 it isn't.
+    #[tokio::test]
+    async fn a_handshake_agrees_on_keys_the_torrent_and_the_method() {
+        use Methods::{Plaintext, PreferPlaintext, PreferRc4, Rc4};
+        for (initiator, responder, method) in [
+            (PreferPlaintext, PreferPlaintext, Method::Plaintext),
+            (PreferRc4, PreferPlaintext, Method::Plaintext),
+            (PreferPlaintext, PreferRc4, Method::Rc4),
+            (Plaintext, PreferRc4, Method::Plaintext),
+            (Plaintext, Plaintext, Method::Plaintext),
+            (PreferPlaintext, Rc4, Method::Rc4),
+            (Rc4, PreferPlaintext, Method::Rc4),
+            (Rc4, Rc4, Method::Rc4),
+        ] {
+            let served: Vec<InfoHash> = (0u8..3).map(|i| InfoHash::from_bytes(&[i; 20])).collect();
+            let wanted = served[1];
+            let (a, b) = tokio::io::duplex(4096);
+            let (a, a_sent) = tap(a);
+            let (b, b_sent) = tap(b);
+
+            let initiator = tokio::spawn(async move {
+                let mut stream = initiate(a, &wanted, initiator).await.unwrap();
+                assert_eq!(stream.method(), method);
+                stream.write_all(b"hello from A").await.unwrap();
+                let mut reply = [0u8; 12];
+                stream.read_exact(&mut reply).await.unwrap();
+                reply
+            });
+            let (mut stream, hash) = respond(b, &[], &served, responder).await.unwrap();
+            assert_eq!(hash, wanted);
+            assert_eq!(stream.method(), method);
+            stream.write_all(b"hello from B").await.unwrap();
+            let mut got = [0u8; 12];
+            stream.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, b"hello from A");
+            assert_eq!(&initiator.await.unwrap(), b"hello from B");
+
+            let in_the_clear = method == Method::Plaintext;
+            assert_eq!(a_sent.lock().unwrap().ends_with(b"hello from A"), in_the_clear);
+            assert_eq!(b_sent.lock().unwrap().ends_with(b"hello from B"), in_the_clear);
+        }
+    }
+
+    /// An initiator written out by hand, the way another client may behave: an initial
+    /// payload, and more data in the same packet. The payload is RC4'd whatever gets
+    /// selected; what's behind it is in the selected method, here plaintext.
+    #[tokio::test]
+    async fn an_initial_payload_is_rc4_and_what_follows_is_not() {
+        let hash = InfoHash::from_bytes(&[4; 20]);
+        let (mut a, b) = tokio::io::duplex(4096);
+        let responder = tokio::spawn(async move {
+            let (mut stream, _) = respond(b, &[], &[hash], Methods::PreferPlaintext).await.unwrap();
+            assert_eq!(stream.method(), Method::Plaintext);
+            let mut got = [0u8; 10];
+            stream.read_exact(&mut got).await.unwrap();
+            got
         });
-        let (mut stream, hash) = respond(b, &[], &served).await.unwrap();
-        assert_eq!(hash, wanted);
-        stream.write_all(b"hello from B").await.unwrap();
-        let mut got = [0u8; 12];
-        stream.read_exact(&mut got).await.unwrap();
-        assert_eq!(&got, b"hello from A");
-        assert_eq!(&initiator.await.unwrap(), b"hello from B");
+
+        let keys = keypair();
+        a.write_all(&keys.public).await.unwrap();
+        let mut their_public = [0u8; KEY_LEN];
+        a.read_exact(&mut their_public).await.unwrap();
+        let secret = shared_secret(&keys, &their_public);
+        let mut msg = Vec::new();
+        msg.extend(sha1(&[b"req1", &secret]));
+        msg.extend(xor(sha1(&[b"req2", hash.as_bytes()]), sha1(&[b"req3", &secret])));
+        let mut sealed = Vec::new();
+        sealed.extend(VC);
+        sealed.extend((CRYPTO_RC4 | CRYPTO_PLAINTEXT).to_be_bytes());
+        sealed.extend(0u16.to_be_bytes());
+        sealed.extend(5u16.to_be_bytes());
+        sealed.extend(b"early");
+        Rc4::discarding(&sha1(&[b"keyA", &secret, hash.as_bytes()])).apply(&mut sealed);
+        msg.extend(sealed);
+        msg.extend(b"after");
+        a.write_all(&msg).await.unwrap();
+        assert_eq!(&responder.await.unwrap(), b"earlyafter");
+    }
+
+    /// Sides with nothing in common don't connect.
+    #[tokio::test]
+    async fn methods_with_nothing_in_common_fail_the_exchange() {
+        for (initiator, responder) in [(Methods::Plaintext, Methods::Rc4), (Methods::Rc4, Methods::Plaintext)] {
+            let hash = InfoHash::from_bytes(&[3; 20]);
+            let (a, b) = tokio::io::duplex(4096);
+            let dialler = tokio::spawn(async move { initiate(a, &hash, initiator).await.map(|_| ()) });
+            assert!(respond(b, &[], &[hash], responder).await.is_err());
+            assert!(dialler.await.unwrap().is_err());
+        }
+    }
+
+    #[test]
+    fn a_method_nobody_offered_is_refused() {
+        let both = CRYPTO_RC4 | CRYPTO_PLAINTEXT;
+        assert_eq!(Method::selected(CRYPTO_RC4, Methods::Rc4).unwrap(), Method::Rc4);
+        assert_eq!(
+            Method::selected(CRYPTO_PLAINTEXT, Methods::PreferRc4).unwrap(),
+            Method::Plaintext
+        );
+        assert!(
+            Method::selected(CRYPTO_PLAINTEXT, Methods::Rc4).is_err(),
+            "talked out of RC4"
+        );
+        assert!(Method::selected(CRYPTO_RC4, Methods::Plaintext).is_err());
+        assert!(Method::selected(both, Methods::PreferPlaintext).is_err());
+        assert!(Method::selected(0, Methods::PreferPlaintext).is_err());
+
+        assert_eq!(
+            Method::choose(both, Methods::PreferPlaintext).unwrap(),
+            Method::Plaintext
+        );
+        assert_eq!(Method::choose(both, Methods::PreferRc4).unwrap(), Method::Rc4);
+        assert_eq!(Method::choose(both, Methods::Rc4).unwrap(), Method::Rc4);
+        assert_eq!(
+            Method::choose(CRYPTO_RC4, Methods::PreferPlaintext).unwrap(),
+            Method::Rc4
+        );
+        assert!(Method::choose(CRYPTO_PLAINTEXT, Methods::Rc4).is_err());
+        assert!(Method::choose(0, Methods::PreferPlaintext).is_err());
     }
 
     #[tokio::test]
     async fn a_torrent_we_do_not_serve_is_refused() {
         let (a, b) = tokio::io::duplex(4096);
         let other = InfoHash::from_bytes(&[9; 20]);
-        let initiator = tokio::spawn(async move { initiate(a, &other).await.map(|_| ()) });
+        let initiator = tokio::spawn(async move { initiate(a, &other, Methods::default()).await.map(|_| ()) });
         let served = [InfoHash::from_bytes(&[1; 20])];
-        assert!(respond(b, &[], &served).await.is_err());
+        assert!(respond(b, &[], &served, Methods::default()).await.is_err());
         drop(initiator);
     }
 
@@ -432,10 +676,10 @@ mod test {
     async fn a_pre_read_head_is_part_of_the_key() {
         let served = [InfoHash::from_bytes(&[7; 20])];
         let (a, mut b) = tokio::io::duplex(4096);
-        let initiator = tokio::spawn(async move { initiate(a, &served[0]).await.map(|_| ()) });
+        let initiator = tokio::spawn(async move { initiate(a, &served[0], Methods::default()).await.map(|_| ()) });
         let mut head = [0u8; 20];
         b.read_exact(&mut head).await.unwrap();
-        respond(b, &head, &served).await.unwrap();
+        respond(b, &head, &served, Methods::default()).await.unwrap();
         initiator.await.unwrap().unwrap();
     }
 

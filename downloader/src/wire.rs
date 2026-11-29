@@ -635,7 +635,7 @@ mod test {
             peer_id,
             serving: "127.0.0.1:0".parse().unwrap(),
             dht,
-            encryption: crate::config::Encryption::Disabled,
+            encryption: crate::config::Encryption::plaintext(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
         };
@@ -673,7 +673,7 @@ mod test {
             peer_id: [9; 20],
             serving: "127.0.0.1:0".parse().unwrap(),
             dht: false,
-            encryption: crate::config::Encryption::Disabled,
+            encryption: crate::config::Encryption::plaintext(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
         };

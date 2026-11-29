@@ -22,7 +22,7 @@ if (!process.env.E2E_HOME) {
       utp: false,
       port_mapping: false,
       // the specs' stand-in peers speak the plain handshake
-      encryption: 'disabled',
+      encryption: { outgoing: 'plaintext', incoming: 'plaintext' },
     }),
   )
   process.env.E2E_HOME = home

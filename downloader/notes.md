@@ -515,26 +515,87 @@ limit in the settings dialog. Test: `seeding_stops_at_the_ratio_limit`.
 768-bit Diffie-Hellman, SHA-1-derived RC4 keys with the first 1024 keystream bytes dropped,
 and the info hash mixed into the key so a responder serving several torrents can tell which
 one the initiator means. It is obfuscation against traffic shaping, not secrecy, and the
-settings dialog shouldn't pretend otherwise. Only RC4 is offered and accepted; the spec's
-"plaintext after the key exchange" option is treated as no encryption, since it would need a
-third stream flavour for no gain.
+settings dialog shouldn't pretend otherwise.
+
+The exchange ends on one of two methods for the rest of the stream (`mse::Method`): RC4 over
+all of it, or "plaintext after the key exchange", where the exchange is disguised and the
+BitTorrent handshake and everything after go out in the clear (2026-11-29, MID-27). An
+initiator checks that the selected method is one it offered, or a peer could talk it out of
+RC4. `MseStream` in plaintext mode hands out what was read past the exchange and is otherwise
+the inner stream, vectored writes included.
+
+What plaintext mode hides is little: the two DH keys look random, 16 bytes of negotiation
+from the dialling side and 14 from the other are RC4'd, and then `\x13BitTorrent protocol`
+follows in the clear from both. We send no initial payload (IA), which would keep our
+handshake under RC4 when we dial, because the responder's handshake is in the selected method
+whatever we do.
+
+## The three settings and their default, 2026-11-29 (MID-38)
+`Settings::encryption` was one of three words and is now three choices, every combination
+allowed (`config::Encryption`; the old words still load, `prefer` as the default):
+
+- `outgoing`: `plaintext`, `plaintext_first` (default), `mse_first`, `mse`. The two `_first`
+  ones dial again with the other opening when the peer turns the first down.
+- `incoming`: `plaintext`, `either` (default), `mse`.
+- `stream`, what an exchange may settle on: `plaintext`, `prefer_plaintext` (default),
+  `prefer_rc4`, `rc4`. The dialled side selects, so a preference only counts when we answer.
+
+Why the default moved off MSE-first with RC4 is argued at length on `config::Encryption` and
+in the Settings dialog, which carry the same text for two audiences. In short: RC4 was the
+whole gap to qBittorrent on one connection, it can't be had faster (344 MiB/s here on a Ryzen
+2600X, 441 for OpenSSL's assembly, 315-441 across nine implementations; serial by
+construction, so SIMD has nothing to work on), and MSE buys no privacy for it. Taking the
+plaintext method alone wouldn't have been enough, because almost nobody selects it:
+qBittorrent sets libtorrent's `allowed_enc_level` to `pe_rc4` (`sessionimpl.cpp`; libtorrent's
+own default is `pe_both` with `prefer_rc4` off), and Transmission 4.1.4 selects RC4 unless set
+to prefer cleartext. Dialling plaintext first is what takes RC4 off the wire.
+
+Loopback, one connection, 2 GiB, MiB/s (`~/devel/bt-bench`):
+
+| seeder → leecher | MSE first, RC4 only (the old default) | the default now |
+|---|---|---|
+| qb → bk | 170-182 | 474 / 538 |
+| bk → bk | 177-185 | 526 / 545 |
+| bk → qb (qB dials plain) | 493-517 | 487 |
+| qb requiring encryption → bk | 181 (RC4, after the fallback dial) | same |
+| tr requiring encryption → bk | 63 (RC4, after the fallback dial) | same |
+| tr preferring cleartext → bk, we dial MSE first | plaintext method, 93 | |
+
+The last three rows are the interop checks: both clients hang up on a plaintext handshake
+when they require MSE, so the fallback dial happens at once and not at the handshake timeout;
+and Transmission is the one other client seen to select the plaintext method.
+
+The fallback's cost: under `plaintext_first`, hanging up on our handshake is all a peer that
+requires MSE says, and a peer that is full or doesn't want us says the same, so those get one
+more dial they refuse too. `KnownPeer::opening` remembers what a peer took, and the next dial
+starts there. PEX's "prefers encryption" flag isn't used to pick the opening: it marks peers
+that had RC4 with someone, qBittorrent ones included, and dialling them MSE-first would bring
+back the RC4 the default exists to avoid.
+
+`PeerStream::mse()` says which method a connection settled on; `is_encrypted()` (the GUI's
+`E`, the `encrypted` field of events) means RC4 over the stream, so a plaintext-method peer
+shows as unencrypted, which it is.
 
 `PeerStream` (`stream.rs`) is what everything above the handshake holds now: `Tcp`, or
 `Encrypted` wrapping another `PeerStream` (so MSE-over-uTP is free later). `stream::connect`
-and `stream::accept` are the only places that know the policy: `Disabled`, `Prefer`
-(default; try encrypted, reconnect in plaintext if that fails), `Require`. Inbound, the
+and `stream::accept` are the only places that know the policy (at first one of `Disabled`,
+`Prefer`, `Require`; three settings since, see below). Inbound, the
 first 20 bytes decide: the protocol string means plaintext, anything else is a DH public
 key. The policy lives on `Identity`, so like the port it takes effect at the next start.
 The whole opening (connect, MSE, handshake) is bounded by `HANDSHAKE_TIMEOUT`, which it
 wasn't before.
 
-A `Prefer` fallback costs one extra connection per peer that doesn't speak MSE, so
-`KnownPeer` remembers a dialled peer that came up plaintext (`plaintext_only`) and the next
-dial goes straight to plaintext (`DialHints`). Peers show `E` in their flags when encrypted.
+A fallback costs one extra connection per peer that doesn't take the first opening, so
+`KnownPeer` remembers what a dialled peer took (`opening`) and the next dial starts with it
+(`DialHints`). Peers show `E` in their flags when encrypted.
 
 Tests: RC4 known answer, DH agreement, both handshake sides over an in-memory pipe (several
-served torrents, a pre-read head, a torrent we don't serve), and `stream::connect` against
-`stream::accept` over TCP for encrypted, fallback, and both `Require` refusals.
+served torrents, a pre-read head, a torrent we don't serve) for pairings of what the two sides
+take, with the wire recorded to see the data in the clear or not; a hand-written initiator
+whose initial payload is RC4 and whose next bytes aren't; sides with no method in common; the
+method checks; `stream::connect` against `stream::accept` over TCP for every outgoing policy
+against every incoming one (which opening, how many dials), the method pairings, and a
+remembered opening; the settings' old and new spellings; and a page test of the dialog.
 
 # uTP, 2026-09-06
 `utp.rs` binds a `librqbit_utp::UtpSocketUdp` on UDP `listen_port` (dual-stack if the

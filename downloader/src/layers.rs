@@ -748,7 +748,7 @@ mod test {
             peer_id: *id,
             serving: SocketAddr::from(([127, 0, 0, 1], port)),
             dht: false,
-            encryption: crate::config::Encryption::Disabled,
+            encryption: crate::config::Encryption::plaintext(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
         };
@@ -888,7 +888,7 @@ mod test {
             peer_id: *b"-DL0100-v2-asker....",
             serving: SocketAddr::from(([127, 0, 0, 1], 1)),
             dht: false,
-            encryption: crate::config::Encryption::Disabled,
+            encryption: crate::config::Encryption::plaintext(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
         };

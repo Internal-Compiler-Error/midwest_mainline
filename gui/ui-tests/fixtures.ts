@@ -13,7 +13,7 @@ export const settings: Settings = {
   download_limit: 0,
   upload_limit: 0,
   seed_ratio_limit: 0,
-  encryption: 'prefer',
+  encryption: { outgoing: 'plaintext_first', incoming: 'either', stream: 'prefer_plaintext' },
   utp: true,
   port_mapping: true,
   max_active_downloads: 0,
