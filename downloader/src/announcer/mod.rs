@@ -20,9 +20,10 @@ use crate::external::ExternalAddress;
 use crate::torrent_swarm::{SwarmEvent, TorrentSwarmStats};
 use midwest_mainline::message::parse_compact_addr;
 use midwest_mainline::types::InfoHash;
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -181,6 +182,20 @@ impl Protocol {
     }
 }
 
+/// BEP 31: the trackers that answered an announce of a hash with `retry in: never`, and
+/// their reasons. One per process, like `tracker_key`: a torrent's announcers come and go (a
+/// magnet's fetch hands over to its swarm, a pause ends the swarm's) and none of them may ask
+/// again.
+static REFUSED: LazyLock<Mutex<HashMap<(Url, InfoHash), String>>> = LazyLock::new(Default::default);
+
+fn refused(url: &Url, hash: InfoHash) -> Option<String> {
+    REFUSED.lock().unwrap().get(&(url.clone(), hash)).cloned()
+}
+
+fn refuse(url: &Url, hash: InfoHash, reason: String) {
+    REFUSED.lock().unwrap().insert((url.clone(), hash), reason);
+}
+
 /// `text` as a tracker this client can announce to, or why it isn't one.
 pub(crate) fn tracker_url(text: &str) -> Result<Url, String> {
     let url = Url::parse(text.trim()).map_err(|e| format!("not a URL: {e}"))?;
@@ -319,7 +334,8 @@ impl Announcers {
     /// announcers at once, and so a `started` announce; one that's gone has its announcers
     /// stopped, with a `stopped` announce where it was told we'd started, and its rows taken
     /// off the board. A URL that doesn't parse is skipped, and one listed twice (in two
-    /// tiers, say) is announced to once.
+    /// tiers, say) is announced to once. Taking a tracker off forgets that it said never to
+    /// ask again (BEP 31): putting it back is the user's way of asking anyway.
     pub fn set_trackers(&mut self, trackers: &[String]) {
         let mut wanted: Vec<Url> = vec![];
         for url in trackers.iter().filter_map(|t| Url::parse(t).ok()) {
@@ -340,6 +356,10 @@ impl Announcers {
                 .send_modify(|rows| rows.retain(|row| !keys.contains(&row.key)));
             for listed in gone {
                 listed.stop.cancel();
+                let mut refused = REFUSED.lock().unwrap();
+                for (hash, _) in &self.hashes {
+                    refused.remove(&(listed.url.clone(), *hash));
+                }
             }
         }
         for url in wanted {
@@ -355,12 +375,12 @@ impl Announcers {
             Ok(protocol) => {
                 let mut rows = vec![];
                 for (hash, suffix) in self.hashes.clone() {
-                    let row = self.row(
-                        format!("{url}{suffix}"),
-                        Some(&url),
-                        TrackerState::Pending,
-                        Some(Instant::now()),
-                    );
+                    let label = format!("{url}{suffix}");
+                    if let Some(reason) = refused(&url, hash) {
+                        rows.push(self.row(label, Some(&url), TrackerState::Refused(reason), None));
+                        continue;
+                    }
+                    let row = self.row(label, Some(&url), TrackerState::Pending, Some(Instant::now()));
                     let announcer = Announcer {
                         info_hash: hash,
                         shutdown: stop.clone(),
@@ -420,7 +440,7 @@ impl Announcers {
 /// from others behind one address, and recognise us when our address changes. Unlike the
 /// peer id, peers never see it.
 fn tracker_key() -> u32 {
-    static KEY: std::sync::LazyLock<u32> = std::sync::LazyLock::new(rand::random);
+    static KEY: LazyLock<u32> = LazyLock::new(rand::random);
     *KEY
 }
 
@@ -636,6 +656,79 @@ mod test {
         let urls: Vec<String> = rows.borrow().iter().map(|r| r.url.clone()).collect();
         assert_eq!(urls, ["DHT", "http://127.0.0.1:1/announce"]);
         drop(dht_tx);
+        shutdown.cancel();
+    }
+
+    /// BEP 31: a tracker that answers `retry in: never` hears nothing more of that torrent,
+    /// not a goodbye and nothing from the announcers that come after (a magnet's swarm after
+    /// its fetch, a resume), whose row says why from the start. Taking it off the list and
+    /// putting it back asks it once more.
+    #[tokio::test]
+    async fn a_tracker_that_said_never_is_left_alone() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/announce", listener.local_addr().unwrap());
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 4096];
+                let _ = stream.read(&mut request).await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let body = "d14:failure reason13:Not a tracker8:retry in5:nevere";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let (events, _rx) = mpsc::channel(1);
+        let spawn = || {
+            let shutdown = CancellationToken::new();
+            let announcers = spawn_announcers(Announcing {
+                trackers: vec![url.clone()],
+                info_hash: InfoHash::from_bytes(&[31; 20]),
+                shutdown: shutdown.clone(),
+                ..announcing(&events)
+            });
+            (announcers, shutdown)
+        };
+        let refused = TrackerState::Refused("Not a tracker".into());
+        // long enough for an announce that shouldn't happen to reach the tracker
+        let quiet = || tokio::time::sleep(Duration::from_millis(300));
+
+        let (announcers, shutdown) = spawn();
+        let mut rows = announcers.statuses();
+        tokio::time::timeout(Duration::from_secs(10), rows.wait_for(|rows| rows[0].state == refused))
+            .await
+            .expect("the row never said so")
+            .unwrap();
+        assert_eq!(
+            (rows.borrow()[0].next_announce, rows.borrow()[0].reannounce_from),
+            (None, None)
+        );
+        assert_eq!(announcers.reannounce(None), Err(Refused::NoSuchTracker));
+        shutdown.cancel();
+        quiet().await;
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "no goodbye");
+
+        let (mut announcers, shutdown) = spawn();
+        assert_eq!(announcers.statuses().borrow()[0].state, refused);
+        quiet().await;
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "the next announcers don't ask either");
+
+        announcers.set_trackers(&[]);
+        announcers.set_trackers(std::slice::from_ref(&url));
+        let mut rows = announcers.statuses();
+        assert_eq!(rows.borrow()[0].state, TrackerState::Pending);
+        tokio::time::timeout(Duration::from_secs(10), rows.wait_for(|rows| rows[0].state == refused))
+            .await
+            .expect("put back, it wasn't asked again")
+            .unwrap();
+        assert_eq!(heard.load(Ordering::SeqCst), 2);
         shutdown.cancel();
     }
 

@@ -209,7 +209,7 @@ pub(super) struct Tracker {
     /// asks for waits out too
     retry_at: Option<Instant>,
     /// BEP 31: the tracker said `retry in: never`, so nothing more goes to it, not even a
-    /// goodbye
+    /// goodbye (nor from the torrent's later announcers, see `REFUSED`)
     gave_up: bool,
     /// what the last successful announce said about the swarm, before any scrape filled in
     announced_counts: SwarmCounts,
@@ -424,6 +424,7 @@ impl Tracker {
                         self.gave_up = true;
                         let reason = refusal.map(|refusal| refusal.reason.clone()).unwrap_or_default();
                         info!("Tracker [{}] wants no more announces", self.url);
+                        super::refuse(&self.url, self.announcer.info_hash, reason.clone());
                         self.row.update(|row| {
                             row.state = TrackerState::Refused(reason);
                             row.next_announce = None;
