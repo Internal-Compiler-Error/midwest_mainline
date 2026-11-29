@@ -237,14 +237,6 @@ export function calls<T = unknown>(command: string): Promise<T[]> {
   ) as Promise<T[]>
 }
 
-/** Waits until the page shows the state as it is now. It asks for the torrents on a beat of
- * its own, one poll starting only once the last is on the page: the first poll to start from
- * here on reads this state, and the one after starts once that's shown. */
-export async function polled() {
-  const before = (await calls('torrents')).length
-  await browser.waitUntil(async () => (await calls('torrents')).length >= before + 2, { timeoutMsg: 'the page stopped asking for its torrents' })
-}
-
 /** What went wrong in the page, as the fake heard it: errors it reported, and commands the
  * fake doesn't know (which means the fake has fallen behind the app). */
 export function trouble(): Promise<{ errors: string[]; unknown: string[] }> {

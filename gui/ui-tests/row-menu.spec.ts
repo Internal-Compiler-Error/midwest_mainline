@@ -1,5 +1,5 @@
 // A right click on a torrent's row: the things that can be done with it, where the pointer is.
-import { calls, open, polled, settled, trouble } from './backend'
+import { calls, open, settled, trouble } from './backend'
 import { downloading, state } from './fixtures'
 
 // the torrents' table is the first in the window
@@ -51,7 +51,6 @@ describe("a torrent's right-click menu", () => {
     await browser.execute(() => {
       ;(window.__backend.state.torrents[0] as { private: boolean }).private = true
     })
-    await polled()
     await row('running.iso').click({ button: 'right' })
     await expect($('[role="menuitem"]*=Copy magnet link')).toHaveAttribute('aria-disabled', 'true')
     await browser.keys('Escape')
