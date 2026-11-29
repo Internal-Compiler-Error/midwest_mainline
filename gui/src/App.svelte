@@ -19,6 +19,7 @@
   import { Logs } from './lib/logs.svelte'
   import { rise } from './lib/motion'
   import { every } from './lib/poll'
+  import { record } from './lib/rates.svelte'
   import AddDialog from './lib/AddDialog.svelte'
   import ConsolePane from './lib/Console.svelte'
   import Details from './lib/Details.svelte'
@@ -68,7 +69,13 @@
   let detail = $state.raw<TorrentRow | null>(null)
   async function loadDetail(id: TorrentId) {
     const row = await api.torrent(id)
-    if (selected === id && row) detail = row
+    if (selected !== id || !row) return
+    if ('peers' in row)
+      for (const peer of row.peers) {
+        record(`peer ${id} ${peer.addr} down`, peer.download_bps)
+        record(`peer ${id} ${peer.addr} up`, peer.upload_bps)
+      }
+    detail = row
   }
   $effect(() => {
     if (selected === null) detail = null
@@ -221,6 +228,13 @@
     const asked = changes
     const [rows, now] = await Promise.all([api.torrents(), api.status()])
     if (asked !== changes) return
+    for (const row of rows) {
+      if (!('download_bps' in row)) continue
+      record(`torrent ${row.id} down`, row.download_bps)
+      record(`torrent ${row.id} up`, row.upload_bps)
+    }
+    record('session down', now.download_bps)
+    record('session up', now.upload_bps)
     torrents = rows
     status = now
     notifyCompletions()

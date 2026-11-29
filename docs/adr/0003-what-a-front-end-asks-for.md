@@ -63,7 +63,7 @@ way and 12% this way (measured twice each, alternating).
 
 **A budget, tested.** `ui-tests/budget.spec.ts` runs a session of 62 torrents, 500 peers on
 the shown one, every figure changing at every poll: the page's heap after a forced collection
-may grow 15 MB in 20 s (with the leak it grew 109 MB, and 32 MB once the list was light), the page may hold 3,000 elements, and
+may grow 15 MB in 20 s (with the leak it grew 109 MB, and 32 MB once the list was light), the page may hold 4,500 elements, and
 showing another busy torrent may not hold a frame for 400 ms. Loose on purpose: they catch a
 change of kind.
 
@@ -76,6 +76,20 @@ after forced collections), and inside the budget below now. The app's CPU at res
 34% of a processor before the figures' change and 5% after, but the second reading was the
 same with the change undone, so something else had changed by then (the window, most likely)
 and those two aren't evidence.
+
+**Figures roll, once a second; a rate is a steady figure and a line.** Since this was
+written, nothing glides and `lib/glide.svelte.ts` is gone with its spring: every figure is
+said on a beat the page shares, once a second, a changed digit rolling in (`lib/Num.svelte`,
+`lib/Rolling.svelte`), so the two sections above describe how the leak was first fixed and
+not what the page does now. A rate is its average over three seconds, in a fixed shape (three digits, a point, one decimal,
+a unit from KiB/s that it keeps until clearly out of it); beside it, the last minute as a line on a log scale
+(`lib/Rate.svelte`, `lib/rates.svelte.ts`). That's a dozen elements a rate where a number was
+one, which is why the element budget is 4,500 and not the 3,000 it began at. In the session
+above with every rate changing at every poll, the page's main thread used 20.3% of its CPU
+time before and 23.0% after (thread time, in Chrome, twice each). The digits roll by a
+two-frame animation on an element that stays, which measured the same as not animating
+(23.0% and 22.8%); as Svelte transitions, each a new element, the thread was busy 31% of
+the time by the clock against 13% with no animation (a noisier measure, on a loaded machine).
 
 ## Consequences
 

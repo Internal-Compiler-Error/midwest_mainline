@@ -1,19 +1,26 @@
 <script lang="ts">
-  // A number that follows its value continuously: each poll's value pulls a critically
-  // damped spring, so the figure glides rather than jumps and settles without overshoot.
-  // `format` gets the in-between value and the destination, so a unit (KiB, MiB) can be taken
-  // from where the number is going rather than flicker as the spring crosses a boundary.
-  import { onDestroy, untrack } from 'svelte'
-  import { Glide } from './glide.svelte'
+  // A figure that isn't a rate (a total, a count, a share): said on the beat the rates are
+  // said on, once a second, a digit that changed rolling in, up for a figure that grew. What
+  // it's told between beats it keeps to itself, so a total that grows at every poll moves as
+  // often as everything else on the page and no oftener.
+  import { untrack } from 'svelte'
+  import { beat } from './rates.svelte'
+  import Rolling from './Rolling.svelte'
 
-  let {
-    value,
-    format = (n: number) => String(Math.round(n)),
-  }: { value: number; format?: (n: number, target: number) => string } = $props()
+  let { value, format = (n: number) => String(Math.round(n)) }: { value: number; format?: (n: number) => string } = $props()
 
-  const glide = new Glide(untrack(() => value))
-  $effect.pre(() => glide.to(value))
-  onDestroy(() => glide.stop())
+  let was = untrack(() => value)
+  let said = $state({ text: untrack(() => format(value)), by: 1 as -1 | 1 })
+
+  $effect.pre(() => {
+    void beat.count
+    untrack(() => {
+      const text = format(value)
+      if (text === said.text) return
+      said = { text, by: value >= was ? 1 : -1 }
+      was = value
+    })
+  })
 </script>
 
-<span class="tabular-nums">{format(glide.current, value)}</span>
+<span class="whitespace-nowrap tabular-nums" role="img" aria-label={said.text}><Rolling text={said.text} by={said.by} /></span>

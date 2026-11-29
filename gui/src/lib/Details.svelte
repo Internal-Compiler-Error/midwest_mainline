@@ -15,9 +15,10 @@
   import { Label } from '$lib/components/ui/label'
   import * as Tabs from '$lib/components/ui/tabs'
   import { isFeedUri, isKnown, isMagnetUri, sourceName, type FilePriority, type TorrentRow } from './api'
-  import { REVEAL, humanBytes, rate, wait } from './format'
+  import { REVEAL, humanBytes, wait } from './format'
   import FileTree from './FileTree.svelte'
   import Flip from './Flip.svelte'
+  import Rate from './Rate.svelte'
   import Num from './Num.svelte'
   import PeerTable from './PeerTable.svelte'
   import { Requested } from './requested.svelte'
@@ -119,7 +120,7 @@
   // The panel stays when another torrent is shown: building it anew, tables and menus and
   // all, was most of what a click on another torrent took. What is one torrent's and not the
   // next one's goes instead: what was asked of it, where its lists were scrolled to, and (by
-  // the `key` blocks below) its figures, which would otherwise glide over from the last one's.
+  // the `key` blocks below) its figures, which would otherwise roll over from the last one's.
   let root = $state<HTMLElement>()
   /// which torrent, as something that changes only when it's another one: `torrent` itself is
   /// a new object at every poll
@@ -228,20 +229,22 @@
         </dd>
       </div>
       {#if torrent.kind === 'downloading' && !torrent.completed}
-        <div>
+        <!-- two columns' worth: the figure and its line don't fit one -->
+        <div class="col-span-2">
           {@render figure('Speed')}
-          <dd><Num value={torrent.download_bps} format={rate} /></dd>
+          <dd data-speed><Rate of={`torrent ${torrent.id} down`} value={torrent.download_bps} wide /></dd>
         </div>
         <div>
           {@render figure('Time left')}
           <dd title={TIME_LEFT_MEANS}>{#if left === null}Unknown{:else}<Whisker {left} />{/if}</dd>
         </div>
       {/if}
-      <div>
+      <!-- two columns' worth while it's being shared: the total, and the rate with its line -->
+      <div class={torrent.kind === 'downloading' ? 'col-span-2' : undefined}>
         {@render figure('Shared')}
         <dd>
           <Num value={torrent.uploaded} format={humanBytes} />
-          {#if torrent.kind === 'downloading'}<span class="text-muted-foreground">at <Num value={torrent.upload_bps} format={rate} /></span>{/if}
+          {#if torrent.kind === 'downloading'}<span class="text-muted-foreground">at <Rate of={`torrent ${torrent.id} up`} value={torrent.upload_bps} /></span>{/if}
         </dd>
       </div>
       <div title="shared, over the torrent's size">

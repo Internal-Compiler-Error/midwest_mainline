@@ -4,7 +4,7 @@
   // our port.
   import type { Status } from './api'
   import Flip from './Flip.svelte'
-  import { rate } from './format'
+  import Rate from './Rate.svelte'
   import Num from './Num.svelte'
 
   let { status }: { status: Status } = $props()
@@ -34,7 +34,7 @@
 
 <!-- its items wrap too, each kept whole, for a window too narrow for them in a row -->
 <span class="ml-auto flex flex-wrap justify-end gap-x-4 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-  <span>↓ <Num value={status.download_bps} format={rate} /> ↑ <Num value={status.upload_bps} format={rate} /></span>
+  <span>↓ <Rate of="session down" value={status.download_bps} /> ↑ <Rate of="session up" value={status.upload_bps} /></span>
   {#if status.interface}
     {#if status.interface.up}
       <span title="all traffic goes through this interface">via {status.interface.name}</span>

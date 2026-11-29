@@ -54,9 +54,10 @@
   import * as Dialog from '$lib/components/ui/dialog'
   import { isMagnetUri, sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
-  import { REVEAL, humanBytes, percent, rate } from './format'
+  import { REVEAL, humanBytes, percent } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
+  import Rate from './Rate.svelte'
   import Whisker from './Whisker.svelte'
 
   let {
@@ -115,8 +116,8 @@
     { key: 'progress', label: 'Progress', width: 80, right: true, value: progressOf },
     { key: 'state', label: 'Status', width: 130, class: 'truncate text-muted-foreground', value: stateOf },
     { key: 'size', label: 'Size', width: 90, right: true, class: 'text-muted-foreground', value: size },
-    { key: 'down', label: 'Down', width: 105, right: true, title: 'how fast it is arriving', value: down },
-    { key: 'up', label: 'Up', width: 105, right: true, title: 'how fast it is being shared', class: 'text-muted-foreground', value: up },
+    { key: 'down', label: 'Down', width: 145, right: true, title: 'how fast it is arriving', value: down },
+    { key: 'up', label: 'Up', width: 145, right: true, title: 'how fast it is being shared', class: 'text-muted-foreground', value: up },
     { key: 'left', label: 'Time left', width: 130, right: true, title: TIME_LEFT_MEANS, value: (t) => timeLeft(t)?.likely ?? null },
   ]
 </script>
@@ -146,10 +147,10 @@
       {#if bytes !== null}{humanBytes(bytes)}{/if}
     {:else if col.key === 'down'}
       {@const bps = down(t)}
-      {#if bps !== null}<Num value={bps} format={rate} />{/if}
+      {#if bps !== null}<Rate of={`torrent ${t.id} down`} value={bps} />{/if}
     {:else if col.key === 'up'}
       {@const bps = up(t)}
-      {#if bps !== null}<Num value={bps} format={rate} />{/if}
+      {#if bps !== null}<Rate of={`torrent ${t.id} up`} value={bps} />{/if}
     {:else}
       {@const left = timeLeft(t)}
       <!-- the likely time, and how far to trust it: the whiskers draw in as the forecast does -->

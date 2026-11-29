@@ -5,8 +5,9 @@
   import { peerFlagPlaces, peerFlags } from './api'
   import { countries } from './countries.svelte'
   import DataTable, { type Column } from './DataTable.svelte'
-  import { humanBytes, percent, rate } from './format'
+  import { humanBytes, percent } from './format'
   import Num from './Num.svelte'
+  import Rate from './Rate.svelte'
 
   /// `of`: whose peers, which a table that outlives a torrent's details is told (see DataTable)
   let { peers, of, stopped = false }: { peers: Peer[]; of?: unknown; stopped?: boolean } = $props()
@@ -20,8 +21,8 @@
     ...(countries.on ? [country] : []),
     { key: 'client', label: 'Client', width: 150, class: 'truncate', value: (p) => p.client },
     { key: 'has', label: 'Has', width: 56, right: true, value: (p) => p.progress },
-    { key: 'down', label: 'Down', width: 110, right: true, value: (p) => p.download_bps },
-    { key: 'up', label: 'Up', width: 110, right: true, value: (p) => p.upload_bps },
+    { key: 'down', label: 'Down', width: 145, right: true, value: (p) => p.download_bps },
+    { key: 'up', label: 'Up', width: 145, right: true, value: (p) => p.upload_bps },
     {
       key: 'flags',
       label: 'Flags',
@@ -70,9 +71,9 @@
     {:else if col.key === 'has'}
       <Num value={peer.progress * 100} format={percent} />
     {:else if col.key === 'down'}
-      <span title="{humanBytes(peer.downloaded)} in total"><Num value={peer.download_bps} format={rate} /></span>
+      <span title="{humanBytes(peer.downloaded)} in total"><Rate of={`peer ${of} ${peer.addr} down`} value={peer.download_bps} /></span>
     {:else if col.key === 'up'}
-      <span title="{humanBytes(peer.uploaded)} in total"><Num value={peer.upload_bps} format={rate} /></span>
+      <span title="{humanBytes(peer.uploaded)} in total"><Rate of={`peer ${of} ${peer.addr} up`} value={peer.upload_bps} /></span>
     {:else}
       <!-- a place per flag, so each flag is in line down the table; hovering one says what it
            means, and anywhere else in the cell says them all -->
