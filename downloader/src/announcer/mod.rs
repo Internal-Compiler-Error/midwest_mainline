@@ -7,6 +7,7 @@
 //! inside `TorrentSwarm`.
 
 mod dht;
+pub(crate) mod exchange;
 mod http;
 mod tracker;
 mod udp;
@@ -20,7 +21,7 @@ use crate::external::ExternalAddress;
 use crate::torrent_swarm::{SwarmEvent, TorrentSwarmStats};
 use midwest_mainline::message::parse_compact_addr;
 use midwest_mainline::types::InfoHash;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -48,6 +49,12 @@ pub struct TrackerStatus {
     /// when an announce out of turn may next be asked of it; `None` for a source that can't
     /// be asked (the DHT, a URL nothing here can announce to)
     pub reannounce_from: Option<Instant>,
+    /// BEP 28: a peer told us of it; the torrent didn't come with it, nor did the user add it
+    pub from_peers: bool,
+    /// it has answered an announce since the torrent started, which is BEP 28's "verified"
+    answered: bool,
+    /// how many announces in a row have failed
+    failures: u32,
     /// which announcer the row is, for it to find again however the board changes around it
     key: u64,
 }
@@ -215,6 +222,8 @@ pub(crate) enum Refused {
 /// One tracker of the torrent's: the URL, what stops its announcers, and their rows.
 struct Listed {
     url: Url,
+    /// BEP 28: here because a peer named it, and no part of what `set_trackers` sets
+    from_peers: bool,
     stop: CancellationToken,
     /// one per hash it's announced under; for a URL nothing can announce to, a single row with
     /// no announcer behind it
@@ -224,8 +233,9 @@ struct Listed {
 /// A torrent's announcers and their board: the DHT if the client has (or may yet have) a
 /// node, and every usable URL of its trackers, a hybrid's under both hashes. Every source has
 /// a row on the board from the moment it's there, an unusable tracker URL a failed one.
-/// Trackers come and go with `set_trackers`; `reannounce` asks for an announce now. Dropping
-/// this leaves the announcers running, until the torrent's `shutdown`.
+/// Trackers come and go with `set_trackers`, and from peers (BEP 28, see `exchange`);
+/// `reannounce` asks for an announce now. Dropping this leaves the announcers running, until
+/// the torrent's `shutdown`.
 pub(crate) struct Announcers {
     board: Arc<watch::Sender<Vec<TrackerStatus>>>,
     /// each hash, with what its rows' labels carry after the URL
@@ -234,6 +244,13 @@ pub(crate) struct Announcers {
     shared: Announcer,
     trackers: Vec<Listed>,
     next_key: u64,
+    /// BEP 27: its trackers are its own, none are told to peers or taken from them
+    private: bool,
+    /// BEP 28: trackers no peer gets to add (again): those dropped for never working, and
+    /// those the user took off the list
+    shunned: HashSet<Url>,
+    /// BEP 28: how many trackers peers have added so far
+    taken: usize,
 }
 
 impl std::fmt::Debug for Announcers {
@@ -279,11 +296,14 @@ pub(crate) fn spawn_announcers(torrent: Announcing) -> Announcers {
         },
         trackers: vec![],
         next_key: 0,
+        private,
+        shunned: HashSet::new(),
+        taken: 0,
     };
     // a watch whose sender is gone is a client with no DHT, now or ever; no row for it
     if !private && dht.has_changed().is_ok() {
         for (hash, suffix) in announcers.hashes.clone() {
-            let row = announcers.row(format!("DHT{suffix}"), None, TrackerState::Pending, None);
+            let row = announcers.row(format!("DHT{suffix}"), None, TrackerState::Pending, None, false);
             let announcer = Announcer {
                 info_hash: hash,
                 ..announcers.shared.clone()
@@ -308,6 +328,7 @@ impl Announcers {
         tracker: Option<&Url>,
         state: TrackerState,
         reannounce_from: Option<Instant>,
+        from_peers: bool,
     ) -> Row {
         let key = self.next_key;
         self.next_key += 1;
@@ -320,6 +341,9 @@ impl Announcers {
                 next_announce: None,
                 swarm: SwarmCounts::default(),
                 reannounce_from,
+                from_peers,
+                answered: false,
+                failures: 0,
                 key,
             })
         });
@@ -335,7 +359,9 @@ impl Announcers {
     /// stopped, with a `stopped` announce where it was told we'd started, and its rows taken
     /// off the board. A URL that doesn't parse is skipped, and one listed twice (in two
     /// tiers, say) is announced to once. Taking a tracker off forgets that it said never to
-    /// ask again (BEP 31): putting it back is the user's way of asking anyway.
+    /// ask again (BEP 31): putting it back is the user's way of asking anyway. Trackers from
+    /// peers (BEP 28) are no part of this list and stay as they are, but for one that's in
+    /// `trackers`, which is the user's from then on.
     pub fn set_trackers(&mut self, trackers: &[String]) {
         let mut wanted: Vec<Url> = vec![];
         for url in trackers.iter().filter_map(|t| Url::parse(t).ok()) {
@@ -345,31 +371,55 @@ impl Announcers {
         }
         let (kept, gone): (Vec<Listed>, Vec<Listed>) = std::mem::take(&mut self.trackers)
             .into_iter()
-            .partition(|listed| wanted.contains(&listed.url));
+            .partition(|listed| listed.from_peers || wanted.contains(&listed.url));
         self.trackers = kept;
-        if !gone.is_empty() {
-            let keys: Vec<u64> = gone
-                .iter()
-                .flat_map(|listed| listed.rows.iter().map(|row| row.key))
-                .collect();
-            self.board
-                .send_modify(|rows| rows.retain(|row| !keys.contains(&row.key)));
-            for listed in gone {
-                listed.stop.cancel();
-                let mut refused = REFUSED.lock().unwrap();
-                for (hash, _) in &self.hashes {
-                    refused.remove(&(listed.url.clone(), *hash));
-                }
+        for listed in &gone {
+            let mut refused = REFUSED.lock().unwrap();
+            for (hash, _) in &self.hashes {
+                refused.remove(&(listed.url.clone(), *hash));
             }
         }
+        self.take_off(gone);
         for url in wanted {
-            if !self.trackers.iter().any(|listed| listed.url == url) {
-                self.add(url);
+            match self.trackers.iter_mut().find(|listed| listed.url == url) {
+                Some(listed) if listed.from_peers => {
+                    listed.from_peers = false;
+                    let rows = &listed.rows;
+                    self.board.send_modify(|board| {
+                        board
+                            .iter_mut()
+                            .filter(|status| rows.iter().any(|row| row.key == status.key))
+                            .for_each(|status| status.from_peers = false)
+                    });
+                }
+                Some(_) => {}
+                None => {
+                    self.shunned.remove(&url);
+                    self.add(url, false);
+                }
             }
         }
     }
 
-    fn add(&mut self, url: Url) {
+    /// Stops the announcers of trackers no longer in `trackers`, and takes their rows off the
+    /// board. No peer gets to put one back (BEP 28).
+    fn take_off(&mut self, gone: Vec<Listed>) {
+        if gone.is_empty() {
+            return;
+        }
+        let keys: Vec<u64> = gone
+            .iter()
+            .flat_map(|listed| listed.rows.iter().map(|row| row.key))
+            .collect();
+        self.board
+            .send_modify(|rows| rows.retain(|row| !keys.contains(&row.key)));
+        for listed in gone {
+            listed.stop.cancel();
+            self.shunned.insert(listed.url);
+        }
+    }
+
+    fn add(&mut self, url: Url, from_peers: bool) {
         let stop = self.shared.shutdown.child_token();
         let rows = match Protocol::of(&url) {
             Ok(protocol) => {
@@ -377,10 +427,16 @@ impl Announcers {
                 for (hash, suffix) in self.hashes.clone() {
                     let label = format!("{url}{suffix}");
                     if let Some(reason) = refused(&url, hash) {
-                        rows.push(self.row(label, Some(&url), TrackerState::Refused(reason), None));
+                        rows.push(self.row(label, Some(&url), TrackerState::Refused(reason), None, from_peers));
                         continue;
                     }
-                    let row = self.row(label, Some(&url), TrackerState::Pending, Some(Instant::now()));
+                    let row = self.row(
+                        label,
+                        Some(&url),
+                        TrackerState::Pending,
+                        Some(Instant::now()),
+                        from_peers,
+                    );
                     let announcer = Announcer {
                         info_hash: hash,
                         shutdown: stop.clone(),
@@ -398,10 +454,15 @@ impl Announcers {
             }
             Err(why) => {
                 warn!("ignoring tracker {url}: {why}");
-                vec![self.row(url.to_string(), Some(&url), TrackerState::Failed(why), None)]
+                vec![self.row(url.to_string(), Some(&url), TrackerState::Failed(why), None, from_peers)]
             }
         };
-        self.trackers.push(Listed { url, stop, rows });
+        self.trackers.push(Listed {
+            url,
+            from_peers,
+            stop,
+            rows,
+        });
     }
 
     /// Asks for an announce now: of the tracker `tracker` names, or with `None` of every one.
@@ -451,7 +512,7 @@ fn compact_peers(bytes: &[u8], size: usize) -> impl Iterator<Item = SocketAddr> 
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
     use std::time::Duration;
 
@@ -520,6 +581,9 @@ mod test {
             next_announce: None,
             swarm: SwarmCounts::default(),
             reannounce_from: None,
+            from_peers: false,
+            answered: false,
+            failures: 0,
             key: 0,
         };
         Row {
@@ -754,7 +818,7 @@ mod test {
 
     /// An HTTP tracker on localhost that answers every announce with the peer 10.0.0.9:6881
     /// and a `min interval` of `min_interval` seconds, and hands on each request's first line.
-    async fn fake_tracker(min_interval: u32) -> (String, mpsc::UnboundedReceiver<String>) {
+    pub(crate) async fn fake_tracker(min_interval: u32) -> (String, mpsc::UnboundedReceiver<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/announce", listener.local_addr().unwrap());
@@ -782,7 +846,7 @@ mod test {
     }
 
     /// The next announce the tracker hears, past the scrapes.
-    async fn next_request(requests: &mut mpsc::UnboundedReceiver<String>) -> String {
+    pub(crate) async fn next_request(requests: &mut mpsc::UnboundedReceiver<String>) -> String {
         loop {
             let request = tokio::time::timeout(Duration::from_secs(10), requests.recv())
                 .await

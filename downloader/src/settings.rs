@@ -157,6 +157,10 @@ pub const OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS: u64 = 3;
 /// "not more frequently than once per minute".
 pub const PEX_INTERVAL: Duration = Duration::from_secs(60);
 
+/// BEP 28 (tracker exchange): how often each peer is told of the trackers that are new to it.
+/// The BEP asks for no more often than every two minutes.
+pub const TEX_INTERVAL: Duration = Duration::from_secs(2 * 60);
+
 /// BEP 14: how often to tell the local network which torrents we serve. The BEP suggests
 /// five minutes.
 pub const LSD_INTERVAL: Duration = Duration::from_secs(5 * 60);

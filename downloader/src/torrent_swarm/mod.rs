@@ -10,7 +10,7 @@ pub(crate) use crate::peer::ConnectedPeer;
 use crate::peer::{Inbox, Incoming, Peer, PeerSnapshot};
 use crate::settings::{
     BLOCK_REQUEST_TIMEOUT, CHOKING_ROUND_INTERVAL, KEEPALIVE_INTERVAL, PEER_TIMEOUT, PEX_INTERVAL, SWARM_INBOX,
-    WIND_DOWN,
+    TEX_INTERVAL, WIND_DOWN,
 };
 use crate::storage::TorrentStorage;
 use crate::torrent::{FilePriority, Torrent};
@@ -42,6 +42,7 @@ mod schedule;
 mod super_seed;
 #[cfg(test)]
 mod test_support;
+mod tex;
 mod upload;
 mod web_seeds;
 
@@ -343,6 +344,8 @@ pub struct TorrentSwarm {
     /// tells when the blocklist changed, to drop the peers it now covers
     blocklist: watch::Receiver<Arc<crate::blocklist::Ranges>>,
 
+    /// the handle's, for BEP 28: its trackers are told to peers, and theirs added to it
+    announcers: Arc<std::sync::Mutex<Announcers>>,
     /// cancels the announcers' token when the swarm goes away, so they get to say goodbye
     _stop_announcers: DropGuard,
 }
@@ -402,13 +405,14 @@ impl TorrentSwarm {
             info_hash: torrent.info_hash,
             bitfield: hex::encode(stat.verified.as_raw_slice()),
         });
+        let announcing = Arc::new(std::sync::Mutex::new(announcing));
         let (stop_tx, stop) = watch::channel(None);
         let handle = TorrentSwarmHandle {
             tx: events_tx,
             stats: stat_rx,
             peers: peers_rx,
-            trackers: announcing.statuses(),
-            announcers: Arc::new(std::sync::Mutex::new(announcing)),
+            trackers: announcing.lock().unwrap().statuses(),
+            announcers: announcing.clone(),
             v2: torrent.v2_support(),
             private: torrent.private,
             stop: stop_tx,
@@ -453,6 +457,7 @@ impl TorrentSwarm {
             stat_snapshot_tx: stat_tx,
             peers_snapshot_tx: peers_tx,
             blocklist,
+            announcers: announcing,
             _stop_announcers: announcers.drop_guard(),
         };
         (swarm, handle)
@@ -524,6 +529,7 @@ impl TorrentSwarm {
         let mut choking_ticker = interval(CHOKING_ROUND_INTERVAL);
         let mut choking_round: u64 = 0;
         let mut pex_ticker = interval(PEX_INTERVAL);
+        let mut tex_ticker = interval(TEX_INTERVAL);
 
         loop {
             let pass_due = self.picker.pass_due;
@@ -568,6 +574,7 @@ impl TorrentSwarm {
                     self.run_choking_algorithm(choking_round);
                 }
                 _ = pex_ticker.tick() => self.run_pex_round(),
+                _ = tex_ticker.tick() => self.run_tex_round(),
             }
         }
         info!(

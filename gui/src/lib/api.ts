@@ -54,6 +54,8 @@ export interface Tracker {
   url: string
   /** the tracker as `removeTracker` and `reannounce` take it; null for the DHT, which is no tracker */
   tracker: string | null
+  /** a peer told us of it (BEP 28): announced to like the rest, but not in the torrent's own list, so not removable */
+  from_peers: boolean
   /** whether it can be asked for an announce now; `after` it was announced to too recently */
   reannounce: { kind: 'allowed' } | { kind: 'after'; secs: number } | { kind: 'never' }
   /** "refused": the tracker said never to announce to it again (BEP 31), and it isn't */

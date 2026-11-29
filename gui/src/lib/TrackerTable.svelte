@@ -3,6 +3,7 @@
   // swarm as each counts it. Sortable and resizable (see DataTable). Trackers can be added
   // (not to a private torrent), taken off, and asked for peers out of turn, which a tracker
   // announced to a moment ago refuses with when it can be asked again; the DHT is no tracker.
+  // Trackers that peers told us of (BEP 28) are marked, and aren't the user's to take off.
   import Plus from '@lucide/svelte/icons/plus'
   import RefreshCw from '@lucide/svelte/icons/refresh-cw'
   import X from '@lucide/svelte/icons/x'
@@ -147,6 +148,9 @@
     {#snippet cell(tracker, col)}
       {#if col.key === 'url'}
         <span title={tracker.url}>{tracker.url}</span>
+        {#if tracker.from_peers}
+          <span class="text-muted-foreground" title="a peer in the swarm uses this tracker; it isn't kept with the torrent"> · from peers</span>
+        {/if}
       {:else if col.key === 'status'}
         <span
           class={[tracker.state === 'pending' && 'text-muted-foreground', (tracker.state === 'failed' || tracker.state === 'refused') && 'text-destructive']}
@@ -184,7 +188,9 @@
             onclick={() => announce(listed)}><RefreshCw /></Button
           >
         {/if}
-        <Button variant="ghost" size="icon-xs" title="remove this tracker" onclick={() => onremove(listed)}><X /></Button>
+        {#if !tracker.from_peers}
+          <Button variant="ghost" size="icon-xs" title="remove this tracker" onclick={() => onremove(listed)}><X /></Button>
+        {/if}
       {/if}
     {/snippet}
   </DataTable>
