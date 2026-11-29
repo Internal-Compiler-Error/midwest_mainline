@@ -56,8 +56,11 @@ pub enum TrackerState {
     /// not announced yet
     Pending,
     Working,
-    /// the last announce failed; retried with backoff
+    /// the last announce failed; retried with backoff, or when the tracker's `retry in` says
     Failed(String),
+    /// BEP 31: the tracker answered with this failure reason and `retry in: never`, so it
+    /// isn't announced to again
+    Refused(String),
 }
 
 /// A tracker's count of a torrent's swarm (BEP 3 announce fields, BEP 48 / BEP 15 scrape).

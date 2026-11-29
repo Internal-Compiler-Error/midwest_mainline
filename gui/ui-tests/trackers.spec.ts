@@ -85,6 +85,31 @@ describe('editing the trackers', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('says a tracker asked never to be retried, and offers no announce to it', async () => {
+    const trackers = [
+      tracker('udp://a.example.org:1337/announce'),
+      tracker('https://gone.example.org/announce', {
+        state: 'refused',
+        error: 'Not a tracker',
+        peers: 0,
+        seeders: null,
+        next_announce_secs: null,
+        reannounce: { kind: 'never' },
+      }),
+    ]
+    await open(state({ torrents: [downloading(1, 'a.iso', { trackers })], shown: ['trackers'] }))
+    const gone = row('gone.example.org')
+    await expect(gone).toHaveText(expect.stringContaining('told never to retry: Not a tracker'))
+    expect(await gone.$('button[title="ask this tracker for peers now"]').isExisting()).toBe(false)
+    await expect(gone.$('button[title="remove this tracker"]')).toBeDisplayed()
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(PANEL)).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('fits a refusal and long tracker URLs at every window size', async () => {
     const trackers = [
       tracker('DHT', { seeders: 486, leechers: 156, downloaded: null }),

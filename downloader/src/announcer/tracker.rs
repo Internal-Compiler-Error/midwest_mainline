@@ -58,6 +58,33 @@ pub(super) struct Progress {
     pub left: u64,
 }
 
+/// The longest `retry in` waited out as a time: anything more is beyond any session, and
+/// `Instant` arithmetic has to stay in range.
+const RETRY_IN_MAX: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// BEP 31: when a tracker that refused an announce wants the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RetryIn {
+    After(Duration),
+    Never,
+}
+
+/// A tracker's `failure reason`, with its `retry in` if it sent one.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    /// already through `preview`
+    pub reason: String,
+    pub retry: Option<RetryIn>,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "tracker: {}", self.reason)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 /// How long to wait before announcing again after `failures` consecutive failures.
 fn retry_delay(failures: u32) -> Duration {
     ANNOUNCE_RETRY
@@ -162,7 +189,7 @@ pub(super) async fn run(mut tracker: Tracker, mut client: Client) {
         }
     }
     // best effort: we're on our way out regardless
-    if announced_once && client.connected() && tracker.announcer.goodbye.wanted() {
+    if announced_once && !tracker.gave_up && client.connected() && tracker.announcer.goodbye.wanted() {
         let _ = tokio::time::timeout(STOPPED_TIMEOUT, client.announce(&tracker, AnnounceEvent::Stopped)).await;
     }
 }
@@ -178,6 +205,12 @@ pub(super) struct Tracker {
     sent_completed: bool,
     /// consecutive failed announces, for the retry backoff
     failures: u32,
+    /// BEP 31: the tracker's `retry in` after the last announce, which an announce the user
+    /// asks for waits out too
+    retry_at: Option<Instant>,
+    /// BEP 31: the tracker said `retry in: never`, so nothing more goes to it, not even a
+    /// goodbye
+    gave_up: bool,
     /// what the last successful announce said about the swarm, before any scrape filled in
     announced_counts: SwarmCounts,
     /// the last successful announce's `min interval`
@@ -200,6 +233,8 @@ impl Tracker {
             sent_started: false,
             sent_completed,
             failures: 0,
+            retry_at: None,
+            gave_up: false,
             announced_counts: SwarmCounts::default(),
             min_interval: None,
             sent: Instant::now(),
@@ -219,8 +254,13 @@ impl Tracker {
     /// Waits until the next announce is due, or the user asks for one (`Announcers::reannounce`
     /// sees that it isn't too soon); false on shutdown. BEP 3: a single announce reporting
     /// event=completed should follow the download finishing, so that transition pulls the next
-    /// announce forward unless we're backing off from a failure.
+    /// announce forward unless we're backing off from a failure. After a `retry in: never`
+    /// only shutdown is left to wait for.
     async fn due(&mut self) -> bool {
+        if self.gave_up {
+            self.announcer.shutdown.cancelled().await;
+            return false;
+        }
         loop {
             tokio::select! {
                 _ = sleep_until(self.next_ready) => return true,
@@ -250,14 +290,15 @@ impl Tracker {
     /// An announce is going out, see `allow_reannounce`.
     fn sending(&mut self) {
         self.sent = Instant::now();
+        self.retry_at = None;
         self.allow_reannounce();
     }
 
     /// The next announce the user asks for waits `REANNOUNCE_MIN` from the last one sent, or
-    /// the tracker's `min interval` if that's longer.
+    /// the tracker's `min interval` if that's longer, and not before a `retry in` is up.
     fn allow_reannounce(&self) {
         let wait = self.min_interval.map_or(REANNOUNCE_MIN, |min| min.max(REANNOUNCE_MIN));
-        let from = self.sent + wait;
+        let from = (self.sent + wait).max(self.retry_at.unwrap_or(self.sent));
         self.row.update(|row| row.reannounce_from = Some(from));
     }
 
@@ -377,12 +418,36 @@ impl Tracker {
                 span.record("error", &error);
                 warn!("Tracker [{}]: {error}", self.url);
                 self.failures += 1;
-                self.next_ready = Instant::now() + retry_delay(self.failures);
-                let next = self.next_ready;
-                self.row.update(|row| {
-                    row.state = TrackerState::Failed(error.clone());
-                    row.next_announce = Some(next);
-                });
+                let refusal = e.downcast_ref::<Refusal>();
+                match refusal.and_then(|refusal| refusal.retry) {
+                    Some(RetryIn::Never) => {
+                        self.gave_up = true;
+                        let reason = refusal.map(|refusal| refusal.reason.clone()).unwrap_or_default();
+                        info!("Tracker [{}] wants no more announces", self.url);
+                        self.row.update(|row| {
+                            row.state = TrackerState::Refused(reason);
+                            row.next_announce = None;
+                            row.reannounce_from = None;
+                        });
+                    }
+                    retry => {
+                        let wait = match retry {
+                            Some(RetryIn::After(wait)) => {
+                                let wait = wait.min(RETRY_IN_MAX);
+                                self.retry_at = Some(Instant::now() + wait);
+                                self.allow_reannounce();
+                                wait
+                            }
+                            _ => retry_delay(self.failures),
+                        };
+                        self.next_ready = Instant::now() + wait;
+                        let next = self.next_ready;
+                        self.row.update(|row| {
+                            row.state = TrackerState::Failed(error.clone());
+                            row.next_announce = Some(next);
+                        });
+                    }
+                }
                 self.announcer.bus.emit(BusEvent::AnnounceFailed {
                     info_hash: self.announcer.info_hash,
                     url: self.url.to_string(),
@@ -467,6 +532,87 @@ mod test {
             row(),
         );
         assert_eq!(resumed_complete.next_event(), AnnounceEvent::Started);
+    }
+
+    fn refused(retry: Option<RetryIn>) -> anyhow::Result<Announced> {
+        Err(anyhow::Error::from(Refusal {
+            reason: "overloaded".into(),
+            retry,
+        })
+        .context("HTTP 503"))
+    }
+
+    /// BEP 31: the tracker's `retry in` is when the next announce goes out, however long,
+    /// and an announce the user asks for waits for it too; without one it's our backoff.
+    #[tokio::test]
+    async fn retry_in_replaces_the_backoff() {
+        let (events, _rx) = mpsc::channel(8);
+        let row = row();
+        let status = row.board.subscribe();
+        let mut tracker = Tracker::new(Url::parse("http://t.test/announce").unwrap(), announcer(&events), row);
+        let wait = Duration::from_secs(90 * 60);
+        assert!(wait > ANNOUNCE_RETRY_MAX);
+        // the clock runs, so times are within a second of the one meant
+        let about = |at: Instant, wait: Duration| {
+            let meant = Instant::now() + wait;
+            meant - Duration::from_secs(1) <= at && at <= meant
+        };
+
+        tracker.sending();
+        tracker
+            .settle(AnnounceEvent::Started, refused(Some(RetryIn::After(wait))))
+            .await;
+        assert!(about(tracker.next_ready, wait));
+        let shown = status.borrow()[0].clone();
+        assert_eq!(
+            shown.state,
+            TrackerState::Failed("HTTP 503: tracker: overloaded".into())
+        );
+        assert_eq!(shown.next_announce, Some(tracker.next_ready));
+        assert!(about(shown.reannounce_from.unwrap(), wait));
+
+        tracker.sending();
+        tracker.settle(AnnounceEvent::Started, refused(None)).await;
+        assert!(about(tracker.next_ready, retry_delay(2)));
+        assert!(about(status.borrow()[0].reannounce_from.unwrap(), REANNOUNCE_MIN));
+
+        tracker
+            .settle(AnnounceEvent::Started, refused(Some(RetryIn::After(Duration::MAX))))
+            .await;
+        assert!(about(tracker.next_ready, RETRY_IN_MAX));
+    }
+
+    /// BEP 31: after `retry in: never` nothing wakes the announcer but shutdown: not the
+    /// user, not the download completing; and the row says so.
+    #[tokio::test]
+    async fn retry_in_never_ends_the_announces() {
+        let (events, _rx) = mpsc::channel(8);
+        let (stats_tx, stats) = super::super::test::stats(false);
+        let row = row();
+        let status = row.board.subscribe();
+        let asked = row.asked.clone();
+        let announcer = Announcer {
+            stats,
+            ..announcer(&events)
+        };
+        let shutdown = announcer.shutdown.clone();
+        let mut tracker = Tracker::new(Url::parse("http://t.test/announce").unwrap(), announcer, row);
+
+        tracker.sending();
+        tracker
+            .settle(AnnounceEvent::Started, refused(Some(RetryIn::Never)))
+            .await;
+        let shown = status.borrow()[0].clone();
+        assert_eq!(shown.state, TrackerState::Refused("overloaded".into()));
+        assert_eq!((shown.next_announce, shown.reannounce_from), (None, None));
+
+        asked.notify_one();
+        stats_tx.send_modify(|s| s.completed = true);
+        tracker.next_ready = Instant::now();
+        let waited = tokio::time::timeout(Duration::from_millis(100), tracker.due()).await;
+        assert!(waited.is_err(), "nothing is due, ever");
+        shutdown.cancel();
+        assert!(!tracker.due().await);
     }
 
     /// A tracker whose announces never say how many have completed (every UDP tracker) is

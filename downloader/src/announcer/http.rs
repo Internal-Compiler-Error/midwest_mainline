@@ -2,7 +2,8 @@
 //! 24's `external ip`) and BEP 48 scrapes.
 
 use super::tracker::{
-    AnnounceEvent, Announced, NUMWANT, Progress, Tracker, announce_interval, asked_min_interval, preview,
+    AnnounceEvent, Announced, NUMWANT, Progress, Refusal, RetryIn, Tracker, announce_interval, asked_min_interval,
+    preview,
 };
 use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::net::{Http, Net};
@@ -14,6 +15,7 @@ use reqwest::{Client, StatusCode};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 use tracing::{debug, warn};
 use url::Url;
 
@@ -183,9 +185,26 @@ fn parse_dict<'a>(body: &'a [u8], what: &str) -> anyhow::Result<Dict<'a>> {
         bail!("{what} is invalid bencode: {}", preview(body));
     };
     if let Some(BencodeItemView::ByteString(reason)) = dict.remove(b"failure reason".as_slice()) {
-        bail!("tracker: {}", preview(reason));
+        return Err(Refusal {
+            reason: preview(reason),
+            retry: retry_in(dict.remove(b"retry in".as_slice())),
+        }
+        .into());
     }
     Ok(dict)
+}
+
+/// BEP 31's `retry in`: minutes, or `never`. The BEP says a positive integer and its own
+/// example sends the digits as a string, so both are read; anything else is as good as absent.
+fn retry_in(value: Option<BencodeItemView>) -> Option<RetryIn> {
+    let minutes = match value? {
+        BencodeItemView::Integer(n) => n,
+        BencodeItemView::ByteString(b"never") => return Some(RetryIn::Never),
+        BencodeItemView::ByteString(digits) => std::str::from_utf8(digits).ok()?.parse().ok()?,
+        _ => return None,
+    };
+    let minutes = u64::try_from(minutes).ok().filter(|&m| m > 0)?;
+    Some(RetryIn::After(Duration::from_secs(minutes.saturating_mul(60))))
 }
 
 fn integer(dict: &mut Dict, key: &[u8]) -> Option<i64> {
@@ -341,6 +360,32 @@ mod test {
         let e = parse_response(b"d15:warning message4:slowe").unwrap_err();
         assert_eq!(format!("{e:#}"), "tracker sent no interval, warning: slow");
         assert!(parse_response(b"<html>").is_err());
+    }
+
+    /// BEP 31: `retry in` comes out of a failure with its reason, through the HTTP status
+    /// `announce` puts around it.
+    #[test]
+    fn failure_carries_retry_in() {
+        let retry = |body: &[u8]| {
+            let e = parse_response(body).unwrap_err().context("HTTP 503");
+            let refusal = e.downcast_ref::<Refusal>().expect("a refusal");
+            assert_eq!(refusal.to_string(), "tracker: busy");
+            refusal.retry
+        };
+        let minutes = |m: u64| Some(RetryIn::After(Duration::from_secs(m * 60)));
+        assert_eq!(retry(b"d14:failure reason4:busy8:retry ini5ee"), minutes(5));
+        assert_eq!(retry(b"d14:failure reason4:busy8:retry in2:90e"), minutes(90));
+        assert_eq!(
+            retry(b"d14:failure reason4:busy8:retry in5:nevere"),
+            Some(RetryIn::Never)
+        );
+        assert_eq!(retry(b"d14:failure reason4:busye"), None);
+        for nonsense in ["i0e", "i-3e", "4:soon", "5:Never", "le", "0:"] {
+            let body = format!("d14:failure reason4:busy8:retry in{nonsense}e");
+            assert_eq!(retry(body.as_bytes()), None, "{nonsense}");
+        }
+        let huge = format!("d14:failure reason4:busy8:retry ini{}ee", i64::MAX);
+        assert!(matches!(retry(huge.as_bytes()), Some(RetryIn::After(_))));
     }
 
     #[test]
