@@ -1,0 +1,30 @@
+name: Nix
+
+# The flake's packages, on Linux. Only when something they are pinned to moves: the flake
+# holds a hash of gui/pnpm-lock.yaml's packages, which goes stale when the lockfile changes,
+# and the failing build prints the hash to put there.
+on:
+  push:
+    branches: [ "main" ]
+    paths: &pinned
+    - flake.nix
+    - flake.lock
+    - Cargo.lock
+    - "**/Cargo.toml"
+    - .cargo/**
+    - gui/pnpm-lock.yaml
+    - gui/package.json
+    - gui/src-tauri/tauri.conf.json
+    - .github/workflows/nix.yml
+  pull_request:
+    branches: [ "main" ]
+    paths: *pinned
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: cachix/install-nix-action@v32
+    - run: nix build -L .#baikor .#downloader .#dht_node

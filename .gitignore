@@ -1,4 +1,6 @@
 /target
+/result
+/result-*
 
 # stupid things that can't help themselves but to pollute the repo
 .idea/
