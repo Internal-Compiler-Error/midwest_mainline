@@ -62,6 +62,39 @@ describe('the time a download has left', () => {
   })
 })
 
+describe('how the forecast of the finish has gone', () => {
+  it('is drawn in the details once there are forecasts to join, with the range now by the clock', async () => {
+    const says = (time_left: TimeLeft) =>
+      browser.execute((time_left) => void ((window.__backend.state.torrents[0] as { time_left: unknown }).time_left = time_left), time_left)
+    await open(state({ torrents: [downloading(1, 'film.mkv', { time_left: { likely: 3600, soonest: 1800, latest: 9000 } })] }))
+    // one forecast is a point, and nothing to draw
+    await expect($('[data-forecast]')).not.toExist()
+    for (const next of [
+      { likely: 3900, soonest: 3000, latest: 6000 },
+      { likely: 3800, soonest: 3400, latest: 4400 },
+    ]) {
+      await says(next)
+      await browser.pause(5200)
+    }
+    await $('[data-forecast] svg').waitForDisplayed({ timeout: 6000 })
+    // the band and the line through it, and the two ends of the range as times of day
+    expect(await $$('[data-forecast] svg path').length).toBe(2)
+    const labels = await $$('[data-forecast] svg text').map((label) => label.getText())
+    expect(labels).toHaveLength(2)
+    for (const label of labels) expect(label).toMatch(/^\d\d:\d\d/)
+    // narrowing: the band is taller where it starts than where it has got to
+    const band = await $('[data-forecast] svg path:first-of-type').getAttribute('d')
+    const ys = (band ?? '').slice(1, -1).split('L').map((point) => Number(point.split(',')[1]))
+    const [first, last] = [ys[ys.length - 1] - ys[0], ys[ys.length / 2] - ys[ys.length / 2 - 1]]
+    expect(first).toBeGreaterThan(last * 2)
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
+
 describe('the default view', () => {
   it("shows a download's essentials and none of the diagnostics, at every window size", async () => {
     await open(state({ torrents: TORRENTS, status: { ...status, download_bps: 2_000_000 } }))

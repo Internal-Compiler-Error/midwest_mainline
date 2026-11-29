@@ -15,6 +15,7 @@
   import * as api from './lib/api'
   import { isKnown, type Resumable, type Status, type TorrentId, type TorrentRow } from './lib/api'
   import { Insights } from './lib/bus.svelte'
+  import { Forecasts } from './lib/forecasts.svelte'
   import { subscribe as subscribeEvents } from './lib/events'
   import { Logs } from './lib/logs.svelte'
   import { rise } from './lib/motion'
@@ -137,6 +138,7 @@
     } catch {}
   })
   const insights = new Insights()
+  const forecasts = new Forecasts()
   const logs = new Logs()
   let showSettings = $state(false)
   /// the details panel's tab; only the run driver starts it anywhere but on the peers
@@ -210,6 +212,7 @@
     if (asked !== changes) return
     torrents = rows
     status = now
+    forecasts.note(rows)
     notifyCompletions()
     // torrents that were there at startup (resumed, or given on the command line) get the
     // details panel too, without a click, and so does the next one when the selected one goes
@@ -433,6 +436,7 @@
               <Details
                 torrent={selectedTorrent}
                 pieces={'info_hash' in selectedTorrent ? insights.pieces.get(selectedTorrent.info_hash) : undefined}
+                forecast={'info_hash' in selectedTorrent ? forecasts.of(selectedTorrent.info_hash) : []}
                 bind:tab={detailsTab}
                 onclose={closeDetails}
                 onreveal={() => reveal(selectedTorrent.id)}
