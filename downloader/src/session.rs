@@ -3999,8 +3999,9 @@ mod test {
         let second = session.add(&magnet, &root);
         assert_ne!(second, first);
         wait_for(&mut session, first, |s| s.is_none());
+        // with no tracker and no DHT it has nowhere to look, and fails before long
         wait_for(&mut session, second, |s| {
-            matches!(s, Some(TorrentState::Resolving { .. }))
+            matches!(s, Some(TorrentState::Resolving { .. } | TorrentState::Failed { .. }))
         });
         session.remove(second, false);
         // the removal goes on in the background and deletes the resume file the magnet would
