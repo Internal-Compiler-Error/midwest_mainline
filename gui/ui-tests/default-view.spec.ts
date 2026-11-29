@@ -30,7 +30,7 @@ const heading = async () => {
 }
 
 describe('the time a download has left', () => {
-  it('is a range where there is one to give, in one unit, and says so when no end can be named', async () => {
+  it('is the likely time with an error bar through it, each end labelled, open where no end can be named', async () => {
     const left = (id: number, time_left: TimeLeft | null) => downloading(id, `${id}.iso`, { time_left })
     await open(
       state({
@@ -43,50 +43,37 @@ describe('the time a download has left', () => {
         ],
       }),
     )
-    const cells = () => $$('(//main//table)[1]//tbody/tr/td[7]').map((cell) => cell.getText())
-    await browser.waitUntil(async () => (await cells()).length === 5)
-    expect(await cells()).toEqual(['4 – 9 min', '40 s', '≥ 1.1 h', '0.8 – 3.3 min', ''])
+    // each row's bar: the labels as they read across, and how long each whisker is
+    const bars = () =>
+      browser.execute(() =>
+        [...document.querySelectorAll('main table:first-of-type tbody tr')].map((row) => {
+          const bar = row.querySelector('td:nth-child(7) [data-whisker]')
+          if (!bar) return null
+          const reach = (side: string) => bar.querySelector(`[data-reach="${side}"]`)?.getBoundingClientRect().width ?? null
+          return { says: (bar as HTMLElement).innerText.replace(/\s+/g, ' ').trim(), before: reach('soonest'), after: reach('latest') }
+        }),
+      )
+    await browser.waitUntil(async () => (await bars()).length === 5)
+    const [wide, sure, endless, lopsided, none] = await bars()
+    // soonest, likely, latest, in the one unit
+    expect(wide!.says).toBe('4 5 9 min')
+    expect(lopsided!.says).toBe('0.8 0.8 3.3 min')
+    // no range is no bar, and no forecast nothing at all
+    expect(sure).toEqual({ says: '40 s', before: null, after: null })
+    expect(none).toBeNull()
+    // a whisker is as long as its end is far off, by ratio: 9 is further from 5 than 4 is
+    expect(wide!.after!).toBeGreaterThan(wide!.before! + 3)
+    // no latest: the whisker at its longest, with no label after it
+    expect(endless!.says).toBe('1.1 1.4 h')
+    expect(endless!.after!).toBeGreaterThanOrEqual(lopsided!.after! - 1.5)
     // sorted by the likely time, whatever the ranges: the longest wait first, as numbers go
     await $('(//main//table)[1]//thead//th//button[contains(., "Time left")]').click()
     await settled()
     expect(await names()).toEqual(['3.iso', '1.iso', '4.iso', '2.iso', '5.iso'])
 
-    // the first is the one whose details show: there, there's room for the likely figure too
+    // the first is the one whose details show, where it's said the same way
     expect(await heading()).toBe('1.iso')
-    expect(await text()).toMatch(/4 – 9 min\s+likely 5 min/)
-    for (const size of SIZES) {
-      await viewport(size)
-      expect(await layoutProblems('main')).toEqual([])
-    }
-    expect(await trouble()).toEqual({ errors: [], unknown: [] })
-  })
-})
-
-describe('how the forecast of the finish has gone', () => {
-  it('is drawn in the details once there are forecasts to join, with the range now by the clock', async () => {
-    const says = (time_left: TimeLeft) =>
-      browser.execute((time_left) => void ((window.__backend.state.torrents[0] as { time_left: unknown }).time_left = time_left), time_left)
-    await open(state({ torrents: [downloading(1, 'film.mkv', { time_left: { likely: 3600, soonest: 1800, latest: 9000 } })] }))
-    // one forecast is a point, and nothing to draw
-    await expect($('[data-forecast]')).not.toExist()
-    for (const next of [
-      { likely: 3900, soonest: 3000, latest: 6000 },
-      { likely: 3800, soonest: 3400, latest: 4400 },
-    ]) {
-      await says(next)
-      await browser.pause(5200)
-    }
-    await $('[data-forecast] svg').waitForDisplayed({ timeout: 6000 })
-    // the band and the line through it, and the two ends of the range as times of day
-    expect(await $$('[data-forecast] svg path').length).toBe(2)
-    const labels = await $$('[data-forecast] svg text').map((label) => label.getText())
-    expect(labels).toHaveLength(2)
-    for (const label of labels) expect(label).toMatch(/^\d\d:\d\d/)
-    // narrowing: the band is taller where it starts than where it has got to
-    const band = await $('[data-forecast] svg path:first-of-type').getAttribute('d')
-    const ys = (band ?? '').slice(1, -1).split('L').map((point) => Number(point.split(',')[1]))
-    const [first, last] = [ys[ys.length - 1] - ys[0], ys[ys.length / 2] - ys[ys.length / 2 - 1]]
-    expect(first).toBeGreaterThan(last * 2)
+    expect(await $('main dl [data-whisker]').getText()).toMatch(/^4\s*5\s*9\s*min$/)
     for (const size of SIZES) {
       await viewport(size)
       expect(await layoutProblems('main')).toEqual([])

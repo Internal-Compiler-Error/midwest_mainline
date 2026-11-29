@@ -41,7 +41,7 @@
 
   /** How a range of time left reads; alone on a line it has room to say more than in a cell. */
   export const TIME_LEFT_MEANS =
-    'When it would be done. A range is where the finish falls about 4 times in 5, going by how steady the download has been; ≥ is for one that stalls too much to say when at the latest.'
+    'When it would be done: the likely time, with an error bar out to the soonest and the latest, between which the finish falls about 4 times in 5, going by how steady the download has been. A bar with no end on the right is a download that stalls too much to say when at the latest.'
 </script>
 
 <script lang="ts">
@@ -54,9 +54,10 @@
   import * as Dialog from '$lib/components/ui/dialog'
   import { isMagnetUri, sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
-  import { REVEAL, humanBytes, percent, rate, wait, waitRange } from './format'
+  import { REVEAL, humanBytes, percent, rate } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
+  import Whisker from './Whisker.svelte'
 
   let {
     torrents,
@@ -116,7 +117,7 @@
     { key: 'size', label: 'Size', width: 90, right: true, class: 'text-muted-foreground', value: size },
     { key: 'down', label: 'Down', width: 105, right: true, title: 'how fast it is arriving', value: down },
     { key: 'up', label: 'Up', width: 105, right: true, title: 'how fast it is being shared', class: 'text-muted-foreground', value: up },
-    { key: 'left', label: 'Time left', width: 100, right: true, title: TIME_LEFT_MEANS, value: (t) => timeLeft(t)?.likely ?? null },
+    { key: 'left', label: 'Time left', width: 130, right: true, title: TIME_LEFT_MEANS, value: (t) => timeLeft(t)?.likely ?? null },
   ]
 </script>
 
@@ -151,7 +152,8 @@
       {#if bps !== null}<Num value={bps} format={rate} />{/if}
     {:else}
       {@const left = timeLeft(t)}
-      {#if left}<span title="most likely {wait(left.likely)}">{waitRange(left.soonest, left.latest)}</span>{/if}
+      <!-- the likely time, and how far to trust it: the whiskers draw in as the forecast does -->
+      {#if left}<span title={TIME_LEFT_MEANS}><Whisker {left} /></span>{/if}
     {/if}
   {/snippet}
   {#snippet menu(t, group)}

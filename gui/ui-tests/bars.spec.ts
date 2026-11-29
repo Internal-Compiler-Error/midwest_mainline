@@ -30,12 +30,12 @@ describe('the torrents in a narrow window', () => {
     expect(narrow.scrolls).toBe(false)
     expect(narrow.name).toBeGreaterThanOrEqual(120)
     // the others are as wide as they ask to be
-    expect(narrow.figures).toEqual([80, 130, 90, 105, 105, 100])
+    expect(narrow.figures).toEqual([80, 130, 90, 105, 105, 130])
 
     // narrower than the name can give way to, and only then, it scrolls
     await viewport([600, 600])
     const narrowest = await fit()
-    expect(narrowest).toEqual({ scrolls: true, name: 120, figures: [80, 130, 90, 105, 105, 100] })
+    expect(narrowest).toEqual({ scrolls: true, name: 120, figures: [80, 130, 90, 105, 105, 130] })
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 })

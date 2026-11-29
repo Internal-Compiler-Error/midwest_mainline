@@ -53,14 +53,20 @@ export function wait(secs: number): string {
  * "≥ 2 h" when no later end can be named. Two figures at most each end: a range that's wide
  * is not known to the minute, and shouldn't read as if it were. */
 export function waitRange(soonest: number, latest: number | null): string {
-  const [scale, unit] = WAITS.find(([scale]) => (latest ?? soonest) >= scale) ?? WAITS[WAITS.length - 1]
+  const { soonest: from, latest: to, unit } = waitParts(soonest, soonest, latest)
+  if (to === null) return `≥ ${from} ${unit}`
+  return from === to ? `${to} ${unit}` : `${from} – ${to} ${unit}`
+}
+
+/** The figures of a forecast wait, all in the one unit its later end takes, for showing them
+ * about a bar with the unit said once. */
+export function waitParts(soonest: number, likely: number, latest: number | null): { soonest: string; likely: string; latest: string | null; unit: string } {
+  const [scale, unit] = WAITS.find(([scale]) => (latest ?? Math.max(soonest, likely)) >= scale) ?? WAITS[WAITS.length - 1]
   const count = (secs: number) => {
     const v = Math.max(secs, 0) / scale
     return scale === 1 ? String(Math.ceil(v)) : v < 10 ? String(Number(v.toFixed(1))) : String(Math.round(v))
   }
-  if (latest === null) return `≥ ${count(soonest)} ${unit}`
-  const [from, to] = [count(soonest), count(latest)]
-  return from === to ? `${to} ${unit}` : `${from} – ${to} ${unit}`
+  return { soonest: count(soonest), likely: count(likely), latest: latest === null ? null : count(latest), unit }
 }
 
 const WAITS: [number, string][] = [

@@ -14,7 +14,7 @@
   import { Label } from '$lib/components/ui/label'
   import * as Tabs from '$lib/components/ui/tabs'
   import { isFeedUri, isKnown, isMagnetUri, sourceName, type FilePriority, type TorrentRow } from './api'
-  import { REVEAL, humanBytes, rate, wait, waitRange } from './format'
+  import { REVEAL, humanBytes, rate, wait } from './format'
   import FileTree from './FileTree.svelte'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
@@ -27,15 +27,13 @@
   import { TIME_LEFT_MEANS, progressOf, stateOf, timeLeft } from './TorrentList.svelte'
   import TrackerTable from './TrackerTable.svelte'
   import type { PieceMap } from './bus.svelte'
-  import ForecastChart from './Forecast.svelte'
-  import type { Forecast } from './forecasts.svelte'
   import PieceBar from './PieceBar.svelte'
+  import Whisker from './Whisker.svelte'
   import Skeleton from './Skeleton.svelte'
 
   let {
     torrent,
     pieces,
-    forecast = [],
     onselectfiles,
     onpriorities,
     onsequential,
@@ -53,8 +51,6 @@
     torrent: TorrentRow
     /** which of its pieces are here, once the session has said (it does when a torrent runs) */
     pieces?: PieceMap
-    /** the forecasts made of when it ends, oldest first, while it downloads */
-    forecast?: Forecast[]
     /** which of the peers and trackers tables shows */
     tab?: 'peers' | 'trackers'
     onselectfiles: (selected: boolean[]) => Promise<void>
@@ -215,14 +211,7 @@
         </div>
         <div>
           {@render figure('Time left')}
-          <dd title={TIME_LEFT_MEANS}>
-            {#if left === null}
-              Unknown
-            {:else}
-              {waitRange(left.soonest, left.latest)}
-              {#if left.latest !== left.soonest}<span class="text-muted-foreground">likely {waitRange(left.likely, left.likely)}</span>{/if}
-            {/if}
-          </dd>
+          <dd title={TIME_LEFT_MEANS}>{#if left === null}Unknown{:else}<Whisker {left} />{/if}</dd>
         </div>
       {/if}
       <div>
@@ -255,14 +244,6 @@
         <dd><Num value={torrent.wasted} format={humanBytes} /></dd>
       </div>
     </dl>
-
-    <!-- once there are two forecasts to join -->
-    {#if torrent.kind === 'downloading' && !torrent.completed && forecast.length > 1}
-      <div>
-        <div class="mb-1 text-xs text-muted-foreground" title={TIME_LEFT_MEANS}>When it will be done, as that has been forecast so far</div>
-        <ForecastChart points={forecast} />
-      </div>
-    {/if}
 
     {#if torrent.feed}
       <div
