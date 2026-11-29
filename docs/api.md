@@ -83,9 +83,17 @@ there:
 
 Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `priority`, `pad`),
 `total_size`, `downloaded`, `wasted`, `uploaded`, `left`, `verified_pieces`, `total_pieces`,
-`completed`, `download_bps`, `upload_bps`, `peers`, `sequential`, `super_seed`, `trackers` and
+`completed`, `download_bps`, `upload_bps`, `time_left`, `peers`, `sequential`, `super_seed`, `trackers` and
 `feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
 they are never on disk; leave them out of what you show, but keep them in `selected` lists.
+
+`time_left` is when a download would be done, in seconds from now: `{"likely": 310, "soonest":
+240, "latest": 450}`. The finish falls between `soonest` and `latest` about four times in five,
+going by how well the download's speed over one stretch has foretold the next, for stretches
+about as long as what remains. In the first seconds, before there's history to judge by, all
+three are what's left at the speed now. `latest` is null for a download that stalls too much to
+name one, and the whole of it is null when the torrent is complete, isn't running, or nothing
+is arriving.
 
 ```sh
 curl -s -H "$AUTH" $API/torrents | jq '.[] | {id, kind, name, completed}'

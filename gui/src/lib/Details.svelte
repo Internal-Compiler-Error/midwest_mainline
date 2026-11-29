@@ -14,7 +14,7 @@
   import { Label } from '$lib/components/ui/label'
   import * as Tabs from '$lib/components/ui/tabs'
   import { isFeedUri, isKnown, isMagnetUri, sourceName, type FilePriority, type TorrentRow } from './api'
-  import { REVEAL, humanBytes, rate, wait } from './format'
+  import { REVEAL, humanBytes, rate, wait, waitRange } from './format'
   import FileTree from './FileTree.svelte'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
@@ -24,7 +24,7 @@
   import MiddleTruncate from './MiddleTruncate.svelte'
   import { tuck } from './motion'
   import Panes from './Panes.svelte'
-  import { progressOf, stateOf, timeLeft } from './TorrentList.svelte'
+  import { TIME_LEFT_MEANS, progressOf, stateOf, timeLeft } from './TorrentList.svelte'
   import TrackerTable from './TrackerTable.svelte'
   import type { PieceMap } from './bus.svelte'
   import PieceBar from './PieceBar.svelte'
@@ -210,7 +210,14 @@
         </div>
         <div>
           {@render figure('Time left')}
-          <dd>{left === null ? 'Unknown' : wait(left)}</dd>
+          <dd title={TIME_LEFT_MEANS}>
+            {#if left === null}
+              Unknown
+            {:else}
+              {waitRange(left.soonest, left.latest)}
+              {#if left.latest !== left.soonest}<span class="text-muted-foreground">likely {wait(left.likely)}</span>{/if}
+            {/if}
+          </dd>
         </div>
       {/if}
       <div>

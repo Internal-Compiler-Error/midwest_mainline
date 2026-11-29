@@ -87,7 +87,7 @@ export function tracker(url: string, over: Partial<Tracker> = {}): Tracker {
 }
 
 export function downloading(id: number, name: string, over: Partial<Running> = {}): Running {
-  return {
+  const row: Running = {
     id,
     kind: 'downloading',
     info_hash: id.toString(16).padStart(40, '0'),
@@ -110,6 +110,13 @@ export function downloading(id: number, name: string, over: Partial<Running> = {
     private: false,
     trackers: [],
     feed: null,
+    time_left: null,
     ...over,
   }
+  // as the session has it before there's history for a range: what's left at the speed now
+  if (!('time_left' in over) && !row.completed && row.download_bps > 0) {
+    const likely = row.left / row.download_bps
+    row.time_left = { likely, soonest: likely, latest: likely }
+  }
+  return row
 }

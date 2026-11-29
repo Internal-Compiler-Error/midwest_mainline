@@ -49,6 +49,27 @@ export function wait(secs: number): string {
   return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`
 }
 
+/** A wait that's known as a range, in the one unit its later end takes: "4 – 9 min", "50 s",
+ * "≥ 2 h" when no later end can be named. Two figures at most each end: a range that's wide
+ * is not known to the minute, and shouldn't read as if it were. */
+export function waitRange(soonest: number, latest: number | null): string {
+  const [scale, unit] = WAITS.find(([scale]) => (latest ?? soonest) >= scale) ?? WAITS[WAITS.length - 1]
+  const count = (secs: number) => {
+    const v = Math.max(secs, 0) / scale
+    return scale === 1 ? String(Math.ceil(v)) : v < 10 ? String(Number(v.toFixed(1))) : String(Math.round(v))
+  }
+  if (latest === null) return `≥ ${count(soonest)} ${unit}`
+  const [from, to] = [count(soonest), count(latest)]
+  return from === to ? `${to} ${unit}` : `${from} – ${to} ${unit}`
+}
+
+const WAITS: [number, string][] = [
+  [86400, 'd'],
+  [3600, 'h'],
+  [60, 'min'],
+  [1, 's'],
+]
+
 /** Wall-clock time of a unix-milliseconds instant, 24-hour, optionally to the millisecond. */
 export function timeOfDay(ms: number, millis = false): string {
   const time = new Date(ms).toLocaleTimeString(undefined, { hour12: false })

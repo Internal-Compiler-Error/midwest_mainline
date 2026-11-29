@@ -8,6 +8,7 @@ pub mod config;
 pub mod control;
 mod defs;
 pub mod dht;
+pub mod eta;
 pub mod events;
 pub mod external;
 pub mod feed;

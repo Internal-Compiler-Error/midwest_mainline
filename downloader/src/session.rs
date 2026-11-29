@@ -12,6 +12,7 @@ use crate::blocklist::{Blocklist, BlocklistStatus};
 use crate::config::{Settings, SettingsWatch};
 use crate::defs::Identity;
 use crate::dht::{Dht, DhtWatch};
+use crate::eta::{Pace, TimeLeft};
 use crate::events::{Event, EventBus, Events};
 use crate::feed::{Feed, FeedKey, Found};
 use crate::net::{InterfaceStatus, Net};
@@ -150,6 +151,9 @@ pub struct Progress {
     pub completed: bool,
     pub download_bps: f64,
     pub upload_bps: f64,
+    /// when it would be done, as a range (see `eta`); None when it's complete, not running,
+    /// or nothing is arriving
+    pub time_left: Option<TimeLeft>,
     /// The connected peers. Of a paused torrent, the ones it had when it stopped, as they
     /// were then and with nothing moving; after a restart only their addresses are known.
     pub peers: Vec<PeerInfo>,
@@ -1706,6 +1710,7 @@ impl Shown {
             completed: stats.completed,
             download_bps: rates.download_bps,
             upload_bps: rates.upload_bps,
+            time_left: None,
             peers: vec![],
             sequential: modes.sequential,
             super_seed: modes.super_seed,
@@ -1821,6 +1826,8 @@ struct Entry {
     trackers: watch::Receiver<Vec<String>>,
     commands: mpsc::UnboundedSender<Command>,
     rates: Rates,
+    /// how the download has gone lately, for `Progress::time_left`
+    pace: Pace,
     /// per-peer rate samples, dropped for peers that went away
     peer_rates: HashMap<std::net::SocketAddr, Rates>,
 }
@@ -2536,6 +2543,7 @@ impl Session {
                 trackers: trackers_rx,
                 commands: commands_tx,
                 rates: Rates::new(),
+                pace: Pace::new(),
                 peer_rates: HashMap::new(),
             },
         );
@@ -2721,7 +2729,9 @@ impl Entry {
             } => {
                 let stats = stats.borrow().clone();
                 self.rates.update(stats.downloaded, stats.uploaded);
+                self.pace.record(stats.left as u64);
                 let mut progress = shown.progress(&stats, &self.rates);
+                progress.time_left = self.pace.time_left(stats.left as u64, self.rates.download_bps);
                 progress.peers = self.peers(&peers.borrow());
                 progress.trackers = trackers.borrow().iter().map(tracker_info).collect();
                 TorrentState::Downloading(progress)
@@ -2745,6 +2755,7 @@ impl Entry {
     /// The progress of a torrent that isn't running, which moves nothing.
     fn idle(&mut self, shown: &Shown, stats: &TorrentSwarmStats) -> Progress {
         self.rates = Rates::new();
+        self.pace = Pace::new();
         self.peer_rates.clear();
         shown.progress(stats, &self.rates)
     }
@@ -3117,6 +3128,7 @@ mod test {
             completed: false,
             download_bps: 0.0,
             upload_bps: 0.0,
+            time_left: None,
             peers: vec![],
             sequential: false,
             super_seed: false,

@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import { fraction } from './format'
+  import type { TimeLeft } from './api'
   import { isKnown, type TorrentRow } from './api'
 
   /** What a torrent is doing, in the words of someone waiting for a download. */
@@ -33,10 +34,14 @@
     return t.kind === 'moving' && t.total_bytes > 0 ? fraction(t.moved_bytes, t.total_bytes) : null
   }
 
-  /** Seconds until it's all here at the rate it's coming, null when nothing says. */
-  export function timeLeft(t: TorrentRow): number | null {
-    return t.kind === 'downloading' && !t.completed && t.download_bps > 0 ? t.left / t.download_bps : null
+  /** When it would all be here, null when nothing says. */
+  export function timeLeft(t: TorrentRow): TimeLeft | null {
+    return t.kind === 'downloading' && !t.completed ? t.time_left : null
   }
+
+  /** How a range of time left reads; alone on a line it has room to say more than in a cell. */
+  export const TIME_LEFT_MEANS =
+    'When it would be done. A range is where the finish falls about 4 times in 5, going by how steady the download has been; ≥ is for one that stalls too much to say when at the latest.'
 </script>
 
 <script lang="ts">
@@ -49,7 +54,7 @@
   import * as Dialog from '$lib/components/ui/dialog'
   import { isMagnetUri, sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
-  import { REVEAL, humanBytes, percent, rate, wait } from './format'
+  import { REVEAL, humanBytes, percent, rate, wait, waitRange } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
 
@@ -111,7 +116,7 @@
     { key: 'size', label: 'Size', width: 90, right: true, class: 'text-muted-foreground', value: size },
     { key: 'down', label: 'Down', width: 105, right: true, title: 'how fast it is arriving', value: down },
     { key: 'up', label: 'Up', width: 105, right: true, title: 'how fast it is being shared', class: 'text-muted-foreground', value: up },
-    { key: 'left', label: 'Time left', width: 100, right: true, title: 'at the speed it is arriving now', value: timeLeft },
+    { key: 'left', label: 'Time left', width: 100, right: true, title: TIME_LEFT_MEANS, value: (t) => timeLeft(t)?.likely ?? null },
   ]
 </script>
 
@@ -145,8 +150,8 @@
       {@const bps = up(t)}
       {#if bps !== null}<Num value={bps} format={rate} />{/if}
     {:else}
-      {@const secs = timeLeft(t)}
-      {#if secs !== null}{wait(secs)}{/if}
+      {@const left = timeLeft(t)}
+      {#if left}<span title="most likely {wait(left.likely)}">{waitRange(left.soonest, left.latest)}</span>{/if}
     {/if}
   {/snippet}
   {#snippet menu(t, group)}

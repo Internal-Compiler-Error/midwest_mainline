@@ -2,7 +2,7 @@
 // below. The client's own diagnostics (charts, log) are a view of their own, shown in place
 // of the torrents when asked for and never over them (MID-20).
 import { SIZES, layoutProblems } from '../e2e/app'
-import type { TorrentRow } from '../src/lib/api'
+import type { TimeLeft, TorrentRow } from '../src/lib/api'
 import { calls, open, reload, settled, trouble, viewport } from './backend'
 import { downloading, peer, state, status, tracker } from './fixtures'
 
@@ -28,6 +28,39 @@ const heading = async () => {
   await settled()
   return $('main h2').getText()
 }
+
+describe('the time a download has left', () => {
+  it('is a range where there is one to give, in one unit, and says so when no end can be named', async () => {
+    const left = (id: number, time_left: TimeLeft | null) => downloading(id, `${id}.iso`, { time_left })
+    await open(
+      state({
+        torrents: [
+          left(1, { likely: 300, soonest: 240, latest: 540 }),
+          left(2, { likely: 40, soonest: 40, latest: 40 }),
+          left(3, { likely: 5000, soonest: 4000, latest: null }),
+          left(4, { likely: 50, soonest: 45, latest: 200 }),
+          left(5, null),
+        ],
+      }),
+    )
+    const cells = () => $$('(//main//table)[1]//tbody/tr/td[7]').map((cell) => cell.getText())
+    await browser.waitUntil(async () => (await cells()).length === 5)
+    expect(await cells()).toEqual(['4 – 9 min', '40 s', '≥ 1.1 h', '0.8 – 3.3 min', ''])
+    // sorted by the likely time, whatever the ranges: the longest wait first, as numbers go
+    await $('(//main//table)[1]//thead//th//button[contains(., "Time left")]').click()
+    await settled()
+    expect(await names()).toEqual(['3.iso', '1.iso', '4.iso', '2.iso', '5.iso'])
+
+    // the first is the one whose details show: there, there's room for the likely figure too
+    expect(await heading()).toBe('1.iso')
+    expect(await text()).toMatch(/4 – 9 min\s+likely 5 min/)
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
 
 describe('the default view', () => {
   it("shows a download's essentials and none of the diagnostics, at every window size", async () => {

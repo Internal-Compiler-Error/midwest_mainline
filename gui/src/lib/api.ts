@@ -20,6 +20,8 @@ export interface Progress {
   completed: boolean
   download_bps: number
   upload_bps: number
+  /** when it would be done; null when it's complete, not running, or nothing is arriving */
+  time_left: TimeLeft | null
   /** the connected peers; of a paused torrent, the ones it had when it stopped (after a
    * restart, with nothing known of them but the address) */
   peers: Peer[]
@@ -75,6 +77,16 @@ export interface TorrentFile {
   priority: FilePriority
   /** BEP 47 padding: never on disk, not listed */
   pad: boolean
+}
+
+/** When a download would be done, in seconds from now. The finish falls between `soonest`
+ * and `latest` about four times in five, going by how well the download's speed over one
+ * stretch has foretold the next. Both are `likely` while there's too little history to say;
+ * `latest` is null for a download that stalls too much to name one. */
+export interface TimeLeft {
+  likely: number
+  soonest: number
+  latest: number | null
 }
 
 export interface Peer {
