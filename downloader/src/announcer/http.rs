@@ -315,7 +315,7 @@ mod test {
     #[test]
     fn announce_url_joins_an_existing_query() {
         let params = format!(
-            "info_hash=%20%FF{}&peer_id={}&port=6881&uploaded=1&downloaded=2&left=3&compact=1&numwant=200&key=00C0FFEE",
+            "info_hash=%20%FF{}&peer_id={}&port=6881&uploaded=1&downloaded=2&left=3&compact=1&numwant=2000&key=00C0FFEE",
             "a".repeat(18),
             "-".repeat(20)
         );

@@ -15,8 +15,11 @@ use tracing::{Instrument, debug, info, warn};
 use url::Url;
 
 /// Peers asked of a tracker per announce. Left out, some trackers (Ubuntu's among them) hand
-/// out a single peer; 200 is what libtorrent asks for, and peers are cheap to have on hand.
-pub(super) const NUMWANT: u32 = 200;
+/// out a single peer. libtorrent asks for 200; this is ten times that, and a tracker
+/// gives what it will: the scheduler finds the good peers among many, so the more known the
+/// better. 2000 compact IPv6 peers are 36 kB, well inside `TRACKER_RESPONSE_MAX` and one
+/// UDP datagram.
+pub(super) const NUMWANT: u32 = 2000;
 
 /// The least time between scrapes of one tracker for one torrent; they only run when an
 /// announce left the swarm's counts unsaid, and the completed count changes slowly.
