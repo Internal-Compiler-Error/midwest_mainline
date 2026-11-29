@@ -502,6 +502,9 @@ enum Switch {
 enum Command {
     Act(Action),
     Set(Switch),
+    /// Carries nothing out: the task answers it as it comes to it, which tells whoever holds
+    /// the other end that every command sent before it has been carried out.
+    Mark(tokio::sync::oneshot::Sender<()>),
 }
 
 /// A torrent's task's side of the user: the commands its entry sends, the switches they
@@ -531,11 +534,16 @@ impl Controls {
     /// The next action. A switch that comes first is recorded, and passed on to the swarm
     /// `running` names, if any; that returns `None`, for a caller that shows the switches.
     async fn next(&mut self, running: Option<(&BtClient, &InfoHash)>) -> Option<Action> {
-        match self.recv().await {
-            Command::Act(action) => Some(action),
-            Command::Set(switch) => {
-                self.set(switch, running);
-                None
+        loop {
+            match self.recv().await {
+                Command::Act(action) => return Some(action),
+                Command::Set(switch) => {
+                    self.set(switch, running);
+                    return None;
+                }
+                Command::Mark(reached) => {
+                    let _ = reached.send(());
+                }
             }
         }
     }
@@ -857,6 +865,9 @@ impl TorrentTask {
                         self.controls.label(&switch);
                         switched.push(switch);
                     }
+                    Command::Mark(reached) => {
+                        let _ = reached.send(());
+                    }
                     Command::Act(Action::Move { reply, .. }) => {
                         refuse_move(reply, "It can be moved once its files are known.")
                     }
@@ -905,6 +916,9 @@ impl TorrentTask {
                     }
                     Command::Act(Action::Move { reply, .. }) => {
                         refuse_move(reply, "Nothing is on disk yet; where it goes is chosen as it starts.")
+                    }
+                    Command::Mark(reached) => {
+                        let _ = reached.send(());
                     }
                     Command::Act(_) => {}
                 }
@@ -2569,17 +2583,35 @@ impl Session {
 
     /// Deletes a category: out of the settings, and every torrent in it is in none from
     /// then on. Their files stay where they are.
-    pub fn remove_category(&mut self, name: &str) -> anyhow::Result<()> {
+    ///
+    /// The settings have it gone at once. The torrents are taken out of it by their own
+    /// tasks, a moment later: the returned future is done once they all have, and `labels`
+    /// and `categories` say so. It needs no runtime of its own, and isn't to be waited on
+    /// with the session locked.
+    pub fn remove_category(&mut self, name: &str) -> anyhow::Result<impl Future<Output = ()> + Send + 'static + use<>> {
         let mut settings = self.settings();
         if settings.categories.remove(name).is_some() {
             self.update_settings(settings)?;
         }
-        for entry in self.torrents.values() {
-            let _ = entry
-                .commands
-                .send(Command::Set(Switch::DropCategory(name.to_string())));
-        }
-        Ok(())
+        // a task waiting for the answer this gives reads no commands until it has it
+        self.take_in();
+        let marks: Vec<_> = self
+            .torrents
+            .values()
+            .filter_map(|entry| {
+                let (mark, reached) = tokio::sync::oneshot::channel();
+                let drop = Command::Set(Switch::DropCategory(name.to_string()));
+                entry.commands.send(drop).ok()?;
+                entry.commands.send(Command::Mark(mark)).ok()?;
+                Some(reached)
+            })
+            .collect();
+        Ok(async move {
+            for reached in marks {
+                // an error is a task that went away, its torrent with it
+                let _ = reached.await;
+            }
+        })
     }
 
     /// Adds a tracker to a torrent's list. A running torrent announces to it at once, and
@@ -4747,11 +4779,15 @@ mod test {
             "saved with the settings"
         );
 
-        session.remove_category("Films").unwrap();
+        futures::executor::block_on(session.remove_category("Films").unwrap());
         labels.category = None;
-        labels_saved(&path, &labels);
-        assert_eq!(session.labels(ids[0]), Some(labels));
+        assert_eq!(
+            session.labels(ids[0]),
+            Some(labels.clone()),
+            "by the time it says it's done"
+        );
         assert_eq!(session.categories().len(), 1);
+        labels_saved(&path, &labels);
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }

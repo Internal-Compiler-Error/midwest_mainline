@@ -34,8 +34,9 @@ later, changing a category's folder and deleting a category move nothing: a move
 as a move (`move_to`).
 
 **Deleting a category is an operation of its own** (`remove_category`): out of the settings,
-and off every torrent in the session. Taking the entry out of the settings by hand only
-forgets its folder.
+and off every torrent in the session. It is done once every torrent is out of the category,
+so a list of the categories asked for next no longer has it. Taking the entry out of the
+settings by hand only forgets its folder.
 
 **Tags have no table at all.** A tag exists while a torrent has it.
 

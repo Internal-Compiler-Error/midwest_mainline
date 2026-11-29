@@ -703,7 +703,7 @@ async fn define_category(control: Ctl, Path(name): Path<String>, body: Bytes) ->
 }
 
 async fn remove_category(control: Ctl, Path(name): Path<String>) -> Reply<Response> {
-    with(control, move |c| {
+    let removed = with(control, move |c| {
         if !c.categories().iter().any(|category| category.name == name) {
             return Err(ApiError::new(StatusCode::NOT_FOUND, format!("no category {name}")));
         }
@@ -711,6 +711,8 @@ async fn remove_category(control: Ctl, Path(name): Path<String>) -> Reply<Respon
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
     })
     .await??;
+    // answered once no torrent is in it, so a list asked for next doesn't have it still
+    removed.await;
     Ok(done())
 }
 
