@@ -1,0 +1,145 @@
+name: Nightly
+
+# The app, built from main and published as the one rolling `nightly` pre-release. Nothing here
+# is signed with an Apple certificate: the Mac app carries an ad-hoc signature, which runs but
+# has to be let past Gatekeeper once by hand (the release notes below say how).
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
+      date: ${{ steps.plan.outputs.date }}
+    steps:
+    - uses: actions/checkout@v7
+    - id: plan
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # a scheduled run with nothing new since the last nightly has nothing to build
+        last=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+        if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$last" = "$GITHUB_SHA" ]; then
+          echo "build=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "build=true" >> "$GITHUB_OUTPUT"
+        fi
+        base=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+        [ -n "$base" ]
+        date=$(date -u +%Y%m%d)
+        echo "date=$date" >> "$GITHUB_OUTPUT"
+        echo "version=$base-nightly.$date" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: macos-latest
+          name: macos-aarch64
+          bundles: dmg
+        - os: macos-15-intel
+          name: macos-x86_64
+          bundles: dmg
+        # the oldest Ubuntu there is a runner for, so the binary asks for no newer a glibc
+        - os: ubuntu-22.04
+          name: linux-x86_64
+          bundles: appimage,deb,rpm
+    runs-on: ${{ matrix.os }}
+    env:
+      # "-" is the ad-hoc identity
+      APPLE_SIGNING_IDENTITY: "-"
+    steps:
+    - uses: actions/checkout@v7
+    - name: System packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential file libwebkit2gtk-4.1-dev libgtk-3-dev \
+          libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+    # RUSTFLAGS replaces the rustflags in .cargo/config.toml, which link with mold: a
+    # developer's convenience this build can do without
+    - name: Link with the system linker
+      if: runner.os == 'Linux'
+      run: |
+        echo "RUSTFLAGS=--cfg tokio_unstable" >> "$GITHUB_ENV"
+        echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc" >> "$GITHUB_ENV"
+    - run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+    - uses: pnpm/action-setup@v6
+      with:
+        version: 11
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 26
+        cache: pnpm
+        cache-dependency-path: gui/pnpm-lock.yaml
+    - name: Build
+      working-directory: gui
+      env:
+        VERSION: ${{ needs.plan.outputs.version }}
+      run: |
+        pnpm install --frozen-lockfile
+        pnpm tauri build --bundles ${{ matrix.bundles }} --config "{\"version\":\"$VERSION\"}"
+    - name: Collect
+      run: |
+        mkdir out
+        bundle=target/release/bundle
+        if [ "$RUNNER_OS" = macOS ]; then
+          cp $bundle/dmg/*.dmg "out/Baikor-nightly-${{ matrix.name }}.dmg"
+        else
+          cp $bundle/appimage/*.AppImage "out/Baikor-nightly-${{ matrix.name }}.AppImage"
+          cp $bundle/deb/*.deb "out/Baikor-nightly-${{ matrix.name }}.deb"
+          cp $bundle/rpm/*.rpm "out/Baikor-nightly-${{ matrix.name }}.rpm"
+          # the bare executable: it wants WebKitGTK 4.1 and GTK 3 from the system
+          cp target/release/downloader-gui "out/baikor-nightly-${{ matrix.name }}"
+        fi
+    - uses: actions/upload-artifact@v7
+      with:
+        name: ${{ matrix.name }}
+        path: out/*
+        if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v8
+      with:
+        path: out
+        merge-multiple: true
+    - name: Replace the nightly release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ needs.plan.outputs.version }}
+      run: |
+        cp gui/src-tauri/FONT-AND-THEME-LICENCES.txt out/
+        cat > notes.md <<EOF
+        Built from $GITHUB_SHA. Features are still in flux; expect things to change and break.
+
+        **macOS** (\`.dmg\`): the app isn't notarized, so the first time it is opened macOS refuses. Open it once, dismiss the warning, then allow it under System Settings → Privacy & Security → Open Anyway. Or, in a terminal: \`xattr -dr com.apple.quarantine /Applications/Baikor.app\`.
+
+        **Linux**: the \`.deb\` and \`.rpm\` install like any package, bring in WebKitGTK, and register the app for magnet links and \`.torrent\` files. The \`.AppImage\` is one file that carries what it needs: \`chmod +x\` it and run it. The bare \`baikor-nightly-linux-x86_64\` is the executable alone, for a system that already has WebKitGTK 4.1 and GTK 3.
+
+        **Nix**, on either: \`nix run github:$GITHUB_REPOSITORY\`.
+        EOF
+        gh release delete nightly --cleanup-tag --yes || true
+        gh release create nightly out/* --prerelease --target "$GITHUB_SHA" \
+          --title "Nightly $VERSION" --notes-file notes.md
