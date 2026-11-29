@@ -124,9 +124,11 @@
   <span class="flex w-6 shrink-0 justify-center">
     {#if value !== undefined}
       {@const Mark = MARKS[value]}
+      <!-- clipped: macOS 15's WebKit lays the select's text out as wide as its longest option,
+           whatever size the select itself is given, and that reaches past the end of the row -->
       <span
         class={[
-          'relative flex size-5 items-center justify-center rounded-sm hover:bg-muted has-focus-visible:ring-2 has-focus-visible:ring-ring/50',
+          'relative flex size-5 items-center overflow-hidden justify-center rounded-sm hover:bg-muted has-focus-visible:ring-2 has-focus-visible:ring-ring/50',
           value === 'high' ? 'text-foreground' : value === 'normal' ? 'text-muted-foreground/50' : 'text-muted-foreground',
         ]}
       >

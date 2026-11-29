@@ -44,12 +44,14 @@ describe('adding a torrent', () => {
     const show = longShow()
     await invoke('add_torrent_asking', { source: show.path, root: downloads() })
     await dialogOpen()
-    const all = $('#add-all')
+    // looked up at each use: a `$()` left un-awaited starts looking at once, and the embedded
+    // driver, with two lookups in flight, has handed one's element to the other
+    const all = () => $('#add-all')
 
     await tick(row('Season 02'))
     await expect(summary()).toHaveText(expect.stringContaining(`${show.files - show.perSeason} of ${show.files}`))
-    expect(await all.isSelected()).toBe(false)
-    expect(await all.getProperty('indeterminate')).toBe(true)
+    expect(await all().isSelected()).toBe(false)
+    expect(await all().getProperty('indeterminate')).toBe(true)
 
     // one file back within the cleared folder: the folder is neither ticked nor clear
     const episode = $('//*[@role="dialog"]//label[.//span[contains(@title, "S02E03")]]//input')
@@ -58,9 +60,9 @@ describe('adding a torrent', () => {
     await expect(summary()).toHaveText(expect.stringContaining(`${show.files - show.perSeason + 1} of ${show.files}`))
     expect(await row('Season 02').getProperty('indeterminate')).toBe(true)
 
-    await all.click()
+    await all().click()
     await expect(summary()).toHaveText(expect.stringContaining(`${show.files} of ${show.files}`))
-    await all.click()
+    await all().click()
     await expect(summary()).toHaveText(expect.stringContaining(`0 of ${show.files}`))
     await expect($('button=Download')).toBeDisabled()
   })
