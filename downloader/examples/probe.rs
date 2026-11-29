@@ -4,7 +4,7 @@ fn main() {
     let magnet = std::env::args().nth(1).unwrap();
     let secs: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(90);
     let mut session = Session::new(SessionConfig {
-        peer_id: *b"-DL0100-probe-probe.",
+        peer_id: Some(*b"-DL0100-probe-probe."),
         data_dir: data_dir(),
         settings: Settings {
             listen_port: 0,

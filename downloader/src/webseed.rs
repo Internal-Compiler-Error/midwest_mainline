@@ -33,7 +33,6 @@ use tracing::Instrument;
 fn client(net: &Net) -> reqwest::Client {
     net.http(Http::WebSeed, |builder| {
         builder
-            .user_agent(concat!("midwest_mainline/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(WEB_SEED_CONNECT_TIMEOUT)
             .read_timeout(WEB_SEED_READ_TIMEOUT)
             .pool_idle_timeout(Duration::from_secs(90))

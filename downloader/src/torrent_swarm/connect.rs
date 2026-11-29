@@ -130,6 +130,7 @@ impl TorrentSwarm {
                 self.torrent.private,
                 self.partial_seed(),
                 self.shared.id.advertised_port(),
+                &self.shared.id.client.name,
             )?;
         }
         // BEP 6: a peer that advertised Fast Extension support accepts HaveAll/HaveNone in

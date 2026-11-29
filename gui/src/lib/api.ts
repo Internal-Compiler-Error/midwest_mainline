@@ -261,6 +261,8 @@ export interface Settings {
     incoming: 'plaintext' | 'either' | 'mse'
     stream: 'plaintext' | 'prefer_plaintext' | 'prefer_rc4' | 'rc4'
   }
+  /** another client to pass for; null is this one, at whatever version is running */
+  client: ClientId | null
   /** dial and accept peers over uTP as well as TCP */
   utp: boolean
   /** ask the router to forward our ports (NAT-PMP, PCP, or UPnP) */
@@ -300,6 +302,22 @@ export interface NetworkInterface {
 export const shownAtStart = () => invoke<string[]>('shown_at_start')
 
 export const interfaces = () => invoke<NetworkInterface[]>('interfaces')
+
+/** What the client calls itself: the peer id's start and how the rest of it is made up, the
+ * extended handshake's name, and the User-Agent trackers and web seeds are sent. */
+export interface ClientId {
+  peer_id_prefix: string
+  peer_id_fill: 'bytes' | 'url_safe' | 'base36_sum'
+  name: string
+  user_agent: string
+}
+/** this client's own identity, and the ones copied from other clients, each named for the
+ * version it was taken from */
+export interface ClientIds {
+  ours: ClientId
+  presets: { label: string; client: ClientId }[]
+}
+export const clientIds = () => invoke<ClientIds>('client_ids')
 
 export const settings = () => invoke<Settings>('settings')
 /** resolves to whether a restart is needed for everything to take effect */

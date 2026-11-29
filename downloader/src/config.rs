@@ -179,6 +179,158 @@ impl From<EncryptionRepr> for Encryption {
     }
 }
 
+/// What the client calls itself where a BitTorrent client says who it is: the peer id (in the
+/// handshake and in tracker announces), `v` in the extended handshake (BEP 10), and the
+/// `User-Agent` of HTTP requests to trackers and web seeds. `Settings::client` holds one to
+/// pass for another client, the way a browser's user agent string can be changed; `PRESETS`
+/// are ones copied from real clients.
+///
+/// Only the names change. The order of announce parameters, `numwant`, the handshake's
+/// reserved bits and the extensions offered stay this client's, so a tracker that looks
+/// closely can still tell, and one that restricts clients may count this against its rules.
+/// The DHT's version tag isn't covered: no tracker sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientId {
+    /// what the peer id starts with: `-qB5310-`, `A2-1-37-0-`
+    pub peer_id_prefix: String,
+    /// how the rest of the peer id's 20 bytes are made up, new every start
+    pub peer_id_fill: PeerIdFill,
+    /// the extended handshake's `v`
+    pub name: String,
+    pub user_agent: String,
+}
+
+/// What follows a peer id's prefix. Clients differ, and a tracker can see the difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerIdFill {
+    /// any bytes at all (aria2, and this client)
+    #[default]
+    Bytes,
+    /// letters, digits and `-_.!~*()`, which need no escaping in a URL (libtorrent, so
+    /// qBittorrent and Deluge)
+    UrlSafe,
+    /// digits and lower-case letters, the last one chosen so that all of them, read as
+    /// base-36 digits, sum to a multiple of 36 (Transmission)
+    Base36Sum,
+}
+
+/// A `ClientId` copied from a real client, taken from a capture of that version's tracker
+/// announce and handshakes (2026-11-29) and not from memory or documentation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClientPreset {
+    pub label: &'static str,
+    pub client: ClientId,
+}
+
+/// The identities there are to choose from: this client's own and the ones copied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClientIds {
+    pub ours: ClientId,
+    pub presets: Vec<ClientPreset>,
+}
+
+impl ClientIds {
+    pub fn known() -> Self {
+        Self {
+            ours: ClientId::ours(),
+            presets: ClientId::presets(),
+        }
+    }
+}
+
+impl ClientId {
+    /// This client, at the version it was built as.
+    pub fn ours() -> Self {
+        Self {
+            peer_id_prefix: "-DL0100-".into(),
+            peer_id_fill: PeerIdFill::Bytes,
+            name: concat!("downloader ", env!("CARGO_PKG_VERSION")).into(),
+            user_agent: concat!("midwest_mainline/", env!("CARGO_PKG_VERSION")).into(),
+        }
+    }
+
+    pub fn presets() -> Vec<ClientPreset> {
+        let preset = |label, prefix: &str, peer_id_fill, name: &str, user_agent: &str| ClientPreset {
+            label,
+            client: ClientId {
+                peer_id_prefix: prefix.into(),
+                peer_id_fill,
+                name: name.into(),
+                user_agent: user_agent.into(),
+            },
+        };
+        vec![
+            preset(
+                "qBittorrent 5.3.1",
+                "-qB5310-",
+                PeerIdFill::UrlSafe,
+                "qBittorrent/5.3.1",
+                "qBittorrent/5.3.1",
+            ),
+            preset(
+                "Transmission 4.1.4",
+                "-TR4140-",
+                PeerIdFill::Base36Sum,
+                "Transmission 4.1.4",
+                "Transmission/4.1.4",
+            ),
+            preset(
+                "aria2 1.37.0",
+                "A2-1-37-0-",
+                PeerIdFill::Bytes,
+                "aria2/1.37.0",
+                "aria2/1.37.0",
+            ),
+        ]
+    }
+
+    /// What's wrong with it, if anything: each part has to fit where it's sent.
+    pub fn check(&self) -> Result<(), String> {
+        let printable = |s: &str| s.bytes().all(|b| (0x20..0x7f).contains(&b));
+        if self.peer_id_prefix.len() > 20 || !printable(&self.peer_id_prefix) {
+            return Err("the peer id prefix is at most 20 printable ASCII characters".into());
+        }
+        if self.name.is_empty() || self.name.len() > 64 || !printable(&self.name) {
+            return Err("the client name is 1 to 64 printable ASCII characters".into());
+        }
+        if self.user_agent.is_empty() || self.user_agent.len() > 128 || !printable(&self.user_agent) {
+            return Err("the User-Agent is 1 to 128 printable ASCII characters".into());
+        }
+        Ok(())
+    }
+
+    /// A fresh peer id: the prefix, then the fill. New every start, so peers can't track us
+    /// across sessions by it.
+    pub fn peer_id(&self) -> [u8; 20] {
+        const BASE36: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        const URL_SAFE: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.!~*()";
+        let mut id = [0u8; 20];
+        let prefix = &self.peer_id_prefix.as_bytes()[..self.peer_id_prefix.len().min(20)];
+        id[..prefix.len()].copy_from_slice(prefix);
+        let rest = &mut id[prefix.len()..];
+        let mut rng = rand::rng();
+        match self.peer_id_fill {
+            PeerIdFill::Bytes => rand::Rng::fill_bytes(&mut rng, rest),
+            PeerIdFill::UrlSafe => rest
+                .iter_mut()
+                .for_each(|b| *b = URL_SAFE[rand::random_range(0..URL_SAFE.len())]),
+            PeerIdFill::Base36Sum => {
+                let mut sum = 0;
+                if let Some((last, others)) = rest.split_last_mut() {
+                    for b in others {
+                        let digit = rand::random_range(0..36usize);
+                        sum += digit;
+                        *b = BASE36[digit];
+                    }
+                    *last = BASE36[(36 - sum % 36) % 36];
+                }
+            }
+        }
+        id
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyKind {
@@ -261,6 +413,9 @@ pub struct Settings {
     pub seed_ratio_limit: f64,
     /// whether and how connections are disguised with MSE. Next start.
     pub encryption: Encryption,
+    /// another client to pass for; `None` is this one, at whatever version is running, so an
+    /// upgrade isn't left announcing an old one. Next start.
+    pub client: Option<ClientId>,
     /// accept and dial peers over uTP as well as TCP. Next start.
     pub utp: bool,
     /// ask the router to forward our ports (NAT-PMP, PCP, or UPnP). Next start.
@@ -292,6 +447,7 @@ impl Default for Settings {
             upload_limit: 0,
             seed_ratio_limit: 0.0,
             encryption: Encryption::default(),
+            client: None,
             utp: true,
             port_mapping: true,
             max_active_downloads: 0,
@@ -311,10 +467,27 @@ impl Settings {
             || self.dht != before.dht
             || self.dht_read_only != before.dht_read_only
             || self.encryption != before.encryption
+            || self.client != before.client
             || self.utp != before.utp
             || self.port_mapping != before.port_mapping
             || self.interface != before.interface
             || self.proxy != before.proxy
+    }
+
+    /// What the client calls itself: `client` if it's set and fits where it's sent, else
+    /// this client's own.
+    pub fn client_id(&self) -> ClientId {
+        match &self.client {
+            Some(client) if client.check().is_ok() => client.clone(),
+            Some(client) => {
+                tracing::warn!(
+                    "ignoring the client identity in the settings: {}",
+                    client.check().unwrap_err()
+                );
+                ClientId::ours()
+            }
+            None => ClientId::ours(),
+        }
     }
 
     /// `max_peers_per_torrent` with 0 read as no limit
@@ -400,6 +573,74 @@ mod test {
             ..before.clone()
         };
         assert!(read_only.restart_needed(&before));
+    }
+
+    /// Each fill has the shape the client it copies was seen to send, and a fresh id every
+    /// time.
+    #[test]
+    fn peer_ids_take_the_shape_of_the_client_they_copy() {
+        for ClientPreset { label, client } in ClientId::presets() {
+            client.check().unwrap();
+            let id = client.peer_id();
+            let prefix = client.peer_id_prefix.as_bytes();
+            assert!(id.starts_with(prefix), "{label}");
+            assert_ne!(id, client.peer_id(), "{label}");
+            let rest = &id[prefix.len()..];
+            match client.peer_id_fill {
+                PeerIdFill::Bytes => {}
+                PeerIdFill::UrlSafe => assert!(
+                    rest.iter()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*()".contains(b)),
+                    "{label}"
+                ),
+                PeerIdFill::Base36Sum => {
+                    let digits = rest.iter().map(|&b| (b as char).to_digit(36).expect("base 36"));
+                    assert!(rest.iter().all(|b| !b.is_ascii_uppercase()), "{label}");
+                    assert_eq!(digits.sum::<u32>() % 36, 0, "{label}");
+                }
+            }
+        }
+        // what Transmission 4.1.4 sent, which is where the sum rule was read from
+        let sum: u32 = b"1ijfgea7dkmp".iter().map(|&b| (b as char).to_digit(36).unwrap()).sum();
+        assert_eq!(sum % 36, 0);
+
+        assert!(ClientId::ours().peer_id().starts_with(b"-DL0100-"));
+        // a prefix that is the whole id leaves nothing to fill
+        let whole = ClientId {
+            peer_id_prefix: "-XX0000-abcdefghijkl".into(),
+            peer_id_fill: PeerIdFill::Base36Sum,
+            ..ClientId::ours()
+        };
+        assert_eq!(&whole.peer_id(), b"-XX0000-abcdefghijkl");
+    }
+
+    /// A client identity that wouldn't fit where it's sent is refused, and one already in a
+    /// settings file is ignored for this client's own.
+    #[test]
+    fn a_client_identity_has_to_fit_where_it_is_sent() {
+        let with = |change: fn(&mut ClientId)| {
+            let mut client = ClientId::ours();
+            change(&mut client);
+            client
+        };
+        assert!(ClientId::ours().check().is_ok());
+        assert!(with(|c| c.peer_id_prefix = "x".repeat(21)).check().is_err());
+        assert!(with(|c| c.peer_id_prefix = "-é-".into()).check().is_err());
+        assert!(with(|c| c.name = String::new()).check().is_err());
+        assert!(with(|c| c.user_agent = "a\r\nX-Injected: 1".into()).check().is_err());
+
+        let settings = Settings {
+            client: Some(with(|c| c.user_agent = String::new())),
+            ..Settings::default()
+        };
+        assert_eq!(settings.client_id(), ClientId::ours());
+        let preset = ClientId::presets().remove(0).client;
+        let settings = Settings {
+            client: Some(preset.clone()),
+            ..Settings::default()
+        };
+        assert_eq!(settings.client_id(), preset);
+        assert!(settings.restart_needed(&Settings::default()));
     }
 
     /// The three words `encryption` used to be still load, as do its parts with some left

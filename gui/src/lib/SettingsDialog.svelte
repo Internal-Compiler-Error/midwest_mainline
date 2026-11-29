@@ -18,7 +18,7 @@
   import MiddleTruncate from './MiddleTruncate.svelte'
   import { MODES, THEMES, theme } from './theme.svelte'
   import ThemePicker from './ThemePicker.svelte'
-  import type { NetworkInterface, Proxy, Settings, ShellSettings, Status } from './api'
+  import type { ClientId, ClientIds, NetworkInterface, Proxy, Settings, ShellSettings, Status } from './api'
 
   type Obfuscation = Settings['encryption']
   const OUTGOING: Record<Obfuscation['outgoing'], string> = {
@@ -39,6 +39,16 @@
     rc4: 'RC4 only',
   }
   const DEFAULT_OBFUSCATION: Obfuscation = { outgoing: 'plaintext_first', incoming: 'either', stream: 'prefer_plaintext' }
+
+  const FILL: Record<ClientId['peer_id_fill'], string> = {
+    bytes: 'Any bytes',
+    url_safe: 'Letters, digits and -_.!~*()',
+    base36_sum: 'Digits and lower-case letters, summing to a multiple of 36',
+  }
+  const OWN = ''
+  const CUSTOM = 'custom'
+  const sameClient = (a: ClientId, b: ClientId) =>
+    a.peer_id_prefix === b.peer_id_prefix && a.peer_id_fill === b.peer_id_fill && a.name === b.name && a.user_agent === b.user_agent
 
   /** What the chosen combination costs or cuts off, most serious first; nothing for the default. */
   function consequences(o: Obfuscation): string[] {
@@ -81,6 +91,22 @@
   let draft = $state<Settings | null>(null)
   const usesMse = $derived(!!draft && (draft.encryption.outgoing !== 'plaintext' || draft.encryption.incoming !== 'plaintext'))
   const warnings = $derived(draft ? consequences(draft.encryption) : [])
+  let clients = $state<ClientIds | null>(null)
+  // which identity the fields amount to: this app's own, a client copied exactly, or neither
+  const identity = $derived.by(() => {
+    const client = draft?.client
+    if (!client) return OWN
+    return clients?.presets.find((p) => sameClient(p.client, client))?.label ?? CUSTOM
+  })
+  function identifyAs(choice: string) {
+    if (!draft) return
+    const preset = clients?.presets.find((p) => p.label === choice)
+    if (choice === OWN) draft.client = null
+    else if (preset) draft.client = { ...preset.client }
+    // custom starts from whatever is showing, to be edited from there
+    else draft.client ??= clients ? { ...clients.ours } : null
+  }
+  const identityLabel = (choice: string) => (choice === OWN ? 'Baikor (this app)' : choice === CUSTOM ? 'Custom' : choice)
   // the settings have "any port" as port 0; here it's a switch, and the field keeps the number
   // to go back to
   let anyPort = $state(false)
@@ -137,6 +163,7 @@
       error = ''
       notice = ''
       api.interfaces().then((found) => (interfaces = found))
+      api.clientIds().then((known) => (clients = known))
       api.shellSettings().then((s) => (shell = s))
       api.settings().then((s) => {
         draft = s
@@ -540,6 +567,70 @@
               </p>
             </div>
           </details>
+        </div>
+
+        <!-- like a browser's user agent string: what the client says it is, with other
+             clients' answers ready to pick, and what copying one doesn't cover said outright -->
+        <div class="col-span-2 mt-2 text-sm font-medium">Client identity</div>
+
+        <Label
+          for="identity"
+          title="What this app tells peers, trackers and web seeds it is. A copied client is named for the exact version its answers were taken from."
+          >Identify as</Label
+        >
+        <Select.Root type="single" bind:value={() => identity, identifyAs}>
+          <Select.Trigger id="identity" size="sm" class="w-full min-w-0">
+            <span class="truncate">{identityLabel(identity)}</span>
+          </Select.Trigger>
+          <Select.Content>
+            <Select.Item value={OWN} label={`${identityLabel(OWN)} (default)`} />
+            {#each clients?.presets ?? [] as preset (preset.label)}
+              <Select.Item value={preset.label} label={preset.label} />
+            {/each}
+            <Select.Item value={CUSTOM} label="Custom" />
+          </Select.Content>
+        </Select.Root>
+
+        {#if draft.client}
+          <Label for="identity-prefix" title="The first characters of the 20-byte peer id, sent in every handshake and tracker announce. Most clients use -XX1234-: two letters for the client, four for its version."
+            >Peer id starts with</Label
+          >
+          <Input id="identity-prefix" bind:value={draft.client.peer_id_prefix} maxlength={20} spellcheck={false} class="h-8 font-mono" />
+
+          <Label for="identity-fill" title="How the rest of the peer id is made up, fresh at each start. Clients differ, and a tracker can see the difference."
+            >Rest of the peer id</Label
+          >
+          <Select.Root type="single" bind:value={draft.client.peer_id_fill}>
+            <Select.Trigger id="identity-fill" size="sm" class="w-full min-w-0">
+              <span class="truncate">{FILL[draft.client.peer_id_fill]}</span>
+            </Select.Trigger>
+            <Select.Content>
+              {#each Object.entries(FILL) as [value, label] (value)}
+                <Select.Item {value} {label} />
+              {/each}
+            </Select.Content>
+          </Select.Root>
+
+          <Label for="identity-name" title="The name and version peers are told once connected (the extended handshake's v), which other clients show in their peer lists.">Name told to peers</Label>
+          <Input id="identity-name" bind:value={draft.client.name} maxlength={64} spellcheck={false} class="h-8" />
+
+          <Label for="identity-agent" title="The User-Agent header of requests to HTTP trackers and web seeds.">User-Agent</Label>
+          <Input id="identity-agent" bind:value={draft.client.user_agent} maxlength={128} spellcheck={false} class="h-8" />
+        {/if}
+
+        <div class="col-span-2 flex flex-col gap-1 text-xs text-muted-foreground">
+          {#if draft.client}
+            <p class="text-foreground">
+              Only these names change. The order of what's sent to trackers, the handshake's feature bits and the list of extensions stay
+              this app's, so a tracker that looks closely can still tell. One that restricts which clients may connect can treat this as
+              breaking its rules.
+            </p>
+          {:else if clients}
+            <p>
+              Peers and trackers are told <span class="font-mono">{clients.ours.name}</span>, with peer ids starting
+              <span class="font-mono">{clients.ours.peer_id_prefix}</span>. It follows the app's version.
+            </p>
+          {/if}
         </div>
 
         {#if shell}

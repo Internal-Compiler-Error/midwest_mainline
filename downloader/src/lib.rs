@@ -41,7 +41,9 @@ mod wire;
 pub use announcer::TrackerState;
 pub use blocklist::{Blocklist, BlocklistStatus};
 pub use bt_client::BtClient;
-pub use config::{Encryption, Proxy, ProxyKind, Settings, SettingsWatch};
+pub use config::{
+    ClientId, ClientIds, ClientPreset, Encryption, PeerIdFill, Proxy, ProxyKind, Settings, SettingsWatch,
+};
 pub use defs::{Identity, random_peer_id};
 pub use dht::{Dht, DhtWatch};
 pub use events::{Event, EventBus, Events, PeerSource, Stamped};

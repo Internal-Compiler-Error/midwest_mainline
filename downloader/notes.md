@@ -597,6 +597,37 @@ method checks; `stream::connect` against `stream::accept` over TCP for every out
 against every incoming one (which opening, how many dials), the method pairings, and a
 remembered opening; the settings' old and new spellings; and a page test of the dialog.
 
+# Client identity, 2026-11-29 (MID-39)
+What the client calls itself can be changed, like a browser's user agent string:
+`Settings::client` (`config::ClientId`), `None` by default, which is this client's own name at
+the running version, so an upgrade isn't left announcing an old one. It covers the three
+places a tracker or peer reads a name from: the peer id (handshake, HTTP and UDP announces),
+`v` in the extended handshake, and the `User-Agent` of HTTP requests, which trackers weren't
+sent at all before and now are (ours, by default; set once in `Net::http`, since whichever
+caller asks first builds the client). The session makes its own peer id from the settings
+(`SessionConfig::peer_id` is `None` outside tests).
+
+`ClientId::presets` are copied from captures of the real clients, never from memory: a fake
+tracker and peer that print what a client sends, run against the installed qBittorrent 5.3.1,
+Transmission 4.1.4 and aria2 1.37.0. The captures showed that the part of a peer id after the
+prefix differs too, hence `PeerIdFill`: aria2 sends any bytes, libtorrent URL-safe characters,
+and Transmission lower-case base 36 whose digits sum to a multiple of 36 (its last character
+is a check digit; `1ijfgea7dkmp` sums to 180). A preset is labelled with the version it was
+taken from and stays that version until someone captures a newer one.
+
+What it doesn't cover, and the dialog says so: the order of announce parameters, `numwant`,
+the tracker `key`'s format, the reserved bits and the extensions offered are still ours (the
+captures show each client's, should anyone want to go further), so a tracker that looks
+closely can tell. So is the spelling of HTTP header names: ours go out lower-case
+(`user-agent`), where all three clients captured send `User-Agent`. A capture of this client
+under the qBittorrent and Transmission presets showed the peer id shape, `User-Agent` value
+and `v` of each, and everything else unchanged. The DHT's `v` tag (`MW01`, in the `dht` crate) is left alone: no tracker
+sees it. Saying nothing at all about ourselves is MID-12, which can build on this.
+
+Tests: the fills' shapes and the validation (`config.rs`), the `User-Agent` on both HTTP
+clients (`net.rs`), the setting and `GET /clients` over the API, page tests of the dialog, and
+an end-to-end save.
+
 # uTP, 2026-09-06
 `utp.rs` binds a `librqbit_utp::UtpSocketUdp` on UDP `listen_port` (dual-stack if the
 platform allows, else v4, else any port with a loud warning) and hands it out through a

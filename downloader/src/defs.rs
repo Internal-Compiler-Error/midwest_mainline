@@ -1,5 +1,5 @@
 use crate::blocklist::Blocklist;
-use crate::config::Encryption;
+use crate::config::{ClientId, Encryption};
 use crate::net::Net;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -13,6 +13,8 @@ pub struct Identity {
     /// we run a DHT node: announced in the handshake, and followed by a Port message
     pub dht: bool,
     pub encryption: Encryption,
+    /// what we call ourselves; `peer_id` was made from it
+    pub client: ClientId,
     /// the interface everything we send goes through (see `net`)
     pub net: Net,
     /// addresses never dialled or accepted
@@ -35,13 +37,11 @@ impl Identity {
     }
 }
 
-/// A fresh peer id in the Azureus style other clients recognise: `-DL0100-` (this client,
-/// version 0.1.0) then twelve random bytes, new every start so peers can't track us across
-/// sessions by it.
+/// A fresh peer id of this client's own, in the Azureus style other clients recognise:
+/// `-DL0100-` (version 0.1.0) then twelve random bytes. A session's comes from its settings,
+/// which may name another client (`Settings::client_id`).
 pub fn random_peer_id() -> [u8; 20] {
-    let mut id = *b"-DL0100-............";
-    rand::Rng::fill_bytes(&mut rand::rng(), &mut id[8..]);
-    id
+    ClientId::ours().peer_id()
 }
 
 /// Where sockets bind: every interface, except in unit tests, which keep to loopback so macOS's

@@ -17,7 +17,7 @@ mod tray;
 use downloader::control::{Control, LogChunk, TorrentRow};
 use downloader::{
     Events, FilePriority, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings, Telemetry,
-    TorrentId, data_dir, random_peer_id,
+    TorrentId, data_dir,
 };
 use opened::Opened;
 use shell::Shell;
@@ -200,6 +200,12 @@ fn interfaces() -> Vec<downloader::net::InterfaceInfo> {
     downloader::net::interfaces()
 }
 
+/// What the client can call itself: its own name, and the clients it can pass for.
+#[tauri::command]
+fn client_ids() -> downloader::ClientIds {
+    downloader::ClientIds::known()
+}
+
 #[tauri::command(async)]
 fn settings(app: State<App>) -> Settings {
     app.control.settings()
@@ -257,7 +263,7 @@ fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
         Settings::default()
     });
     let mut session = match Session::new(SessionConfig {
-        peer_id: random_peer_id(),
+        peer_id: None,
         settings: saved,
         data_dir,
     }) {
@@ -357,6 +363,7 @@ fn main() {
             shell::shell_settings,
             shell::update_shell_settings,
             interfaces,
+            client_ids,
             shown_at_start,
             update_settings,
         ])

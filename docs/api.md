@@ -229,7 +229,7 @@ each start; `/status` has the one in use), `download_dir`, `dht`,
 `dht_read_only`, `max_peers_per_torrent`, `download_limit`, `upload_limit` (bytes per second),
 `seed_ratio_limit`, `encryption` (see below), `utp`, `port_mapping`,
 `max_active_downloads`, `interface`, `proxy` (null, or its `kind`, `host`, `port`, `username`,
-`password`, `trackers`, `peers`). For the limits and caps, 0 means none.
+`password`, `trackers`, `peers`), `client` (see below). For the limits and caps, 0 means none.
 
 `encryption` is how peer connections are disguised with MSE, as three parts:
 
@@ -243,6 +243,20 @@ A `PATCH` gives the parts it wants and the others go back to their defaults:
 `{"encryption": {"outgoing": "mse_first", "stream": "rc4"}}`. The words it used to be are
 still taken: `"disabled"` (plaintext both ways), `"prefer"` (the default) and `"require"`
 (`mse` both ways with `rc4`).
+
+`client` is what the client calls itself, the way a browser's user agent string can be
+changed. `null`, the default, is its own name at the running version. Otherwise all four of:
+
+- `peer_id_prefix`: what the 20-byte peer id starts with (`-qB5310-`), at most 20 printable
+  ASCII characters.
+- `peer_id_fill`: how the rest of it is made up at each start: `bytes` (anything),
+  `url_safe` (letters, digits and `-_.!~*()`, as libtorrent does) or `base36_sum` (digits and
+  lower-case letters summing to a multiple of 36, as Transmission does).
+- `name`: the extended handshake's `v`.
+- `user_agent`: the `User-Agent` sent to HTTP trackers and web seeds.
+
+Only these names change: the order of announce parameters, the handshake's reserved bits and
+the extensions offered stay this client's. One that doesn't fit where it's sent is a `400`.
 
 ### `PATCH /settings`
 
@@ -265,6 +279,12 @@ Replaces them all; a setting left out takes its default. Same answer as `PATCH`.
 ### `GET /interfaces`
 
 The network interfaces the `interface` setting can name.
+
+### `GET /clients`
+
+What the client can call itself: `ours`, its own identity at the running version, and
+`presets`, each a `label` (`qBittorrent 5.3.1`) and the `client` that copies it. A preset's
+`client` is what the `client` setting takes.
 
 ### `GET /logs?since=N`
 

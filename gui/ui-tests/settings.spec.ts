@@ -423,3 +423,61 @@ describe('obfuscation in settings', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 })
+
+describe('the client identity in settings', () => {
+  it("is this app's own until another client is picked, whose answers can then be edited", async () => {
+    await open(state({ shown: ['settings'] }))
+    await $('#identity').waitForDisplayed()
+    await $('#identity').scrollIntoView()
+
+    // its own name, which follows the version: nothing to fill in
+    await expect($('#identity')).toHaveText('Baikor (this app)')
+    await expect($('#identity-prefix')).not.toExist()
+    expect(await $(DIALOG).getText()).toContain('downloader 0.1.0')
+
+    // a client picked fills every field with what that version sends, and says what copying leaves out
+    await choose('#identity', 'Transmission 4.1.4')
+    await expect($('#identity-prefix')).toHaveValue('-TR4140-')
+    await expect($('#identity-fill')).toHaveText('Digits and lower-case letters, summing to a multiple of 36')
+    await expect($('#identity-name')).toHaveValue('Transmission 4.1.4')
+    await expect($('#identity-agent')).toHaveValue('Transmission/4.1.4')
+    expect(await $(DIALOG).getText()).toContain('a tracker that looks closely can still tell')
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await viewport(SIZES[0])
+
+    // edited, it's nobody's but the user's; put back, it's the client again
+    await $('#identity-agent').setValue('Transmission/4.1.5')
+    await expect($('#identity')).toHaveText('Custom')
+    await $('#identity-agent').setValue('Transmission/4.1.4')
+    await expect($('#identity')).toHaveText('Transmission 4.1.4')
+
+    await choose('#identity', 'qBittorrent 5.3.1')
+    await $('#identity-name').setValue('qBittorrent/5.3.2')
+    await $('button=Save').click()
+    const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
+    expect(saved.client).toEqual({ peer_id_prefix: '-qB5310-', peer_id_fill: 'url_safe', name: 'qBittorrent/5.3.2', user_agent: 'qBittorrent/5.3.1' })
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('goes back to its own, and starts a custom one from its own', async () => {
+    const client = { peer_id_prefix: 'A2-1-37-0-', peer_id_fill: 'bytes' as const, name: 'aria2/1.37.0', user_agent: 'aria2/1.37.0' }
+    await open(state({ settings: { ...settings, client }, shown: ['settings'] }))
+    await $('#identity').waitForDisplayed()
+    await $('#identity').scrollIntoView()
+    await expect($('#identity')).toHaveText('aria2 1.37.0')
+
+    await choose('#identity', 'Baikor (this app) (default)')
+    await expect($('#identity-prefix')).not.toExist()
+    await choose('#identity', 'Custom')
+    await expect($('#identity-prefix')).toHaveValue('-DL0100-')
+    await choose('#identity', 'Baikor (this app) (default)')
+
+    await $('button=Save').click()
+    const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
+    expect(saved.client).toBeNull()
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})

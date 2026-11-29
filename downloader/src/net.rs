@@ -75,6 +75,8 @@ pub struct Net {
     link: watch::Receiver<Link>,
     proxy: Option<Arc<Proxy>>,
     http: Arc<[OnceLock<reqwest::Client>; 2]>,
+    /// what HTTP requests to trackers and web seeds say sent them
+    user_agent: Arc<str>,
 }
 
 impl Net {
@@ -136,7 +138,14 @@ impl Net {
             link,
             proxy: None,
             http: Arc::default(),
+            user_agent: crate::config::ClientId::ours().user_agent.into(),
         }
+    }
+
+    /// The same, with HTTP requests naming `user_agent` as their sender.
+    pub fn named(mut self, user_agent: &str) -> Net {
+        self.user_agent = user_agent.into();
+        self
     }
 
     /// The same, with `proxy` in the way of whatever it's set to carry.
@@ -291,7 +300,7 @@ impl Net {
     ) -> reqwest::Client {
         self.http[which as usize]
             .get_or_init(|| {
-                let builder = configure(reqwest::Client::builder());
+                let builder = configure(reqwest::Client::builder().user_agent(&*self.user_agent));
                 let builder = match self.link() {
                     Link::Any => builder,
                     Link::Up { name, .. } | Link::Down { name } => bind_http(builder, &name),
@@ -562,6 +571,41 @@ mod test {
         stop.cancel();
         supervisor.await.unwrap();
         assert_eq!(opened.recv().await, None);
+    }
+
+    /// Trackers and web seeds are told who's asking: this client by default, or whoever the
+    /// settings say, whichever of the two HTTP clients is used.
+    #[tokio::test]
+    async fn http_requests_name_the_client() {
+        let ours = crate::config::ClientId::ours().user_agent;
+        for (net, expected) in [
+            (Net::any(), ours.as_str()),
+            (Net::any().named("qBittorrent/5.3.1"), "qBittorrent/5.3.1"),
+        ] {
+            for which in [Http::Tracker, Http::WebSeed] {
+                let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                let target = listener.local_addr().unwrap();
+                let request = net
+                    .http(which, |builder| builder)
+                    .get(format!("http://{target}/"))
+                    .send();
+                let answer = async {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut head = [0; 1024];
+                    let n = tokio::io::AsyncReadExt::read(&mut stream, &mut head).await.unwrap();
+                    tokio::io::AsyncWriteExt::write_all(&mut stream, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await
+                        .unwrap();
+                    String::from_utf8_lossy(&head[..n]).to_lowercase()
+                };
+                let (response, head) = tokio::join!(request, answer);
+                response.unwrap();
+                assert!(
+                    head.contains(&format!("user-agent: {}\r\n", expected.to_lowercase())),
+                    "{head}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

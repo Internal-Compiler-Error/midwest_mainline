@@ -12,7 +12,7 @@ use downloader::control::Control;
 use downloader::feed::{FeedKey, Version};
 use downloader::{
     LogBuffer, PauseReason, ResumeData, Session, SessionConfig, Settings, Telemetry, TorrentId, TorrentState, data_dir,
-    is_magnet_uri, parse_magnet, parse_torrent, random_peer_id,
+    is_magnet_uri, parse_magnet, parse_torrent,
 };
 use midwest_mainline::dht::item::SigningKey;
 use midwest_mainline::types::InfoHash;
@@ -171,7 +171,7 @@ fn download(source: String, dir: Option<PathBuf>, seed: bool, super_seed: bool) 
     let settings = load_settings(&data_dir);
     let root = dir.unwrap_or_else(|| settings.download_dir.clone());
     let mut session = match Session::new(SessionConfig {
-        peer_id: random_peer_id(),
+        peer_id: None,
         data_dir,
         settings,
     }) {
@@ -201,7 +201,7 @@ fn daemon(listen: SocketAddr, logs: LogBuffer) -> anyhow::Result<i32> {
     let address = listener.local_addr()?;
     let settings = load_settings(&data_dir);
     let mut session = match Session::new(SessionConfig {
-        peer_id: random_peer_id(),
+        peer_id: None,
         data_dir,
         settings,
     }) {
@@ -366,7 +366,7 @@ fn publish(key_file: &Path, target: &str, salt: &[u8]) -> anyhow::Result<()> {
 
     let data_dir = data_dir();
     let session = Session::new(SessionConfig {
-        peer_id: random_peer_id(),
+        peer_id: None,
         settings: load_settings(&data_dir),
         data_dir,
     })?;
@@ -503,7 +503,7 @@ mod test {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         data.write(&path).unwrap();
         let session = Session::new(SessionConfig {
-            peer_id: *b"-DL0100-cli-test....",
+            peer_id: Some(*b"-DL0100-cli-test...."),
             data_dir: dir.clone(),
             settings: Settings {
                 listen_port: 0,

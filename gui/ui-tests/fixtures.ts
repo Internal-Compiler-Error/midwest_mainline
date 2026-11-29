@@ -1,5 +1,5 @@
 // States to show the page: every field the page reads, with plain values a spec overrides.
-import type { Peer, Settings, Status, Tracker, TorrentRow } from '../src/lib/api'
+import type { ClientIds, Peer, Settings, Status, Tracker, TorrentRow } from '../src/lib/api'
 import type { State } from './backend'
 
 type Running = Extract<TorrentRow, { kind: 'downloading' }>
@@ -14,6 +14,7 @@ export const settings: Settings = {
   upload_limit: 0,
   seed_ratio_limit: 0,
   encryption: { outgoing: 'plaintext_first', incoming: 'either', stream: 'prefer_plaintext' },
+  client: null,
   utp: true,
   port_mapping: true,
   max_active_downloads: 0,
@@ -35,6 +36,25 @@ export const status: Status = {
   blocklist: { file: null, addresses: 0 },
 }
 
+/** as the app answers `client_ids`: its own name and the clients it can pass for */
+export const clients: ClientIds = {
+  ours: { peer_id_prefix: '-DL0100-', peer_id_fill: 'bytes', name: 'downloader 0.1.0', user_agent: 'midwest_mainline/0.1.0' },
+  presets: [
+    {
+      label: 'qBittorrent 5.3.1',
+      client: { peer_id_prefix: '-qB5310-', peer_id_fill: 'url_safe', name: 'qBittorrent/5.3.1', user_agent: 'qBittorrent/5.3.1' },
+    },
+    {
+      label: 'Transmission 4.1.4',
+      client: { peer_id_prefix: '-TR4140-', peer_id_fill: 'base36_sum', name: 'Transmission 4.1.4', user_agent: 'Transmission/4.1.4' },
+    },
+    {
+      label: 'aria2 1.37.0',
+      client: { peer_id_prefix: 'A2-1-37-0-', peer_id_fill: 'bytes', name: 'aria2/1.37.0', user_agent: 'aria2/1.37.0' },
+    },
+  ],
+}
+
 export function state(over: Partial<State> = {}): State {
   return {
     torrents: [],
@@ -45,6 +65,7 @@ export function state(over: Partial<State> = {}): State {
       { name: 'en0', addresses: ['192.168.1.20'] },
       { name: 'utun4', addresses: ['10.2.0.2'] },
     ],
+    clients,
     shown: [],
     picked: null,
     ...over,

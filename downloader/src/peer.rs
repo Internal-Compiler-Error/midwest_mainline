@@ -788,6 +788,7 @@ impl Peer {
         private: bool,
         upload_only: bool,
         listen_port: Option<u16>,
+        client_name: &str,
     ) -> io::Result<()> {
         let payload = build_extended_handshake(
             metadata_size,
@@ -795,6 +796,7 @@ impl Peer {
             upload_only,
             listen_port,
             self.remote_addr.ip().to_canonical(),
+            client_name,
         );
         self.send(BtMessage::Extended(Extended {
             ext_id: 0,
@@ -1082,13 +1084,14 @@ async fn write_loop(
 /// `Extension`, minus ut_pex for a BEP 27 private torrent (offering it would invite a compliant
 /// peer to use PEX with us, whose peers must come only from the trackers), plus the total
 /// metadata size. `yourip` (BEP 10) tells the peer where we see it from, which helps it learn
-/// its own public address; `v` names this client. Keys in bencode order.
+/// its own public address; `v` is what we call ourselves (`ClientId::name`). Keys in bencode order.
 fn build_extended_handshake(
     metadata_size: u32,
     private: bool,
     upload_only: bool,
     listen_port: Option<u16>,
     yourip: IpAddr,
+    version: &str,
 ) -> Vec<u8> {
     let m: String = Extension::ALL
         .into_iter()
@@ -1097,7 +1100,6 @@ fn build_extended_handshake(
         .collect();
     let m = format!("d{m}e");
     let upload_only = if upload_only { "11:upload_onlyi1e" } else { "" };
-    let version = concat!("downloader ", env!("CARGO_PKG_VERSION"));
     let port = listen_port.map(|port| format!("1:pi{port}e")).unwrap_or_default();
     let mut out = format!(
         "d1:m{m}13:metadata_sizei{metadata_size}e{port}4:reqqi{MAX_QUEUED_UPLOADS}e{upload_only}1:v{}:{version}",
@@ -1443,7 +1445,14 @@ mod test {
 
     #[test]
     fn extended_handshake_is_valid_bencode_with_expected_fields() {
-        let payload = build_extended_handshake(12345, false, false, Some(6881), "203.0.113.9".parse().unwrap());
+        let payload = build_extended_handshake(
+            12345,
+            false,
+            false,
+            Some(6881),
+            "203.0.113.9".parse().unwrap(),
+            "downloader 0.1.0",
+        );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(
             remaining.is_empty(),
@@ -1471,7 +1480,14 @@ mod test {
 
     #[test]
     fn extended_handshake_behind_a_proxy_names_no_port() {
-        let payload = build_extended_handshake(12345, false, false, None, "203.0.113.9".parse().unwrap());
+        let payload = build_extended_handshake(
+            12345,
+            false,
+            false,
+            None,
+            "203.0.113.9".parse().unwrap(),
+            "downloader 0.1.0",
+        );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
         assert!(!dict.contains_key(b"p".as_slice()) && dict.contains_key(b"reqq".as_slice()));
@@ -1479,7 +1495,14 @@ mod test {
 
     #[test]
     fn private_torrent_extended_handshake_omits_ut_pex() {
-        let payload = build_extended_handshake(12345, true, true, Some(6881), "::1".parse().unwrap());
+        let payload = build_extended_handshake(
+            12345,
+            true,
+            true,
+            Some(6881),
+            "::1".parse().unwrap(),
+            "downloader 0.1.0",
+        );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
 

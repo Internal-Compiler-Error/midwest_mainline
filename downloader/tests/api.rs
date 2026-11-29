@@ -540,6 +540,31 @@ async fn settings_are_read_and_changed() {
     }
     assert_eq!(daemon.get("/settings").await["upload_limit"], 12345);
 
+    // what the client calls itself: its own name until a preset is patched in whole
+    assert_eq!(settings["client"], Value::Null);
+    let clients = daemon.get("/clients").await;
+    assert!(clients["ours"]["peer_id_prefix"].as_str().unwrap().starts_with("-DL"));
+    let preset = clients["presets"][0].clone();
+    assert_eq!(preset["label"], "qBittorrent 5.3.1");
+    let patch = daemon
+        .call(Method::PATCH, "/settings", Some(json!({"client": preset["client"]})))
+        .await;
+    assert_eq!(patch.json_value().await, json!({"restart_needed": true}));
+    assert_eq!(
+        daemon.get("/settings").await["client"]["user_agent"],
+        "qBittorrent/5.3.1"
+    );
+    let mut unfit = preset["client"].clone();
+    unfit["user_agent"] = json!("two\r\nlines");
+    let response = daemon
+        .call(Method::PATCH, "/settings", Some(json!({"client": unfit})))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        daemon.get("/settings").await["client"]["user_agent"],
+        "qBittorrent/5.3.1"
+    );
+
     assert!(daemon.get("/interfaces").await.is_array());
     let logs = daemon.get("/logs?since=0").await;
     assert!(logs["seen"].is_u64() && logs["lines"].is_array());

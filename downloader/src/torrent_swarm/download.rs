@@ -169,7 +169,8 @@ impl TorrentSwarm {
                     self.torrent.private,
                     self.shared.id.advertised_port(),
                 );
-                self.broadcast(|peer| peer.send_extended_handshake(size, private, true, port));
+                let name = self.shared.id.client.name.clone();
+                self.broadcast(|peer| peer.send_extended_handshake(size, private, true, port, &name));
             }
         }
         // announcers watch this to send a prompt event=completed rather than waiting for

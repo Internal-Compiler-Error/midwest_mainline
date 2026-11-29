@@ -374,6 +374,7 @@ mod test {
             serving: (Ipv4Addr::LOCALHOST, 0).into(),
             dht: false,
             encryption,
+            client: crate::config::ClientId::ours(),
             net: Net::any(),
             blocklist: Default::default(),
         }

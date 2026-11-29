@@ -97,6 +97,7 @@ pub fn router(control: Arc<Control>, token: &Token) -> Router {
         .route("/resumable/{info_hash}", post(resume))
         .route("/settings", get(settings).put(replace_settings).patch(patch_settings))
         .route("/interfaces", get(interfaces))
+        .route("/clients", get(clients))
         .route("/logs", get(logs).delete(clear_logs));
     // compared as digests, which are the same length whatever was sent
     let expected: Arc<[u8]> = Sha256::digest(token.secret.as_bytes()).as_slice().into();
@@ -615,6 +616,10 @@ async fn patch_settings(control: Ctl, body: Bytes) -> Reply<Response> {
 
 async fn interfaces() -> Response {
     ok(crate::net::interfaces())
+}
+
+async fn clients() -> Response {
+    ok(crate::config::ClientIds::known())
 }
 
 async fn logs(control: Ctl, RawQuery(query): RawQuery) -> Reply<Response> {

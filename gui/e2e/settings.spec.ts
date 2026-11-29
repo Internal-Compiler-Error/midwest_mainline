@@ -7,6 +7,7 @@ const DIALOG = '[role="dialog"]'
 type Settings = {
   proxy: null | { kind: string; host: string; port: number; trackers: boolean; peers: boolean }
   encryption: { outgoing: string; incoming: string; stream: string }
+  client: null | { peer_id_prefix: string; peer_id_fill: string; name: string; user_agent: string }
 }
 
 describe('the settings dialog', () => {
@@ -68,6 +69,30 @@ describe('the settings dialog', () => {
 
     await expect($(DIALOG)).toHaveText(expect.stringContaining('after a restart'))
     expect((await invoke<Settings>('settings')).encryption).toEqual({ outgoing: 'mse_first', incoming: 'plaintext', stream: 'rc4' })
+  })
+
+  it('saves another client to pass for, as the session lists it, and refuses one that would not fit', async () => {
+    expect(original.client).toBeNull()
+    await $('#identity').scrollIntoView()
+    await choose('#identity', 'Transmission 4.1.4')
+    for (const size of SIZES) {
+      await resize(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await $('button=Save').click()
+    await expect($(DIALOG)).toHaveText(expect.stringContaining('after a restart'))
+    expect((await invoke<Settings>('settings')).client).toEqual({
+      peer_id_prefix: '-TR4140-',
+      peer_id_fill: 'base36_sum',
+      name: 'Transmission 4.1.4',
+      user_agent: 'Transmission/4.1.4',
+    })
+
+    // a name that can't go in a handshake is the session's to refuse, and nothing changes
+    await $('#identity-name').clearValue()
+    await $('button=Save').click()
+    await expect($(DIALOG)).toHaveText(expect.stringContaining('the client name is 1 to 64'))
+    expect((await invoke<Settings>('settings')).client?.name).toBe('Transmission 4.1.4')
   })
 
   it("won't save a proxy with no host", async () => {

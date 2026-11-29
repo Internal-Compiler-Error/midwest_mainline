@@ -1918,7 +1918,8 @@ const ANNOUNCE_BUDGET: Duration = Duration::from_secs(2);
 
 /// What a session needs to start.
 pub struct SessionConfig {
-    pub peer_id: [u8; 20],
+    /// `None` for a fresh one of whichever client the settings name (`Settings::client_id`)
+    pub peer_id: Option<[u8; 20]>,
     /// where the session keeps its own files: resume data, the DHT database, and the
     /// settings. See `paths::data_dir` for the usual answer.
     pub data_dir: PathBuf,
@@ -1951,13 +1952,14 @@ impl Session {
         let lock = lock_data_dir(&config.data_dir)?;
         let rt = Runtime::new()?;
         let shutdown = CancellationToken::new();
+        let client = config.settings.client_id();
         let net = {
             let _on_runtime = rt.enter();
             let net = match &config.settings.interface {
                 Some(name) => Net::on(name.clone(), shutdown.clone()),
                 None => Net::any(),
             };
-            net.through(config.settings.proxy.clone())
+            net.through(config.settings.proxy.clone()).named(&client.user_agent)
         };
         // no DHT node behind a proxy: its datagrams can't go through one
         let run_dht = config.settings.dht && !net.hides_address();
@@ -1969,7 +1971,8 @@ impl Session {
         };
         let blocklist = Blocklist::default();
         let identity = Identity {
-            peer_id: config.peer_id,
+            peer_id: config.peer_id.unwrap_or_else(|| client.peer_id()),
+            client,
             serving: std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, port).into(),
             dht: run_dht,
             encryption: config.settings.encryption,
@@ -2046,6 +2049,9 @@ impl Session {
                 crate::net::SUPPORTED,
                 "binding to an interface ({name}) isn't supported on this platform"
             );
+        }
+        if let Some(client) = &settings.client {
+            client.check().map_err(anyhow::Error::msg)?;
         }
         settings.save(&self.data_dir)?;
         let restart = settings.restart_needed(&self.settings.borrow());
@@ -3336,7 +3342,7 @@ mod test {
     /// Any free port, no DHT node, no asking a router: the tests must not touch the network.
     fn test_config(dir: &Path) -> SessionConfig {
         SessionConfig {
-            peer_id: *b"-DL0100-session-tst.",
+            peer_id: Some(*b"-DL0100-session-tst."),
             data_dir: dir.to_path_buf(),
             settings: Settings {
                 listen_port: 0,
