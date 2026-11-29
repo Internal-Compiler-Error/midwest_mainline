@@ -247,3 +247,8 @@ export function trouble(): Promise<{ errors: string[]; unknown: string[] }> {
 }
 
 export type { Peer }
+
+/** The key that goes with a letter for a command, and with a click to add to what's picked:
+ * Command on a Mac, Control elsewhere. Control with a click is a Mac's right click, and the
+ * zoom keys are the platform's own. The browser is on the machine the specs run on. */
+export const COMMAND = process.platform === 'darwin' ? '\uE03D' : '\uE009'

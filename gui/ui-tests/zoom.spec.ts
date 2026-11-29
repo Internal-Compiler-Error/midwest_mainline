@@ -1,5 +1,5 @@
 // The window's zoom: by the keys, and the same again after a restart.
-import { calls, open, reload, trouble } from './backend'
+import { COMMAND, calls, open, reload, trouble } from './backend'
 import { state } from './fixtures'
 
 const levels = async () => (await calls<{ value: number }>('plugin:webview|set_webview_zoom')).map((call) => call.value)
@@ -9,16 +9,16 @@ describe('the zoom', () => {
     await open(state({}))
     expect(await levels()).toEqual([])
 
-    await browser.keys(['Control', '='])
-    await browser.keys(['Control', '+'])
-    await browser.keys(['Control', '-'])
+    await browser.keys([COMMAND, '='])
+    await browser.keys([COMMAND, '+'])
+    await browser.keys([COMMAND, '-'])
     expect(await levels()).toEqual([1.1, 1.2, 1.1])
-    await browser.keys(['Control', '='])
+    await browser.keys([COMMAND, '='])
 
     // a restart: the window is zoomed as it was left, before any key
     await reload()
     expect(await levels()).toEqual([1.2])
-    await browser.keys(['Control', '0'])
+    await browser.keys([COMMAND, '0'])
     expect(await levels()).toEqual([1.2, 1])
     await reload()
     expect(await levels()).toEqual([])
