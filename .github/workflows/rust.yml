@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     # mold and clang are the Linux linker in .cargo/config.toml; the rest is what Tauri links
     - name: System packages
       run: |
@@ -23,10 +23,10 @@ jobs:
           libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
     - run: rustup update stable && rustup default stable
     - uses: Swatinem/rust-cache@v2
-    - uses: pnpm/action-setup@v4
+    - uses: pnpm/action-setup@v6
       with:
         version: 11
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@v7
       with:
         node-version: 24
         cache: pnpm
@@ -57,13 +57,13 @@ jobs:
         working-directory: gui
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - run: rustup update stable && rustup default stable
     - uses: Swatinem/rust-cache@v2
-    - uses: pnpm/action-setup@v4
+    - uses: pnpm/action-setup@v6
       with:
         version: 11
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@v7
       with:
         node-version: 24
         cache: pnpm
