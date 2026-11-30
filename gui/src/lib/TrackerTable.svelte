@@ -174,24 +174,28 @@
       {/if}
     {/snippet}
     {#snippet actions(tracker)}
-      {#if tracker.tracker !== null}
-        {@const listed = tracker.tracker}
-        {#if tracker.reannounce.kind !== 'never'}
-          <!-- left clickable while it's too soon: the answer then says when it won't be -->
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            class={tracker.reannounce.kind === 'after' ? 'text-muted-foreground' : undefined}
-            title={tracker.reannounce.kind === 'after'
-              ? `announced to a moment ago; it can be asked again in ${wait(tracker.reannounce.secs)}`
-              : 'ask this tracker for peers now'}
-            onclick={() => announce(listed)}><RefreshCw /></Button
-          >
+      <!-- As tall as a button in every row, the ones with no button too (the DHT, a tracker
+           from peers that can't be asked): a long table takes all its rows to be one height. -->
+      <span class="inline-flex h-6 items-center gap-1 align-middle">
+        {#if tracker.tracker !== null}
+          {@const listed = tracker.tracker}
+          {#if tracker.reannounce.kind !== 'never'}
+            <!-- left clickable while it's too soon: the answer then says when it won't be -->
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class={tracker.reannounce.kind === 'after' ? 'text-muted-foreground' : undefined}
+              title={tracker.reannounce.kind === 'after'
+                ? `announced to a moment ago; it can be asked again in ${wait(tracker.reannounce.secs)}`
+                : 'ask this tracker for peers now'}
+              onclick={() => announce(listed)}><RefreshCw /></Button
+            >
+          {/if}
+          {#if !tracker.from_peers}
+            <Button variant="ghost" size="icon-xs" title="remove this tracker" onclick={() => onremove(listed)}><X /></Button>
+          {/if}
         {/if}
-        {#if !tracker.from_peers}
-          <Button variant="ghost" size="icon-xs" title="remove this tracker" onclick={() => onremove(listed)}><X /></Button>
-        {/if}
-      {/if}
+      </span>
     {/snippet}
   </DataTable>
 </div>

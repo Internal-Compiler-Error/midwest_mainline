@@ -85,6 +85,31 @@ describe('editing the trackers', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('scrolls a long list whose rows have buttons or none without redrawing in a loop', async () => {
+    // rows with no button: the DHT, and a tracker from peers that can't be asked
+    const trackers = [tracker('DHT'), ...Array.from({ length: 200 }, (_, n) => tracker(`udp://t${n}.example.org:1337/announce`))]
+    trackers[30] = { ...trackers[30], from_peers: true, reannounce: { kind: 'never' } }
+    await open(state({ torrents: [downloading(1, 'a.iso', { trackers })], shown: ['trackers'] }))
+    await $$(`${PANEL} tbody tr[data-key]`)[0].waitForDisplayed()
+    // past where each of those rows comes to be drawn and stops being, and back
+    const heights = await browser.execute(async (panel) => {
+      const table = document.querySelector(`${panel} table`)!
+      let box = table.parentElement!
+      while (!(box.scrollHeight > box.clientHeight + 50 && getComputedStyle(box).overflowY !== 'visible')) box = box.parentElement!
+      const heights = new Set<number>()
+      const tops = Array.from({ length: 125 }, (_, n) => n * 20)
+      for (const to of [...tops, ...tops.toReversed()]) {
+        box.scrollTop = to
+        await new Promise((done) => setTimeout(done, 20))
+        for (const row of table.querySelectorAll('tbody tr[data-key]')) heights.add(row.getBoundingClientRect().height)
+      }
+      return [...heights]
+    }, PANEL)
+    // a long table takes its rows to be one height, to know which are in view
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(1)
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('says a tracker asked never to be retried, and offers no announce to it', async () => {
     const trackers = [
       tracker('udp://a.example.org:1337/announce'),
