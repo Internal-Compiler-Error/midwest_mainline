@@ -4,7 +4,7 @@
 import CoreGraphics
 import Foundation
 
-let owner = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "downloader-gui"
+let owner = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "baikor"
 let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
 guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
     exit(2)

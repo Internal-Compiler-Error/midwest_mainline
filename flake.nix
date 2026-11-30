@@ -90,7 +90,7 @@
             // {
               pname = "baikor";
               buildPhaseCargoCommand = ''
-                cargoWithProfile build --locked -p downloader-gui --features tauri/custom-protocol
+                cargoWithProfile build --locked -p baikor --features tauri/custom-protocol
                 cargoWithProfile build --locked -p downloader
                 cargoWithProfile build --locked -p dht_node
               '';
@@ -171,7 +171,7 @@
                   ''
                     mkdir -p $out/Applications $out/bin
                     mv target/release/bundle/macos/Baikor.app $out/Applications/
-                    ln -s $out/Applications/Baikor.app/Contents/MacOS/downloader-gui $out/bin/baikor
+                    ln -s $out/Applications/Baikor.app/Contents/MacOS/baikor $out/bin/baikor
                   ''
                 else
                   ''

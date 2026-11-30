@@ -8,7 +8,7 @@ repo, the client that grew on top of it, and a desktop app for the client.
 | [`dht/`](dht/README.md) | `midwest_mainline` | The Mainline DHT library (BEP 5 and its extensions), with its SQLite migrations in `dht/migrations/` |
 | `dht_node/` | `dht_node` | A standalone DHT node around the library, driven over JSON-RPC; can run as a long-term index |
 | `downloader/` | `downloader` | The BitTorrent client: a library (`Session`) and a command-line binary. Design notes in [`downloader/notes.md`](downloader/notes.md) |
-| [`gui/`](gui/README.md) | `downloader-gui` | The desktop app: Tauri 2 (`gui/src-tauri/`) with a Svelte 5 front end (`gui/src/`) |
+| [`gui/`](gui/README.md) | `baikor` | The desktop app: Tauri 2 (`gui/src-tauri/`) with a Svelte 5 front end (`gui/src/`) |
 | `docs/` | | [`beps.md`](docs/beps.md), which BEPs are implemented and which are next; [`api.md`](docs/api.md), the daemon's control API; `adr/`, design decisions; `agents/`, conventions for coding agents |
 
 ## Installing

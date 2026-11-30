@@ -108,7 +108,7 @@ jobs:
           cp $bundle/deb/*.deb "out/Baikor-nightly-${{ matrix.name }}.deb"
           cp $bundle/rpm/*.rpm "out/Baikor-nightly-${{ matrix.name }}.rpm"
           # the bare executable: it wants WebKitGTK 4.1 and GTK 3 from the system
-          cp target/release/downloader-gui "out/baikor-nightly-${{ matrix.name }}"
+          cp target/release/baikor "out/baikor-nightly-${{ matrix.name }}"
         fi
     - uses: actions/upload-artifact@v7
       with:

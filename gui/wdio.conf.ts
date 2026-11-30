@@ -42,7 +42,7 @@ export const config: WebdriverIO.Config = {
     [
       'tauri',
       {
-        appBinaryPath: '../target/e2e/debug/downloader-gui',
+        appBinaryPath: '../target/e2e/debug/baikor',
         driverProvider: 'embedded',
         captureBackendLogs: true,
         backendLogLevel: 'warn',

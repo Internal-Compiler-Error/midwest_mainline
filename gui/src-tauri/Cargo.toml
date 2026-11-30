@@ -1,5 +1,5 @@
 [package]
-name = "downloader-gui"
+name = "baikor"
 version.workspace = true
 edition = "2024"
 

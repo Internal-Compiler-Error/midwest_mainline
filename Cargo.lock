@@ -336,6 +336,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "baikor"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "downloader",
+ "flate2",
+ "gtk",
+ "maxminddb",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-dialog",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-wdio",
+ "tauri-plugin-wdio-webdriver",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1395,35 +1424,6 @@ dependencies = [
  "unicode-normalization",
  "url",
  "zerocopy",
-]
-
-[[package]]
-name = "downloader-gui"
-version = "0.1.0"
-dependencies = [
- "block2",
- "downloader",
- "flate2",
- "gtk",
- "maxminddb",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-deep-link",
- "tauri-plugin-dialog",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tauri-plugin-wdio",
- "tauri-plugin-wdio-webdriver",
- "tokio",
- "tracing",
 ]
 
 [[package]]

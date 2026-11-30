@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Builds, launches, and drives this workspace's binaries: the `downloader` CLI, the Tauri GUI
-# (`downloader-gui`), and the standalone DHT node (`dht_node`). Everything runs against
+# (`baikor`), and the standalone DHT node (`dht_node`). Everything runs against
 # a scratch directory so the user's own downloads, resume files, and DHT table are never touched.
 #
 #   driver.sh build                     cargo + pnpm builds
@@ -61,7 +61,7 @@ summarize() {
 
 case ${1:-} in
   build)
-    (cd "$ROOT" && cargo build -p downloader -p downloader-gui)
+    (cd "$ROOT" && cargo build -p downloader -p baikor)
     (cd "$ROOT/gui" && pnpm install --frozen-lockfile && pnpm build)
     ;;
   test)
@@ -100,7 +100,7 @@ case ${1:-} in
       started_vite=1
       timeout 30 zsh -c 'until nc -z localhost 5173 2>/dev/null; do sleep 0.2; done' || { echo "Vite never came up, see $RUN_DIR/vite.log" >&2; exit 1; }
     fi
-    (cd "$ROOT" && cargo build -q -p downloader-gui)
+    (cd "$ROOT" && cargo build -q -p baikor)
     echo "launching the GUI for ${secs}s, console at $RUN_DIR/gui.log"
     # the GUI downloads into its settings' download_dir, which defaults to ~/Downloads: point
     # it at the scratch dir so a test run never writes into the user's own folders
@@ -110,10 +110,10 @@ case ${1:-} in
     DOWNLOADER_DATA_DIR=$DATA_DIR DOWNLOADER_LOG_ADDR=127.0.0.1:$LOG_PORT DOWNLOADER_WINDOW_ON_TOP=1 \
       DOWNLOADER_PANE=${PANE:-insights} DOWNLOADER_SHOW=${SHOW:-} DOWNLOADER_CLICK=${CLICK:-} \
       RUST_LOG=${RUST_LOG:-info} RUST_BACKTRACE=0 \
-      env ${source:+DOWNLOADER_ADD="$source"} "$ROOT/target/debug/downloader-gui" ${OPEN:+"$OPEN"} > "$RUN_DIR/gui.stderr" 2>&1 &
+      env ${source:+DOWNLOADER_ADD="$source"} "$ROOT/target/debug/baikor" ${OPEN:+"$OPEN"} > "$RUN_DIR/gui.stderr" 2>&1 &
     gui_pid=$!
     sleep "$secs"
-    if id=$("$swift_bin" downloader-gui); then
+    if id=$("$swift_bin" baikor); then
       # the capture occasionally fails with "could not create image from window" on the first
       # try; a second one a moment later works
       { screencapture -x -l"$id" "$RUN_DIR/gui.png" || { sleep 1; screencapture -x -l"$id" "$RUN_DIR/gui.png"; }; } &&

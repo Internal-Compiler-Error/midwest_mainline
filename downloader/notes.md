@@ -345,7 +345,7 @@ the piece, and the piece goes back on the pile only when nobody else holds it. T
 
 # The GUI is a Tauri 2 + Svelte 5 app, 2026-09-06
 `gui/` at the workspace root: `gui/src` is the Svelte frontend (Vite, TypeScript, runes),
-`gui/src-tauri` is the Rust shell, a workspace member named `downloader-gui`. The shell
+`gui/src-tauri` is the Rust shell, a workspace member named `baikor`. The shell
 holds a `Mutex<Session>` in Tauri state and exposes one command per `Session` method plus
 `resumable`, `logs_since`/`clear_logs` and `default_download_dir`; the DTOs mirror
 `TorrentState`/`Progress` so the library stays free of serde. The frontend polls `torrents`

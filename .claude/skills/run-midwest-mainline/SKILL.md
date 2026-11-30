@@ -31,7 +31,7 @@ network, not the code.
 .claude/skills/run-midwest-mainline/driver.sh build
 ```
 
-`cargo build -p downloader -p downloader-gui`, then `pnpm install` and `pnpm build` in
+`cargo build -p downloader -p baikor`, then `pnpm install` and `pnpm build` in
 `gui/`. About four minutes cold, under a minute warm. `dht-up` builds `dht_node`
 itself.
 
@@ -234,7 +234,7 @@ binary) and no DHT, so they run offline.
   loads `build.devUrl` (http://localhost:5173) from `gui/src-tauri/tauri.conf.json`, not the
   embedded bundle. The driver starts `pnpm dev` when nothing listens there and stops it
   afterwards. Vite binds `[::1]` only, so probe it as `localhost`, not `127.0.0.1`.
-- **The window server calls the app `downloader-gui`**, the binary name, not the product
+- **The window server calls the app `baikor`**, the binary name, not the product
   name `downloader` in the title bar. `windowid.swift` looks it up by that owner name to
   feed `screencapture -l`, which captures just the window and needs no accessibility
   permission (Screen Recording permission for the terminal is enough).
@@ -290,7 +290,7 @@ binary) and no DHT, so they run offline.
 
 - **The GUI showed nothing and exited**: a second session on the same data dir (the user's
   GUI, or a CLI run) holds `<data_dir>/lock`. Now a dialog says so; it's drawn by
-  `UserNotificationCenter`, not `downloader-gui`, so `windowid downloader-gui` won't find it.
+  `UserNotificationCenter`, not `baikor`, so `windowid baikor` won't find it.
 
 - **`Vite never came up, see /tmp/midwest-mainline-run/vite.log`**: the port check used
   `127.0.0.1` while Vite listens on `[::1]`; fixed in the driver, but the same shape
