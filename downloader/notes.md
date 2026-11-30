@@ -1134,5 +1134,20 @@ and a read off the loop, so the line is what limits them, and the count should f
 - More slots is more memory: a block is read when its request is accepted, up to 8 MiB a
   peer. `memory.unsent_total` (256 MiB) bounds it across the client: past it requests are
   turned down, and from half of it the slot count stops growing.
-- Not measured against a real swarm yet. The case to look at is seeding a popular torrent:
-  slots over time, the rate each takes, and RSS.
+- A public swarm doesn't measure this: seeding the Arch ISO for nine minutes, nobody was
+  interested (every peer there is a seed, and we aren't reachable from outside). Measured
+  instead against 40 release leechers on loopback that know only our seed, by magnet `x.pe`,
+  DHT off, the seed's upload limit standing in for the line. Each leecher ends up with two
+  connections to the seed, so it counts 80 interested; that is its own question.
+  - Seed limited to 256 KiB/s: 4, 6, 9, 13, 19 slots in 40 s, then 19 for the 100 s that
+    were left, the peers taking 250 KiB/s between them (13 KiB/s each, inside the band that
+    holds). 1 to 3 MiB waiting to be sent.
+  - No seed limit, leechers limited to 512 KiB/s each: 4 to 42 slots in a minute, then 42.
+    What they took of us stayed near 600 KiB/s whatever the slots, since they feed each other
+    and their limit covers all their sources, so at 42 each took 12 KiB/s and the count held.
+  - No seed limit, leechers limited to 20 KiB/s each: 4 slots throughout, 20 to 65 KiB/s
+    taken. This is the known gap, and it costs: forty peers could have had 800 KiB/s of us,
+    and the square root rule would at least have served nine.
+- A limit under 16 KiB/s, download or upload, passes nothing at all: `limiter::Bucket` holds
+  a second's worth at most, which is then less than a block. Found when leechers limited to
+  8 KiB/s took nothing.
