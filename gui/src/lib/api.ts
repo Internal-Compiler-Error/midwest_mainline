@@ -193,7 +193,9 @@ export interface Category {
   torrents: number
 }
 
-export type TorrentRow = { id: TorrentId } & Labels & (
+/** `added`: when the torrent was added, in seconds since the Unix epoch; null for one from
+ * before that was kept. */
+export type TorrentRow = { id: TorrentId; added: number | null } & Labels & (
   | { kind: 'resolving'; source: string; elapsed_ms: number }
   /** known, and waiting for the add dialog's answer; nothing is on disk yet */
   | { kind: 'choosing'; info_hash: string; name: string; root: string; files: TorrentFile[]; total_size: number }

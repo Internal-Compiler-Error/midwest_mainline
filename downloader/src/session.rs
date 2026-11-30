@@ -35,7 +35,7 @@ use std::fs::{File, TryLockError};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -351,6 +351,9 @@ struct Resolved {
     uploaded: u64,
     modes: Modes,
     labels: Labels,
+    /// when it was added, as its resume file has it; none for a torrent new to the session,
+    /// which was added when its entry was made
+    added: Option<u64>,
     /// BEP 46: the key it follows
     feed: Option<Feed>,
 }
@@ -371,6 +374,7 @@ impl Resolved {
             uploaded: 0,
             modes: Modes::default(),
             labels: Labels::default(),
+            added: None,
             feed: None,
         }
     }
@@ -424,6 +428,7 @@ impl Resolved {
             uploaded: data.uploaded,
             modes: data.modes,
             labels: data.labels,
+            added: data.added,
             feed: data.feed,
         })
     }
@@ -524,6 +529,9 @@ struct Controls {
     trackers: watch::Sender<Vec<String>>,
     /// the category and tags, read by those two as well
     labels: watch::Sender<Labels>,
+    /// when the torrent was added: now for one new to the session, and for one picked back up
+    /// what its resume file says, once that's read
+    added: watch::Sender<Option<u64>>,
 }
 
 impl Controls {
@@ -1009,6 +1017,7 @@ impl TorrentTask {
             uploaded,
             modes,
             labels,
+            added,
             feed,
         } = resolved;
         let torrent = Arc::new(torrent);
@@ -1030,6 +1039,9 @@ impl TorrentTask {
         self.controls.priorities.send_replace(priorities);
         self.controls.modes.send_replace(modes);
         self.controls.labels.send_replace(labels);
+        if added.is_some() {
+            self.controls.added.send_replace(added);
+        }
         self.controls.trackers.send_replace(torrent.all_trackers());
         self.uploaded_before = uploaded;
         self.last_peers = peers.iter().copied().map(PeerSnapshot::of_address).collect();
@@ -1137,6 +1149,7 @@ impl TorrentTask {
             trackers: self.controls.trackers.subscribe(),
             peers: self.last_peers.iter().map(|peer| peer.addr).collect(),
             labels: self.controls.labels.subscribe(),
+            added: *self.controls.added.borrow(),
         }
     }
 
@@ -1945,6 +1958,7 @@ struct Entry {
     /// the torrent's tracker list, once it's known
     trackers: watch::Receiver<Vec<String>>,
     labels: watch::Receiver<Labels>,
+    added: watch::Receiver<Option<u64>>,
     commands: mpsc::UnboundedSender<Command>,
     rates: Rates,
     /// how the download has gone lately, for `Progress::time_left`
@@ -2562,6 +2576,12 @@ impl Session {
         self.torrents.get(&id).map(|entry| entry.labels.borrow().clone())
     }
 
+    /// When a torrent was added, in seconds since the Unix epoch. None for one picked back up
+    /// whose resume file hasn't been read yet, or was written before this was kept.
+    pub fn added(&self, id: TorrentId) -> Option<u64> {
+        self.torrents.get(&id).and_then(|entry| *entry.added.borrow())
+    }
+
     /// Every category there is: the ones the settings define, and any other a torrent has,
     /// by name.
     pub fn categories(&self) -> Vec<CategoryInfo> {
@@ -2761,6 +2781,14 @@ impl Session {
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (trackers_tx, trackers_rx) = watch::channel(vec![]);
         let (labels_tx, labels_rx) = watch::channel(Labels::default());
+        // a resume file says when its torrent was added; anything else is added now
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+        let added = if resume_path.is_none() {
+            now.map(|now| now.as_secs())
+        } else {
+            None
+        };
+        let (added_tx, added_rx) = watch::channel(added);
         self.torrents.insert(
             id,
             Entry {
@@ -2769,6 +2797,7 @@ impl Session {
                 phase: phase_rx,
                 trackers: trackers_rx,
                 labels: labels_rx,
+                added: added_rx,
                 commands: commands_tx,
                 rates: Rates::new(),
                 pace: Pace::new(),
@@ -2791,6 +2820,7 @@ impl Session {
                 modes: watch::channel(Modes::default()).0,
                 trackers: trackers_tx,
                 labels: labels_tx,
+                added: added_tx,
             },
             slots: self.slots.clone(),
             info_hash,
@@ -4805,6 +4835,55 @@ mod test {
         labels_saved(&path, &labels);
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A torrent is added when the session first has it, and that stays when it was added
+    /// however often it's picked back up: the resume file says, not the clock.
+    #[test]
+    fn a_torrent_keeps_when_it_was_added() {
+        let dir = scratch("added");
+        let torrent_file = write_torrent_file(&dir);
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let before = now();
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), dir.join("downloads"));
+        // at once, before the torrent's file has been read
+        let added = session.added(id).unwrap();
+        assert!((before..=now()).contains(&added), "{added}");
+        wait_for(&mut session, id, |s| matches!(s, Some(TorrentState::Downloading(_))));
+        session.shutdown();
+
+        let path = std::fs::read_dir(dir.join("resume"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut data = ResumeData::read(&path).unwrap();
+        assert_eq!(data.added, Some(added));
+        // as if that had been years ago
+        data.added = Some(1_500_000_000);
+        data.write(&path).unwrap();
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let ids = session.resume_all();
+        wait_for(&mut session, ids[0], |s| {
+            matches!(s, Some(TorrentState::Downloading(_)))
+        });
+        assert_eq!(session.added(ids[0]), Some(1_500_000_000));
+        session.shutdown();
+        assert_eq!(ResumeData::read(&path).unwrap().added, Some(1_500_000_000));
+
+        // a file from before this was kept: nobody knows, and nothing is made up
+        data.added = None;
+        data.write(&path).unwrap();
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let ids = session.resume_all();
+        wait_for(&mut session, ids[0], |s| {
+            matches!(s, Some(TorrentState::Downloading(_)))
+        });
+        assert_eq!(session.added(ids[0]), None);
+        session.shutdown();
+        assert_eq!(ResumeData::read(&path).unwrap().added, None);
     }
 
     /// A torrent waiting its turn is sorted like any other, and is still sorted, and still

@@ -104,6 +104,49 @@ describe('the default view', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('sorts the torrents by when they were added, the newest first, and one nobody dated last', async () => {
+    const day = 86_400
+    const at = 1_795_000_000
+    const torrents = [
+      downloading(1, 'last-week.iso', { added: at - 7 * day }),
+      downloading(2, 'undated.iso'),
+      downloading(3, 'today.iso', { added: at }),
+      downloading(4, 'yesterday.iso', { added: at - day }),
+    ]
+    await open(state({ torrents }))
+    await $('main h2').waitForDisplayed()
+    // a column for whoever asks for it, from the headers' menu
+    await $('(//main//table)[1]//thead//th[1]').click({ button: 'right' })
+    await $('[role="menuitemcheckbox"]*=Added').click()
+    await browser.keys('Escape')
+    await settled()
+    await $('main').$('button*=Added').click()
+    await browser.waitUntil(async () => (await names())[0] === 'today.iso')
+    expect(await names()).toEqual(['today.iso', 'yesterday.iso', 'last-week.iso', 'undated.iso'])
+    await $('main').$('button*=Added').click()
+    await browser.waitUntil(async () => (await names())[0] === 'last-week.iso')
+    expect(await names()).toEqual(['last-week.iso', 'yesterday.iso', 'today.iso', 'undated.iso'])
+
+    // the day as it sorts, and the minute for whoever asks
+    const cells = await browser.execute(() => {
+      const at = [...document.querySelectorAll('main table:first-of-type thead th')].findIndex((th) => th.textContent?.trim().startsWith('Added'))
+      return [...document.querySelectorAll('main table:first-of-type tbody tr')].map((row) => {
+        const said = row.children[at].querySelector('span')
+        return said ? [said.textContent, said.title] : null
+      })
+    })
+    expect(cells[3]).toBe(null)
+    for (const [day, minute] of cells.slice(0, 3) as string[][]) {
+      expect(day).toMatch(/^20\d\d-\d\d-\d\d$/)
+      expect(minute).toMatch(new RegExp(`^${day} \\d\\d:\\d\\d$`))
+    }
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems('main')).toEqual([])
+    }
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('sorts the torrents by a column, and walks them with the arrow keys', async () => {
     await open(state({ torrents: TORRENTS }))
     await $('main h2').waitForDisplayed()

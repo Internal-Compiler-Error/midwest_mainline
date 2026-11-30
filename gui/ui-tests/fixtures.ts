@@ -74,7 +74,7 @@ export function state(over: Partial<State> = {}): State {
 }
 
 /** a row of a torrent the user hasn't sorted */
-export const UNSORTED = { category: null, tags: [] }
+export const UNSORTED = { category: null, tags: [], added: null }
 
 export function peer(addr: string, over: Partial<Peer> = {}): Peer {
   return {

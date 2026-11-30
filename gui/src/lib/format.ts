@@ -95,6 +95,15 @@ const WAITS: [number, string][] = [
   [1, 's'],
 ]
 
+/** The day of a unix-seconds instant, here, as it sorts: "2026-11-29"; with `time`, to the
+ * minute as well. */
+export function dayOf(secs: number, time = false): string {
+  const at = new Date(secs * 1000)
+  const two = (n: number) => String(n).padStart(2, '0')
+  const day = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
+  return time ? `${day} ${two(at.getHours())}:${two(at.getMinutes())}` : day
+}
+
 /** Wall-clock time of a unix-milliseconds instant, 24-hour, optionally to the millisecond. */
 export function timeOfDay(ms: number, millis = false): string {
   const time = new Date(ms).toLocaleTimeString(undefined, { hour12: false })

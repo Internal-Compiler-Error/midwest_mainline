@@ -95,7 +95,9 @@ web seed, whose `addr` is its URL. `utp` is true when `transport` is `utp`, for 
 before there was a `transport`.
 
 Every torrent, whatever its `kind`, also has `category` (a name, or null) and `tags` (names,
-in order, each once): see [Categories and tags](#categories-and-tags).
+in order, each once): see [Categories and tags](#categories-and-tags). And `added`, when it
+was added, in seconds since the Unix epoch: kept in its resume file, so the same after a
+restart, and null for a torrent added before this was kept.
 
 `reach` is what became of the peers a running torrent has tried, each address counted once by
 how its last dial went (null unless it's `downloading`): `connected` now, `incoming` of those

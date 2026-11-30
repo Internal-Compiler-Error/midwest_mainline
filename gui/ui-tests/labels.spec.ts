@@ -30,7 +30,7 @@ const torrents = () => [
   downloading(3, 'debian-14-netinst.iso', { category: 'Linux' }),
   downloading(4, 'unsorted.bin'),
   // sorted like the rest, whatever it's doing
-  { id: 5, category: 'Films', tags: [], kind: 'checking' as const, name: 'checked-film.mkv', checked_pieces: 10, total_pieces: 30 },
+  { id: 5, category: 'Films', tags: [], added: null, kind: 'checking' as const, name: 'checked-film.mkv', checked_pieces: 10, total_pieces: 30 },
 ]
 const sorted = () => state({ torrents: torrents(), settings: { ...settings, categories: { Films: { dir: FILMS }, Music: { dir: null } } } })
 

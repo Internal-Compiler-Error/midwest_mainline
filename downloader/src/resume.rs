@@ -68,6 +68,9 @@ pub struct ResumeData {
     pub peers: Vec<SocketAddr>,
     /// the user's category and tags for it (`category`, `tags`), each written only when set
     pub labels: Labels,
+    /// when the user added it, in seconds since the Unix epoch (`added`); a file written
+    /// before this was kept has none
+    pub added: Option<u64>,
 }
 
 /// The per-torrent switches the user flips, which live in the resume file.
@@ -101,6 +104,7 @@ impl ResumeData {
             feed: None,
             peers: vec![],
             labels: Labels::default(),
+            added: None,
         }
     }
 
@@ -125,6 +129,9 @@ impl ResumeData {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut dict = DictWriter::new();
+        if let Some(added) = self.added {
+            dict.int(b"added", added);
+        }
         if let Some(feed) = &self.feed {
             let mut btpk = DictWriter::new();
             btpk.bytes(b"k", &feed.key.public);
@@ -246,6 +253,10 @@ impl ResumeData {
                 .and_then(|name| crate::labels::name(name).ok()),
             _ => None,
         };
+        let added = match dict.remove(b"added".as_slice()) {
+            Some(BencodeItemView::Integer(at)) => u64::try_from(at).ok(),
+            _ => None,
+        };
         let labels = Labels {
             category: dict.remove(b"category".as_slice()).as_ref().and_then(text),
             tags: match dict.remove(b"tags".as_slice()) {
@@ -313,6 +324,7 @@ impl ResumeData {
             feed,
             peers,
             labels,
+            added,
         })
     }
 
@@ -576,6 +588,7 @@ struct Saved {
     feed: Option<Feed>,
     trackers: Vec<String>,
     labels: Labels,
+    added: Option<u64>,
 }
 
 impl Saved {
@@ -609,6 +622,7 @@ impl Saved {
             feed: self.feed.clone(),
             trackers: self.trackers.clone(),
             labels: self.labels.clone(),
+            added: self.added,
             ..ResumeData::from_torrent(torrent, root, &self.verified)
         }
     }
@@ -710,6 +724,8 @@ pub(crate) struct ResumeInputs {
     /// see `ResumeData::peers`; written for a stopped torrent only
     pub peers: Vec<SocketAddr>,
     pub labels: watch::Receiver<Labels>,
+    /// see `ResumeData::added`
+    pub added: Option<u64>,
 }
 
 impl ResumeInputs {
@@ -724,6 +740,7 @@ impl ResumeInputs {
             feed: self.feed.borrow().clone(),
             trackers: self.trackers.borrow().clone(),
             labels: self.labels.borrow().clone(),
+            added: self.added,
         }
     }
 }
@@ -967,6 +984,16 @@ mod test {
         let decoded = ResumeData::decode(&unnamed).unwrap();
         assert_eq!(decoded.labels.category, None);
         assert_eq!(decoded.labels.tags, labelled.labels.tags);
+
+        let dated = ResumeData {
+            added: Some(1_795_000_000),
+            ..paused.clone()
+        };
+        assert_eq!(ResumeData::decode(&dated.encode()).unwrap(), dated);
+        assert!(
+            !paused.encode().windows(7).any(|w| w == b"5:added"),
+            "left out of a file for a torrent from before it was kept"
+        );
 
         let skipping = ResumeData {
             selected: vec![false],
@@ -1247,6 +1274,7 @@ mod test {
                 trackers: watch::channel(torrent.all_trackers()).1,
                 peers: vec![],
                 labels: watch::channel(Labels::default()).1,
+                added: None,
             },
             dir.clone(),
             shutdown.clone(),
@@ -1310,6 +1338,7 @@ mod test {
                 trackers: watch::channel(torrent.all_trackers()).1,
                 peers: vec![],
                 labels: watch::channel(Labels::default()).1,
+                added: None,
             },
             resume_dir.clone(),
             shutdown.clone(),
@@ -1381,6 +1410,7 @@ mod test {
                 trackers: watch::channel(torrent.all_trackers()).1,
                 peers: vec![],
                 labels: watch::channel(Labels::default()).1,
+                added: None,
             },
             dir.join("nested"),
             shutdown.clone(),

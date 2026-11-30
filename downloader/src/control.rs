@@ -19,6 +19,9 @@ pub struct TorrentRow {
     /// that are being checked or moved, or have failed
     #[serde(flatten)]
     pub labels: Labels,
+    /// when it was added, in seconds since the Unix epoch; null for a torrent from before
+    /// this was kept
+    pub added: Option<u64>,
     #[serde(flatten)]
     pub state: TorrentState,
 }
@@ -27,6 +30,7 @@ fn rows(session: &Session, states: Vec<(TorrentId, TorrentState)>) -> Vec<Torren
     let row = |(id, state)| TorrentRow {
         id,
         labels: session.labels(id).unwrap_or_default(),
+        added: session.added(id),
         state,
     };
     states.into_iter().map(row).collect()

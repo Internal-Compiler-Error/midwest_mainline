@@ -54,7 +54,7 @@
   import * as Dialog from '$lib/components/ui/dialog'
   import { isMagnetUri, sourceName, type TorrentId } from './api'
   import DataTable, { type Column } from './DataTable.svelte'
-  import { REVEAL, humanBytes, percent } from './format'
+  import { REVEAL, dayOf, humanBytes, percent } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
   import Rate from './Rate.svelte'
@@ -146,6 +146,7 @@
     { key: 'up', label: 'Up', width: 145, right: true, title: 'how fast it is being shared', class: 'text-muted-foreground', value: up },
     { key: 'left', label: 'Time left', width: 130, right: true, title: TIME_LEFT_MEANS, value: (t) => timeLeft(t)?.likely ?? null },
     // there for whoever sorts their torrents, from the headers' menu: the list is wide enough without
+    { key: 'added', label: 'Added', width: 100, right: true, title: 'when it was added', class: 'text-muted-foreground', hidden: true, value: (t) => t.added },
     { key: 'category', label: 'Category', width: 110, class: 'truncate text-muted-foreground', hidden: true, value: (t) => t.category },
     { key: 'tags', label: 'Tags', width: 140, class: 'truncate text-muted-foreground', hidden: true, value: (t) => t.tags.join(', ') || null },
   ]
@@ -171,6 +172,8 @@
       {#if done !== null}<span class={isKnown(t) && t.completed ? 'text-success' : undefined}><Num value={done * 100} format={percent} /></span>{/if}
     {:else if col.key === 'state'}
       <span class={t.kind === 'failed' ? 'text-destructive' : undefined}><Flip text={stateOf(t)} /></span>
+    {:else if col.key === 'added'}
+      {#if t.added !== null}<span class="tabular-nums" title={dayOf(t.added, true)}>{dayOf(t.added)}</span>{/if}
     {:else if col.key === 'category'}
       {#if t.category !== null}<span title={t.category}>{t.category}</span>{/if}
     {:else if col.key === 'tags'}
