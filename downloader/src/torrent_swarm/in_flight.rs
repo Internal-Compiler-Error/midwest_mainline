@@ -2,7 +2,7 @@
 //! far each claimant (a peer or a web seed) has got in requesting the rest.
 
 use super::disk::{PieceWrites, Run};
-use crate::settings::BLOCK_SIZE;
+use crate::protocol::BLOCK_SIZE;
 use crate::torrent::Torrent;
 use crate::wire::{BlockRef, Piece};
 use bytes::Bytes;

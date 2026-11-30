@@ -2126,6 +2126,7 @@ impl Session {
             0 if !net.hides_address() => crate::net::free_port(),
             port => port,
         };
+        let (settings_tx, settings_rx) = watch::channel(config.settings.clone());
         let blocklist = Blocklist::default();
         let identity = Identity {
             peer_id: config.peer_id.unwrap_or_else(|| client.peer_id()),
@@ -2135,8 +2136,8 @@ impl Session {
             encryption: config.settings.encryption,
             net: net.clone(),
             blocklist: blocklist.clone(),
+            settings: settings_rx.clone(),
         };
-        let (settings_tx, settings_rx) = watch::channel(config.settings.clone());
         let blocklist_status = {
             let _on_runtime = rt.enter();
             crate::blocklist::maintain(blocklist, settings_rx.clone(), shutdown.clone())
@@ -2156,7 +2157,7 @@ impl Session {
             });
             let watch = dht.as_ref().map_or_else(Dht::none, Dht::watch);
             (
-                BtClient::new_with_shutdown(identity.clone(), shutdown.clone(), watch, settings_rx, events.clone()),
+                BtClient::new_with_shutdown(identity.clone(), shutdown.clone(), watch, events.clone()),
                 dht,
             )
         };
@@ -2211,6 +2212,7 @@ impl Session {
             client.check().map_err(anyhow::Error::msg)?;
         }
         settings.check_categories().map_err(anyhow::Error::msg)?;
+        settings.tuning.check().map_err(anyhow::Error::msg)?;
         settings.save(&self.data_dir)?;
         let restart = settings.restart_needed(&self.settings.borrow());
         self.slots.set_limit(slot_count(&settings));
@@ -4458,6 +4460,33 @@ mod test {
             id,
             |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
         );
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Tunables that couldn't be run with are refused whole, and nothing of them is kept;
+    /// ones that can are saved and are the settings from then on.
+    #[test]
+    fn tunables_out_of_range_are_refused_and_good_ones_are_kept() {
+        let dir = scratch("tuning");
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let before = session.settings();
+
+        let mut settings = before.clone();
+        settings.tuning.connections.half_open = 16;
+        settings.tuning.sharing.upload_slots = 0;
+        let e = session.update_settings(settings).unwrap_err();
+        assert!(e.to_string().contains("tuning.sharing.upload_slots is 0"), "{e}");
+        assert_eq!(session.settings(), before);
+
+        let mut settings = before.clone();
+        settings.tuning.connections.half_open = 16;
+        assert!(
+            !session.update_settings(settings.clone()).unwrap(),
+            "no restart for this one"
+        );
+        assert_eq!(session.settings(), settings);
+        assert_eq!(Settings::load(&dir).unwrap().tuning.connections.half_open, 16);
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }

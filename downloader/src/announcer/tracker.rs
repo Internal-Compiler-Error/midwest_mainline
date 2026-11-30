@@ -4,10 +4,8 @@
 use super::udp::UdpClient;
 use super::{Announcer, Row, SwarmCounts, TrackerState, http};
 use crate::events::{Event as BusEvent, PeerSource};
-use crate::settings::{
-    ANNOUNCE_INTERVAL_MAX, ANNOUNCE_INTERVAL_MIN, ANNOUNCE_RETRY, ANNOUNCE_RETRY_MAX, REANNOUNCE_MIN,
-};
 use crate::torrent_swarm::SwarmEvent;
+use crate::tuning::Trackers;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
@@ -86,26 +84,27 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// How long to wait before announcing again after `failures` consecutive failures.
-fn retry_delay(failures: u32) -> Duration {
-    ANNOUNCE_RETRY
+fn retry_delay(failures: u32, tuning: &Trackers) -> Duration {
+    tuning
+        .retry
         .saturating_mul(2u32.saturating_pow(failures.saturating_sub(1)))
-        .min(ANNOUNCE_RETRY_MAX)
+        .min(tuning.retry_max)
 }
 
 /// The wait until the next regular announce, from the tracker's `interval` and, if it sent
 /// one, `min interval` (in seconds; zero, negative and absurd values all happen).
-pub(super) fn announce_interval(interval: i64, min_interval: Option<i64>) -> Duration {
-    let secs = interval.max(min_interval.unwrap_or(0)).clamp(
-        ANNOUNCE_INTERVAL_MIN.as_secs() as i64,
-        ANNOUNCE_INTERVAL_MAX.as_secs() as i64,
-    );
-    Duration::from_secs(secs as u64)
+pub(super) fn announce_interval(interval: i64, min_interval: Option<i64>, tuning: &Trackers) -> Duration {
+    let asked = interval.max(min_interval.unwrap_or(0)).max(0) as u64;
+    // `max` then `min` rather than `clamp`, which panics on bounds the wrong way round
+    Duration::from_secs(asked)
+        .max(tuning.interval_min)
+        .min(tuning.interval_max)
 }
 
 /// A tracker's `min interval`, if it sent a positive one, capped like the interval itself.
-pub(super) fn asked_min_interval(min_interval: Option<i64>) -> Option<Duration> {
+pub(super) fn asked_min_interval(min_interval: Option<i64>, tuning: &Trackers) -> Option<Duration> {
     let secs = min_interval.filter(|&secs| secs > 0)?;
-    Some(Duration::from_secs(secs as u64).min(ANNOUNCE_INTERVAL_MAX))
+    Some(Duration::from_secs(secs as u64).min(tuning.interval_max))
 }
 
 /// Tracker-supplied text, made safe to log and show: lossy UTF-8, cut at 200 characters.
@@ -294,10 +293,11 @@ impl Tracker {
         self.allow_reannounce();
     }
 
-    /// The next announce the user asks for waits `REANNOUNCE_MIN` from the last one sent, or
+    /// The next announce the user asks for waits `reannounce_min` from the last one sent, or
     /// the tracker's `min interval` if that's longer, and not before a `retry in` is up.
     fn allow_reannounce(&self) {
-        let wait = self.min_interval.map_or(REANNOUNCE_MIN, |min| min.max(REANNOUNCE_MIN));
+        let least = self.announcer.identity.tuning().trackers.reannounce_min;
+        let wait = self.min_interval.map_or(least, |min| min.max(least));
         let from = (self.sent + wait).max(self.retry_at.unwrap_or(self.sent));
         self.row.update(|row| row.reannounce_from = Some(from));
     }
@@ -443,7 +443,7 @@ impl Tracker {
                                 self.allow_reannounce();
                                 wait
                             }
-                            _ => retry_delay(self.failures),
+                            _ => retry_delay(self.failures, &self.announcer.identity.tuning().trackers),
                         };
                         self.next_ready = Instant::now() + wait;
                         let next = self.next_ready;
@@ -472,21 +472,24 @@ mod test {
 
     #[test]
     fn retry_delay_doubles_and_caps() {
-        assert_eq!(retry_delay(1), ANNOUNCE_RETRY);
-        assert_eq!(retry_delay(2), ANNOUNCE_RETRY * 2);
-        assert_eq!(retry_delay(3), ANNOUNCE_RETRY * 4);
-        assert_eq!(retry_delay(40), ANNOUNCE_RETRY_MAX);
+        let tuning = Trackers::default();
+        assert_eq!(retry_delay(1, &tuning), tuning.retry);
+        assert_eq!(retry_delay(2, &tuning), tuning.retry * 2);
+        assert_eq!(retry_delay(3, &tuning), tuning.retry * 4);
+        assert_eq!(retry_delay(40, &tuning), tuning.retry_max);
     }
 
     #[test]
     fn announce_interval_is_clamped_and_honours_min_interval() {
-        assert_eq!(announce_interval(1800, None), Duration::from_secs(1800));
-        assert_eq!(announce_interval(0, None), ANNOUNCE_INTERVAL_MIN);
-        assert_eq!(announce_interval(-5, None), ANNOUNCE_INTERVAL_MIN);
-        assert_eq!(announce_interval(i64::MAX, None), ANNOUNCE_INTERVAL_MAX);
-        assert_eq!(announce_interval(120, Some(900)), Duration::from_secs(900));
-        assert_eq!(announce_interval(1800, Some(-1)), Duration::from_secs(1800));
-        assert_eq!(announce_interval(120, Some(i64::MAX)), ANNOUNCE_INTERVAL_MAX);
+        let tuning = Trackers::default();
+        let interval = |interval, min_interval| announce_interval(interval, min_interval, &tuning);
+        assert_eq!(interval(1800, None), Duration::from_secs(1800));
+        assert_eq!(interval(0, None), tuning.interval_min);
+        assert_eq!(interval(-5, None), tuning.interval_min);
+        assert_eq!(interval(i64::MAX, None), tuning.interval_max);
+        assert_eq!(interval(120, Some(900)), Duration::from_secs(900));
+        assert_eq!(interval(1800, Some(-1)), Duration::from_secs(1800));
+        assert_eq!(interval(120, Some(i64::MAX)), tuning.interval_max);
     }
 
     #[test]
@@ -556,7 +559,7 @@ mod test {
         let status = row.board.subscribe();
         let mut tracker = Tracker::new(Url::parse("http://t.test/announce").unwrap(), announcer(&events), row);
         let wait = Duration::from_secs(90 * 60);
-        assert!(wait > ANNOUNCE_RETRY_MAX);
+        assert!(wait > Trackers::default().retry_max);
         // the clock runs, so times are within a second of the one meant
         let about = |at: Instant, wait: Duration| {
             let meant = Instant::now() + wait;
@@ -578,8 +581,11 @@ mod test {
 
         tracker.sending();
         tracker.settle(AnnounceEvent::Started, refused(None)).await;
-        assert!(about(tracker.next_ready, retry_delay(2)));
-        assert!(about(status.borrow()[0].reannounce_from.unwrap(), REANNOUNCE_MIN));
+        assert!(about(tracker.next_ready, retry_delay(2, &Trackers::default())));
+        assert!(about(
+            status.borrow()[0].reannounce_from.unwrap(),
+            Trackers::default().reannounce_min
+        ));
 
         tracker
             .settle(AnnounceEvent::Started, refused(Some(RetryIn::After(Duration::MAX))))

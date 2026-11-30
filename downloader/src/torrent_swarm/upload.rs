@@ -4,9 +4,7 @@
 use crate::events::Event;
 use crate::layers::{self, Answer, MAX_HASH_READS};
 use crate::peer::parse_ut_metadata_request;
-use crate::settings::{
-    MAX_QUEUED_UPLOADS, MAX_SERVED_BLOCK, MAX_UNCHOKED_PEERS, METADATA_PIECE_SIZE, OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS,
-};
+use crate::protocol::{MAX_SERVED_BLOCK, METADATA_PIECE_SIZE};
 use crate::wire::{BlockRef, BtMessage, HashRequest, Hashes, Piece};
 use rand::seq::IndexedRandom;
 use std::collections::VecDeque;
@@ -18,8 +16,10 @@ use super::{SwarmEvent, TorrentSwarm};
 /// Bytes a peer may have accepted from us and not yet taken off the socket: read off disk,
 /// held by the upload limit, or queued for its writer. Requests past it are rejected, or a peer
 /// that asks for much and reads little would have us hold blocks in memory for it. As deep as
-/// the queue our `reqq` advertises, at the usual block size.
-pub(super) const MAX_UPLOAD_BACKLOG: usize = MAX_QUEUED_UPLOADS * crate::settings::BLOCK_SIZE;
+/// the queue our `reqq` advertises to it, at the usual block size.
+pub(super) fn max_upload_backlog(queued_limit: usize) -> usize {
+    queued_limit * crate::protocol::BLOCK_SIZE
+}
 
 /// What serving peers keeps besides each peer's own queue.
 #[derive(Default)]
@@ -35,8 +35,8 @@ pub(super) struct Uploads {
 /// Regular (non-optimistic) upload slots for `interested` peers. A handful of slots reciprocates
 /// with only a handful of a big swarm's leechers, and the rest have no reason to send us
 /// anything, so the count grows with the square root of the demand.
-pub(super) fn upload_slots(interested: usize) -> usize {
-    MAX_UNCHOKED_PEERS.max(interested.isqrt() + 1)
+pub(super) fn upload_slots(interested: usize, fewest: usize) -> usize {
+    fewest.max(interested.isqrt() + 1)
 }
 
 impl TorrentSwarm {
@@ -155,8 +155,8 @@ impl TorrentSwarm {
                 .as_ref()
                 .is_none_or(|view| view.offered.contains(&request.index));
         let sane = request.length > 0 && request.length <= MAX_SERVED_BLOCK;
-        let room = peer.queued_uploads() < MAX_QUEUED_UPLOADS
-            && peer.upload_backlog() + request.length as usize <= MAX_UPLOAD_BACKLOG;
+        let room = peer.queued_uploads() < peer.queued_limit
+            && peer.upload_backlog() + request.length as usize <= max_upload_backlog(peer.queued_limit);
         if !entitled || !verified || !sane || !room {
             if peer.send_reject(request).is_err() {
                 self.drop_peer(idx, "send failed");
@@ -267,7 +267,7 @@ impl TorrentSwarm {
         let interested = self.peers.iter().filter(|p| p.interested_us).count();
         let unchoked = self.peers.iter().filter(|p| !p.choked_them).count();
         let peer = &mut self.peers[idx];
-        if !peer.choked_them || unchoked >= upload_slots(interested) {
+        if !peer.choked_them || unchoked >= upload_slots(interested, self.tuning.sharing.upload_slots) {
             return;
         }
         self.shared.events.emit(Event::ChokeChanged {
@@ -295,10 +295,10 @@ impl TorrentSwarm {
             .collect();
         interested.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-        let slots = upload_slots(interested.len());
+        let slots = upload_slots(interested.len(), self.tuning.sharing.upload_slots);
         let mut to_unchoke: Vec<SocketAddr> = interested.iter().take(slots).map(|p| p.0).collect();
 
-        if round.is_multiple_of(OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS) {
+        if round.is_multiple_of(self.tuning.sharing.optimistic_every as u64) {
             let candidates: Vec<_> = interested.iter().filter(|p| !to_unchoke.contains(&p.0)).collect();
             if let Some(pick) = candidates.choose(&mut rand::rng()) {
                 to_unchoke.push(pick.0);
@@ -332,7 +332,7 @@ impl TorrentSwarm {
 #[cfg(test)]
 mod test {
     use super::super::test_support::*;
-    use super::MAX_UPLOAD_BACKLOG;
+    use super::max_upload_backlog;
 
     /// How fast one peer is served over loopback, blocks coming off a warm page cache:
     /// `cargo test --release -p downloader upload_throughput -- --ignored --nocapture`.
@@ -485,7 +485,7 @@ mod test {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    /// A peer that asks for far more than it reads gets rejects past MAX_UPLOAD_BACKLOG, rather
+    /// A peer that asks for far more than it reads gets rejects past `max_upload_backlog`, rather
     /// than having every block it asked for read off disk and queued in memory for it.
     #[tokio::test]
     async fn a_peer_that_does_not_read_cannot_queue_unbounded_uploads() {
@@ -527,7 +527,7 @@ mod test {
         tokio::time::timeout(Duration::from_secs(10), answers).await.unwrap();
         assert!(rejected > 0, "all {served} blocks were queued");
         assert!(
-            (served * LEN) as usize <= MAX_UPLOAD_BACKLOG + 4 * 1024 * 1024,
+            (served * LEN) as usize <= max_upload_backlog(500) + 4 * 1024 * 1024,
             "{served} blocks were queued, past what the socket buffers explain"
         );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -551,7 +551,7 @@ mod test {
             .await
             .unwrap();
 
-        // the choking algorithm runs every CHOKING_ROUND_INTERVAL; we're the only candidate
+        // the choking algorithm runs every choking round; we're the only candidate
         let unchoked = async {
             loop {
                 if let Some(Ok(BtMessage::Unchoke(_))) = leech.next().await {

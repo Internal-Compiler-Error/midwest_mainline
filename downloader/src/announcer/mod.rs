@@ -544,6 +544,7 @@ pub(crate) mod test {
                 client: crate::config::ClientId::ours(),
                 net: crate::net::Net::any(),
                 blocklist: Default::default(),
+                settings: crate::bt_client::default_settings(),
             }),
             stats: stats(false).1,
             events: events.downgrade(),
@@ -902,11 +903,11 @@ pub(crate) mod test {
     }
 
     /// An announce asked for out of turn goes out at once, but not again until
-    /// `REANNOUNCE_MIN` has passed, or the tracker's `min interval` if that's longer; the
+    /// `reannounce_min` has passed, or the tracker's `min interval` if that's longer; the
     /// refusal says when it will be allowed.
     #[tokio::test]
     async fn reannouncing_is_limited() {
-        use crate::settings::REANNOUNCE_MIN;
+        const REANNOUNCE_MIN: Duration = Duration::from_secs(60);
         let (url, mut requests) = fake_tracker(0).await;
         let (slow_url, mut slow_requests) = fake_tracker(900).await;
         let (events, _rx) = mpsc::channel(8);

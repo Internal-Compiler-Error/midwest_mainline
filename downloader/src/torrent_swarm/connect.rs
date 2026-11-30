@@ -3,7 +3,6 @@
 
 use crate::events::{DialFailure, Event, PeerSource};
 use crate::peer::Peer;
-use crate::settings::MAX_HALF_OPEN;
 use crate::stream::DialHints;
 use crate::wire::BitField;
 use std::io;
@@ -85,14 +84,20 @@ impl TorrentSwarm {
             remote_addr,
             ..connected
         };
-        let mut peer = Peer::new(connected, self.torrent.num_pieces(), self.next_conn, self.inbox.clone());
+        let mut peer = Peer::new(
+            connected,
+            self.torrent.num_pieces(),
+            self.next_conn,
+            self.inbox.clone(),
+            &self.tuning,
+        );
         peer.stats = known.stats.clone();
         let opened = self.open(&mut peer, extensions, dht);
         if let Err(e) = opened {
             info!("{remote_addr} went away during the opening exchange ({e})");
             self.directory
                 .entry(remote_addr)
-                .disconnected(&peer.stats, Instant::now());
+                .disconnected(&peer.stats, Instant::now(), &self.tuning.peers);
             return;
         }
 
@@ -191,7 +196,9 @@ impl TorrentSwarm {
         });
         self.directory.dialing.remove(&addr);
         let addr = canonical(addr);
-        self.directory.entry(addr).dial_failed(reason, Instant::now());
+        self.directory
+            .entry(addr)
+            .dial_failed(reason, Instant::now(), &self.tuning.peers);
         self.try_holepunch(addr);
     }
 
@@ -264,7 +271,7 @@ impl TorrentSwarm {
             && !self.directory.dialing.contains(&addr)
     }
 
-    /// Dials `addr` in the background (one of the `MAX_HALF_OPEN` at a time); the outcome comes
+    /// Dials `addr` in the background (one of `connections.half_open` at a time); the outcome comes
     /// back as `PeerConnected` or `DialFailed`. The caller has put it in `dialing`.
     pub(super) fn spawn_dial(&self, addr: SocketAddr, hints: DialHints) {
         let events = self.events_tx.clone();
@@ -272,9 +279,7 @@ impl TorrentSwarm {
         let our_id = self.shared.id.clone();
         let utp = self.shared.utp.borrow().clone();
         tokio::spawn(async move {
-            let Ok(_permit) = HALF_OPEN.acquire().await else {
-                return;
-            };
+            let _pass = HALF_OPEN.enter(|| our_id.tuning().connections.half_open).await;
             if events.upgrade().is_none() {
                 return;
             }
@@ -312,8 +317,8 @@ impl TorrentSwarm {
     }
 }
 
-/// See `MAX_HALF_OPEN`.
-static HALF_OPEN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_HALF_OPEN);
+/// Dials in flight, of every torrent; see `tuning::Connections::half_open`.
+static HALF_OPEN: crate::gate::Gate = crate::gate::Gate::new();
 
 #[cfg(test)]
 mod test {

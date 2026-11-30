@@ -125,7 +125,7 @@ mod test {
     /// Interested peers enough to take every upload slot, so the next one stays choked.
     async fn fill_upload_slots(handle: &TorrentSwarmHandle) -> Vec<Wire> {
         let mut fillers = Vec::new();
-        for n in 1..=crate::settings::MAX_UNCHOKED_PEERS {
+        for n in 1..=crate::tuning::Sharing::default().upload_slots {
             let mut filler = fake_peer(handle, &format!("10.0.0.{n}:6881")).await;
             filler.send(BtMessage::Interested(Interested)).await.unwrap();
             while !matches!(next(&mut filler).await, BtMessage::Unchoke(_)) {}

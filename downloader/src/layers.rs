@@ -752,6 +752,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         };
         let seed_port = free_port();
         let seeder = BtClient::new(identity(seed_port, b"-DL0100-v2-seeder..."), crate::dht::Dht::none());
@@ -893,6 +894,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         };
         crate::wire::shake_hands(&mut tcp, &full.info_hash, &us, V2Support::Only)
             .await

@@ -17,7 +17,7 @@ use crate::defs::Identity;
 use crate::dht::DhtWatch;
 use crate::events::{Event, EventBus};
 use crate::magnet::MagnetLink;
-use crate::settings::METADATA_PIECE_SIZE;
+use crate::protocol::METADATA_PIECE_SIZE;
 use crate::stream::DialHints;
 use crate::torrent::{Torrent, parse_torrent};
 use crate::torrent_swarm::{SwarmEvent, TorrentSwarmStats};
@@ -520,6 +520,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         }
     }
 

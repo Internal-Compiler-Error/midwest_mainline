@@ -62,7 +62,7 @@ impl TorrentSwarm {
     pub(super) fn block_arrived(&mut self, idx: usize, block: Piece) {
         let peer = &mut self.peers[idx];
         let from = peer.remote_addr;
-        if peer.block_received(&block).is_none() {
+        if peer.block_received(&block, &self.tuning.requests).is_none() {
             tracing::debug!("{from} sent a block we weren't waiting for, ignoring");
             self.wasted(from, block.len(), "unexpected");
             return;
@@ -111,7 +111,7 @@ impl TorrentSwarm {
                 self.piece_assembled(piece, in_flight);
             }
             Stored::Added { .. } => {
-                if let Some((writes, runs)) = self.in_flight.take_unwritten(piece, self.write_behind) {
+                if let Some((writes, runs)) = self.in_flight.take_unwritten(piece, self.tuning.memory.write_behind) {
                     self.disk.write(piece, &writes, runs);
                 }
                 if raced {
@@ -523,7 +523,7 @@ mod test {
     #[tokio::test]
     async fn blocks_are_written_as_they_arrive_and_the_piece_checked_from_disk() {
         let (mut swarm, handle, path) = swarm("write-first");
-        swarm.write_behind = 1;
+        swarm.tuning.memory.write_behind = 1;
         let mut stats = handle.stats();
         tokio::spawn(swarm.work_loop());
 
@@ -616,7 +616,7 @@ mod test {
     #[tokio::test]
     async fn what_a_given_up_piece_left_on_disk_doesnt_convict_the_next_peer() {
         let (mut swarm, handle, path) = swarm("stale-block");
-        swarm.write_behind = 1;
+        swarm.tuning.memory.write_behind = 1;
         let mut stats = handle.stats();
         tokio::spawn(swarm.work_loop());
 
@@ -648,7 +648,7 @@ mod test {
     #[tokio::test]
     async fn a_piece_that_failed_its_hash_is_written_over() {
         let (mut swarm, handle, path) = swarm("rewritten");
-        swarm.write_behind = 1;
+        swarm.tuning.memory.write_behind = 1;
         let mut stats = handle.stats();
         tokio::spawn(swarm.work_loop());
 

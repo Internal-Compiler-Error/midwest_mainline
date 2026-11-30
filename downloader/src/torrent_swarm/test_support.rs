@@ -7,7 +7,9 @@ pub(super) use crate::events::{EventBus, PeerSource};
 pub(super) use crate::external::ExternalAddress;
 pub(super) use crate::limiter::RateLimiter;
 pub(super) use crate::metadata::build_torrent_file;
-pub(super) use crate::settings::{CHOKING_ROUND_INTERVAL, MIN_REQUEST_WINDOW};
+/// the defaults of `tuning`, which the swarms under test run with
+pub(super) const CHOKING_ROUND_INTERVAL: Duration = Duration::from_secs(10);
+pub(super) const MIN_REQUEST_WINDOW: usize = 4;
 pub(super) use crate::storage::TorrentStorage;
 pub(super) use crate::stream::PeerStream;
 pub(super) use crate::torrent::parse_torrent;
@@ -152,6 +154,7 @@ pub(super) fn shared(settings: crate::config::SettingsWatch) -> Shared {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: settings.clone(),
         }),
         dht: crate::dht::Dht::none(),
         utp: crate::utp::none(),

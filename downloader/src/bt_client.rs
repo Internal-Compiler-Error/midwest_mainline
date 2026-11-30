@@ -1,5 +1,5 @@
 use crate::announcer::{Refused, TrackerStatus};
-use crate::config::{Settings, SettingsWatch};
+use crate::config::SettingsWatch;
 use crate::defs::Identity;
 use crate::dht::DhtWatch;
 use crate::events::{Event, EventBus, PeerSource};
@@ -9,7 +9,6 @@ use crate::lsd::Lsd;
 use crate::net::Net;
 use crate::peer::PeerSnapshot;
 use crate::portmap::{self, MappingWatch};
-use crate::settings::MAX_INBOUND_HANDSHAKES;
 use crate::storage::TorrentStorage;
 use crate::stream::PeerStream;
 use crate::torrent::{FilePriority, Torrent};
@@ -89,7 +88,7 @@ impl BtClient {
 
     /// `new` with a bus the caller already hands out to other components (the DHT node).
     pub fn with_events(id: Identity, dht: DhtWatch, events: EventBus) -> Self {
-        Self::new_with_shutdown(id, CancellationToken::new(), dht, default_settings(), events)
+        Self::new_with_shutdown(id, CancellationToken::new(), dht, events)
     }
 
     /// The stream of everything this client does; subscribe to it for a live view.
@@ -100,19 +99,14 @@ impl BtClient {
     /// Like `new`, but driven by a caller-supplied token, so an owner that already has its own
     /// cancellation scope (see `session::Session`) can stop the client along with everything
     /// else it started, rather than having to reach in for `shutdown_token` afterwards.
-    pub fn new_with_shutdown(
-        id: Identity,
-        shutdown: CancellationToken,
-        dht: DhtWatch,
-        settings: SettingsWatch,
-        events: EventBus,
-    ) -> Self {
+    pub fn new_with_shutdown(id: Identity, shutdown: CancellationToken, dht: DhtWatch, events: EventBus) -> Self {
+        let settings = id.settings.clone();
         let swarms = Arc::new(Mutex::new(HashMap::new()));
         // behind a proxy there's nothing to listen on or send datagrams from: no uTP, and no
         // listeners below
         let hidden = id.net.hides_address();
         let utp = if settings.borrow().utp && !hidden {
-            utp::start(id.serving.port(), shutdown.clone(), id.net.clone())
+            utp::start(id.serving.port(), shutdown.clone(), id.net.clone(), id.tuning())
         } else {
             utp::none()
         };
@@ -130,7 +124,12 @@ impl BtClient {
         };
         let client = Self {
             lsd: Arc::new(if on_the_lan {
-                Lsd::spawn(Arc::downgrade(&swarms), id.serving.port(), shutdown.clone())
+                Lsd::spawn(
+                    Arc::downgrade(&swarms),
+                    id.serving.port(),
+                    shutdown.clone(),
+                    settings.clone(),
+                )
             } else {
                 Lsd::off()
             }),
@@ -552,8 +551,9 @@ fn make_symlink(torrent: &Torrent, root: &Path, relative: &Path, target: &Path) 
     }
 }
 
-/// See `MAX_INBOUND_HANDSHAKES`.
-static INBOUND_HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_INBOUND_HANDSHAKES);
+/// Inbound connections in their opening exchange; see
+/// `tuning::Connections::inbound_handshakes`.
+static INBOUND_HANDSHAKES: crate::gate::Gate = crate::gate::Gate::new();
 
 /// Takes an inbound connection through its opening (see `stream::accept`), replies to the
 /// handshake if it names a torrent we serve, and hands the peer to that torrent's swarm. Every
@@ -569,7 +569,8 @@ async fn welcome(
         tracing::debug!("{remote_addr} is blocked, closing its connection");
         return;
     }
-    let Ok(_permit) = INBOUND_HANDSHAKES.try_acquire() else {
+    let tuning = id.tuning().connections;
+    let Some(_pass) = INBOUND_HANDSHAKES.try_enter(tuning.inbound_handshakes) else {
         tracing::debug!("{remote_addr} turned away, too many inbound handshakes in progress");
         return;
     };
@@ -580,7 +581,7 @@ async fn welcome(
             .unwrap_or_default()
     };
     let opening = tokio::time::timeout(
-        crate::settings::HANDSHAKE_TIMEOUT,
+        tuning.handshake_timeout,
         crate::stream::accept(stream, id.encryption, served),
     );
     let (mut stream, handshake) = match opening.await {
@@ -697,7 +698,9 @@ impl Drop for Adding {
 /// A settings watch that stays at the defaults, for a client with nobody to change them. Its
 /// sender lives for good: a watch whose sender is gone reports a change, an error, on every
 /// call, and a loop that waits for changes would spin on it.
+#[cfg(test)]
 pub(crate) fn default_settings() -> SettingsWatch {
+    use crate::config::Settings;
     static DEFAULTS: std::sync::LazyLock<watch::Sender<Settings>> =
         std::sync::LazyLock::new(|| watch::Sender::new(Settings::default()));
     DEFAULTS.subscribe()
@@ -739,6 +742,7 @@ mod test {
                 client: crate::config::ClientId::ours(),
                 net: crate::net::Net::any(),
                 blocklist: Default::default(),
+                settings: crate::bt_client::default_settings(),
             },
             crate::dht::Dht::none(),
         );
@@ -782,6 +786,7 @@ mod test {
                 client: crate::config::ClientId::ours(),
                 net: crate::net::Net::any(),
                 blocklist: crate::blocklist::Blocklist::of(crate::blocklist::parse("127.0.0.1\n").ranges),
+                settings: crate::bt_client::default_settings(),
             },
             crate::dht::Dht::none(),
             bus,
@@ -832,6 +837,7 @@ mod test {
                     client: crate::config::ClientId::ours(),
                     net: crate::net::Net::any(),
                     blocklist: Default::default(),
+                    settings: crate::bt_client::default_settings(),
                 },
                 crate::dht::Dht::none(),
                 bus,

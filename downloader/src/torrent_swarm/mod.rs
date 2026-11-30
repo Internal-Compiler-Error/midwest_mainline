@@ -8,12 +8,9 @@ use crate::layers::LayerFetch;
 use crate::limiter::RateLimiter;
 pub(crate) use crate::peer::ConnectedPeer;
 use crate::peer::{Inbox, Incoming, Peer, PeerSnapshot};
-use crate::settings::{
-    BLOCK_REQUEST_TIMEOUT, CHOKING_ROUND_INTERVAL, KEEPALIVE_INTERVAL, PEER_TIMEOUT, PEX_INTERVAL, SWARM_INBOX,
-    TEX_INTERVAL, WIND_DOWN,
-};
 use crate::storage::TorrentStorage;
 use crate::torrent::{FilePriority, Torrent};
+use crate::tuning::Tuning;
 use crate::utp::UtpWatch;
 use crate::webseed::{Failure, WebSeed};
 use crate::wire::{BlockRef, BtMessage, Piece, V2Support};
@@ -342,8 +339,8 @@ pub struct TorrentSwarm {
     hashing: BTreeSet<u32>,
     /// where blocks are written and finished pieces checked
     disk: disk::Disk,
-    /// how many of a piece's blocks wait in memory before they're queued to be written
-    write_behind: usize,
+    /// the tunables as of the last second (see `retune`)
+    tuning: Tuning,
     /// BEP 52: the piece layers a v2 torrent from a magnet still needs from peers; its pieces
     /// can't be checked (so aren't picked) until their file's layer is in
     layers: LayerFetch,
@@ -364,6 +361,13 @@ pub struct TorrentSwarm {
     announcers: Arc<std::sync::Mutex<Announcers>>,
     /// cancels the announcers' token when the swarm goes away, so they get to say goodbye
     _stop_announcers: DropGuard,
+}
+
+/// A ticker whose period was changed starts over at the new one.
+fn retime(ticker: &mut tokio::time::Interval, before: Duration, now: Duration) {
+    if before != now {
+        *ticker = tokio::time::interval_at(tokio::time::Instant::now() + now, now);
+    }
 }
 
 impl TorrentSwarm {
@@ -398,8 +402,9 @@ impl TorrentSwarm {
         let stat = TorrentSwarmStats::for_verified(&torrent, verified, wanted);
         let (stat_tx, stat_rx) = watch::channel(stat.clone());
 
+        let tuning = shared.settings.borrow().tuning;
         let (events_tx, events_rx) = mpsc::channel(512);
-        let (inbox, incoming) = mpsc::channel(SWARM_INBOX);
+        let (inbox, incoming) = mpsc::channel(tuning.connections.swarm_inbox);
         let (peers_tx, peers_rx) = watch::channel(vec![]);
         let (reach_tx, reach_rx) = watch::channel(Reach::default());
         let events_tx_weak = events_tx.downgrade();
@@ -466,7 +471,7 @@ impl TorrentSwarm {
             in_flight: InFlightPieces::default(),
             hashing: BTreeSet::new(),
             disk,
-            write_behind: crate::settings::WRITE_BEHIND_BLOCKS,
+            tuning,
             web_seeds,
             next_web_job: 0,
             uploads: Uploads::default(),
@@ -523,7 +528,7 @@ impl TorrentSwarm {
     async fn wind_down(&mut self) {
         let _way_back = self.stop.borrow().clone();
         self.peers.clear();
-        let patience = tokio::time::sleep(WIND_DOWN);
+        let patience = tokio::time::sleep(self.tuning.connections.wind_down);
         tokio::pin!(patience);
         while !self.hashing.is_empty() {
             tokio::select! {
@@ -543,12 +548,12 @@ impl TorrentSwarm {
     /// socket.
     async fn work_loop(mut self) {
         let mut housekeeping_ticker = interval(Duration::from_secs(1));
-        let mut keepalive_ticker = interval(KEEPALIVE_INTERVAL);
+        let mut keepalive_ticker = interval(self.tuning.connections.keepalive);
         keepalive_ticker.tick().await; // the first tick fires immediately; skip it
-        let mut choking_ticker = interval(CHOKING_ROUND_INTERVAL);
+        let mut choking_ticker = interval(self.tuning.sharing.choking_round);
         let mut choking_round: u64 = 0;
-        let mut pex_ticker = interval(PEX_INTERVAL);
-        let mut tex_ticker = interval(TEX_INTERVAL);
+        let mut pex_ticker = interval(self.tuning.discovery.pex_interval);
+        let mut tex_ticker = interval(self.tuning.discovery.tex_interval);
 
         loop {
             let pass_due = self.picker.pass_due;
@@ -584,7 +589,16 @@ impl TorrentSwarm {
                     // the last TorrentSwarmHandle is gone: this torrent is being dropped
                     None => break,
                 },
-                _ = housekeeping_ticker.tick() => self.housekeeping(),
+                _ = housekeeping_ticker.tick() => {
+                    self.housekeeping();
+                    if let Some(before) = self.retune() {
+                        let now = self.tuning;
+                        retime(&mut keepalive_ticker, before.connections.keepalive, now.connections.keepalive);
+                        retime(&mut choking_ticker, before.sharing.choking_round, now.sharing.choking_round);
+                        retime(&mut pex_ticker, before.discovery.pex_interval, now.discovery.pex_interval);
+                        retime(&mut tex_ticker, before.discovery.tex_interval, now.discovery.tex_interval);
+                    }
+                }
                 _ = keepalive_ticker.tick() => {
                     self.broadcast(Peer::send_keepalive);
                 }
@@ -716,6 +730,16 @@ impl TorrentSwarm {
         });
     }
 
+    /// Takes up a change to the tunables, if there was one: `Some` of what they were before.
+    fn retune(&mut self) -> Option<Tuning> {
+        if !self.shared.settings.has_changed().unwrap_or(false) {
+            return None;
+        }
+        let before = self.tuning;
+        self.tuning = self.shared.settings.borrow_and_update().tuning;
+        (before != self.tuning).then_some(before)
+    }
+
     /// Drops the peers that have gone silent, and takes back the pieces of those that stopped
     /// delivering (as opposed to disconnecting outright), which would otherwise hold their
     /// slots forever.
@@ -723,18 +747,18 @@ impl TorrentSwarm {
         let mut stalled = Vec::new();
         let mut silent = Vec::new();
         for (idx, peer) in self.peers.iter().enumerate() {
-            if peer.last_received.elapsed() > PEER_TIMEOUT {
+            if peer.last_received.elapsed() > self.tuning.connections.peer_timeout {
                 silent.push(idx);
                 continue;
             }
-            if peer.stalled(BLOCK_REQUEST_TIMEOUT) {
+            if peer.stalled(self.tuning.requests.block_timeout) {
                 stalled.extend(peer.requested.keys().map(|req| (req.index, peer.remote_addr)));
             }
         }
         for idx in silent.into_iter().rev() {
             info!(
                 "{} timed out (no messages for {:?}), disconnecting",
-                self.peers[idx].remote_addr, PEER_TIMEOUT
+                self.peers[idx].remote_addr, self.tuning.connections.peer_timeout
             );
             self.drop_peer(idx, "timed out");
         }
@@ -753,7 +777,7 @@ impl TorrentSwarm {
     }
 
     fn ban(&mut self, addr: SocketAddr) {
-        self.directory.entry(addr).ban(Instant::now());
+        self.directory.entry(addr).ban(Instant::now(), &self.tuning.peers);
     }
 
     fn peer_index(&self, addr: SocketAddr) -> Option<usize> {
@@ -779,7 +803,7 @@ impl TorrentSwarm {
         }
         self.directory
             .entry(peer.remote_addr)
-            .disconnected(&peer.stats, Instant::now());
+            .disconnected(&peer.stats, Instant::now(), &self.tuning.peers);
         for piece in self.in_flight.held_by(peer.remote_addr) {
             self.release_claim(piece, peer.remote_addr);
         }

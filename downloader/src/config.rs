@@ -3,6 +3,7 @@
 
 use crate::labels::Category;
 use crate::paths::default_download_dir;
+use crate::tuning::Tuning;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -438,6 +439,9 @@ pub struct Settings {
     /// the categories torrents are sorted into that have something said about them, by name
     /// (see `labels`); `Session::define_category` and `remove_category` change it
     pub categories: BTreeMap<String, Category>,
+    /// how much memory, how many connections, how long to wait: see `tuning`, where each one
+    /// says when a change to it applies
+    pub tuning: Tuning,
 }
 
 impl Default for Settings {
@@ -461,6 +465,7 @@ impl Default for Settings {
             blocklist: None,
             blocked_addresses: vec![],
             categories: BTreeMap::new(),
+            tuning: Tuning::default(),
         }
     }
 }
@@ -502,6 +507,7 @@ impl Settings {
             || self.port_mapping != before.port_mapping
             || self.interface != before.interface
             || self.proxy != before.proxy
+            || self.tuning.restart_needed(&before.tuning)
     }
 
     /// What the client calls itself: `client` if it's set and fits where it's sent, else
@@ -536,7 +542,7 @@ impl Settings {
     pub fn load(data_dir: &Path) -> anyhow::Result<Self> {
         let path = data_dir.join(FILE_NAME);
         match std::fs::read(&path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            Ok(bytes) => Ok(Self::read(&bytes, &path).unwrap_or_else(|e| {
                 let bad = path.with_extension("json.bad");
                 match std::fs::rename(&path, &bad) {
                     Ok(()) => tracing::warn!(
@@ -554,6 +560,30 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
+    }
+
+    /// The settings a file's bytes hold. A file somebody wrote by hand is taken as far as it
+    /// can be, and what isn't taken is said: a key that names no setting is left out (it may
+    /// be one of another version), and a tunable outside its range is moved into it.
+    fn read(bytes: &[u8], path: &Path) -> serde_json::Result<Self> {
+        let (mut settings, unknown) = Self::parse(bytes)?;
+        for key in unknown {
+            tracing::warn!("{}: there is no setting {key}, so it's ignored", path.display());
+        }
+        for problem in settings.tuning.problems() {
+            tracing::warn!("{}: {problem} It's changed to fit.", path.display());
+        }
+        settings.tuning.repair();
+        Ok(settings)
+    }
+
+    /// Settings from JSON, and the keys in it that name no setting, as paths (`tuning.memory.x`).
+    pub fn parse(bytes: &[u8]) -> serde_json::Result<(Self, Vec<String>)> {
+        let mut unknown = vec![];
+        let mut json = serde_json::Deserializer::from_slice(bytes);
+        let settings = serde_ignored::deserialize(&mut json, |path| unknown.push(path.to_string()))?;
+        json.end()?;
+        Ok((settings, unknown))
     }
 
     /// Writes the settings to `data_dir`, unless a file is there that can't be read: that one
@@ -585,6 +615,12 @@ mod test {
 
     #[test]
     fn only_next_start_settings_need_a_restart() {
+        let mut tuned = Settings::default();
+        tuned.tuning.connections.half_open = 8;
+        assert!(!tuned.restart_needed(&Settings::default()));
+        tuned.tuning.utp.max_connections = 8;
+        assert!(tuned.restart_needed(&Settings::default()));
+
         let before = Settings::default();
         let live = Settings {
             upload_limit: 1,
@@ -731,6 +767,39 @@ mod test {
         changed.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), changed);
         assert!(!dir.join("settings.json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file written by hand is taken as far as it can be: a key that names no setting is
+    /// left out and a tunable outside its range is moved into it, and the rest stands.
+    #[test]
+    fn a_file_with_unknown_keys_and_values_out_of_range_still_loads() {
+        let dir = std::env::temp_dir().join(format!("downloader-settings-tuning-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = r#"{
+            "listen_port": 7000,
+            "no_such_setting": true,
+            "tuning": {
+                "sharing": {"upload_slots": 0, "gone_in_this_version": 3},
+                "connections": {"half_open": 32}
+            }
+        }"#;
+        assert_eq!(
+            Settings::parse(file.as_bytes()).unwrap().1,
+            ["no_such_setting", "tuning.sharing.gone_in_this_version"]
+        );
+
+        std::fs::write(dir.join(FILE_NAME), file).unwrap();
+        let loaded = Settings::load(&dir).unwrap();
+        assert_eq!(loaded.listen_port, 7000);
+        assert_eq!(loaded.tuning.connections.half_open, 32);
+        assert_eq!(loaded.tuning.sharing.upload_slots, 1, "the least it may be");
+        assert_eq!(loaded.tuning.check(), Ok(()));
+        assert!(
+            dir.join(FILE_NAME).exists(),
+            "nothing was wrong enough to set the file aside"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

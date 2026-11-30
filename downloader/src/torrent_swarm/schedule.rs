@@ -3,7 +3,7 @@
 
 use crate::events::Event;
 use crate::peer::Peer;
-use crate::settings::{BLOCK_SIZE, ENDGAME_LAST_PIECES, ENDGAME_LAST_RACERS, ENDGAME_RACERS, MAX_UNWRITTEN_BYTES};
+use crate::protocol::BLOCK_SIZE;
 use crate::torrent::FilePriority;
 use bitvec::prelude::*;
 use rand::RngExt;
@@ -46,8 +46,6 @@ pub(super) struct Picker {
     /// delivers (it graduates), chokes us, or goes away.
     pub(super) exploring: BTreeSet<SocketAddr>,
     pub(super) explore_slots: usize,
-    /// how much may wait to be written before new pieces stop being handed out
-    pub(super) budget: usize,
     /// block requests sent to any peer this session, UCB's `t`
     pub(super) total_picks: usize,
     /// when `schedule` last ran
@@ -75,7 +73,6 @@ impl Picker {
             selected: vec![],
             file_priorities: vec![],
             exploring: BTreeSet::new(),
-            budget: MAX_UNWRITTEN_BYTES,
             total_picks: 0,
             last_pass: Instant::now(),
             pass_due: None,
@@ -158,7 +155,7 @@ impl TorrentSwarm {
             return;
         };
         let peer = &self.peers[idx];
-        if peer.requested.len() < peer.request_window() {
+        if peer.requested.len() < peer.request_window(&self.tuning.requests) {
             if self.picker.missing.is_empty() {
                 self.race_for_peer(idx);
             } else {
@@ -175,7 +172,7 @@ impl TorrentSwarm {
     /// Whether the peer's window has room past what it's asked for and what its pieces still
     /// have queued for it.
     fn has_room(&self, peer: &Peer) -> bool {
-        peer.requested.len() + self.in_flight.backlog(peer.remote_addr) < peer.request_window()
+        peer.requested.len() + self.in_flight.backlog(peer.remote_addr) < peer.request_window(&self.tuning.requests)
     }
 
     /// Hands out missing pieces to eligible peers with room in their window, best UCB score
@@ -200,7 +197,7 @@ impl TorrentSwarm {
                 self.web_seeds
                     .iter()
                     .enumerate()
-                    .filter(|(_, w)| w.has_room(now))
+                    .filter(|(_, w)| w.has_room(now, &self.tuning.web_seeds))
                     .map(|(i, w)| (Source::Web(i), w.stats.score(self.picker.total_picks, rate_scale))),
             );
         }
@@ -209,7 +206,7 @@ impl TorrentSwarm {
         loop {
             let mut assigned = false;
             for &(source, _) in &order {
-                if self.disk.unwritten.load(Ordering::Relaxed) >= self.picker.budget {
+                if self.disk.unwritten.load(Ordering::Relaxed) >= self.tuning.memory.unwritten {
                     return;
                 }
                 let idx = match source {
@@ -232,7 +229,7 @@ impl TorrentSwarm {
                 assigned = true;
                 tracing::debug!(
                     "requesting piece {piece} from {addr} (window {})",
-                    self.peers[idx].request_window()
+                    self.peers[idx].request_window(&self.tuning.requests)
                 );
             }
             if !assigned {
@@ -316,10 +313,11 @@ impl TorrentSwarm {
     }
 
     pub(super) fn racers_per_piece(&self) -> usize {
-        if self.in_flight.len() <= ENDGAME_LAST_PIECES {
-            ENDGAME_LAST_RACERS
+        let tuning = &self.tuning.requests;
+        if self.in_flight.len() <= tuning.endgame_last_pieces {
+            tuning.endgame_last_racers
         } else {
-            ENDGAME_RACERS
+            tuning.endgame_racers
         }
     }
 
@@ -375,7 +373,9 @@ impl TorrentSwarm {
         if !peer.ready() {
             return;
         }
-        let room = peer.request_window().saturating_sub(peer.requested.len());
+        let room = peer
+            .request_window(&self.tuning.requests)
+            .saturating_sub(peer.requested.len());
         for _ in 0..room.min(self.in_flight.backlog(peer.remote_addr)) {
             // over the download limit for now; housekeeping's schedule() retries
             if !self.shared.limiter.take_download(BLOCK_SIZE) {
@@ -489,6 +489,31 @@ mod test {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    /// A write budget changed in the settings is the one a running torrent goes by.
+    #[tokio::test]
+    async fn a_changed_write_budget_is_taken_up_while_running() {
+        let (mut swarm, _handle, path) = swarm("retuned");
+        let (settings, watched) = tokio::sync::watch::channel(crate::config::Settings::default());
+        swarm.shared.settings = watched;
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(crate::wire::HaveAll));
+        swarm.peers[0].choked_us = false;
+        swarm.picker.exploring.insert(swarm.peers[0].remote_addr);
+
+        let waiting = 2 * swarm.tuning.memory.unwritten;
+        swarm.disk.unwritten.store(waiting, Ordering::Relaxed);
+        assert!(swarm.retune().is_none(), "nothing was changed yet");
+        swarm.assign_pieces(None);
+        assert_eq!(swarm.in_flight.len(), 0);
+
+        settings.send_modify(|settings| settings.tuning.memory.unwritten = 2 * waiting);
+        assert!(swarm.retune().is_some());
+        swarm.assign_pieces(None);
+        assert!(swarm.in_flight.len() > 0, "the larger budget has room for what waits");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     /// While more than the budget waits to be written no piece is handed out, and once the
     /// disk has caught up they are again.
     #[tokio::test]
@@ -500,11 +525,17 @@ mod test {
         swarm.peers[0].choked_us = false;
         swarm.picker.exploring.insert(swarm.peers[0].remote_addr);
 
-        swarm.disk.unwritten.store(swarm.picker.budget, Ordering::Relaxed);
+        swarm
+            .disk
+            .unwritten
+            .store(swarm.tuning.memory.unwritten, Ordering::Relaxed);
         swarm.assign_pieces(None);
         assert_eq!(swarm.in_flight.len(), 0);
 
-        swarm.disk.unwritten.store(swarm.picker.budget - 1, Ordering::Relaxed);
+        swarm
+            .disk
+            .unwritten
+            .store(swarm.tuning.memory.unwritten - 1, Ordering::Relaxed);
         swarm.assign_pieces(None);
         assert!(swarm.in_flight.len() > 0);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

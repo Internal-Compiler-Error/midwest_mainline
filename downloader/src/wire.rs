@@ -639,6 +639,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         };
 
         let server = tokio::spawn(async move {
@@ -678,6 +679,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         };
         // the acceptor's view, as `bt_client::welcome` has it, and what the dialler ends up with
         async fn open(

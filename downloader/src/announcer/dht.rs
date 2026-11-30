@@ -1,5 +1,5 @@
-//! The DHT as a peer source (BEP 5): every DHT_ANNOUNCE_INTERVAL (sooner while lookups come
-//! back empty, see DHT_RETRY), look the info hash up, hand whatever peers come back to the
+//! The DHT as a peer source (BEP 5): every `dht_announce_interval` of the tuning (sooner
+//! while lookups come back empty, see `dht_retry`), look the info hash up, hand whatever peers come back to the
 //! swarm, and announce our port to the nodes that issued tokens. With an IPv6 node too (BEP
 //! 32), both DHTs are looked up at once and their peers merged. Now and then a lookup also
 //! collects BEP 33's scrape filters, for an estimate of the swarm's size.
@@ -8,7 +8,6 @@ use super::tracker::SCRAPE_INTERVAL;
 use super::{Announcer, Row, SwarmCounts, TrackerState};
 use crate::dht::{DhtHandle, DhtWatch};
 use crate::events::{Event as BusEvent, PeerSource};
-use crate::settings::{DHT_ANNOUNCE_INTERVAL, DHT_RETRY};
 use crate::torrent_swarm::SwarmEvent;
 use midwest_mainline::dht::client::{DhtClient, GetPeersResult, SwarmEstimate};
 use midwest_mainline::types::{InfoHash, NodeInfo, Token};
@@ -34,7 +33,7 @@ pub(super) async fn announce(announcer: Announcer, dht: DhtWatch, row: Row) {
         return;
     };
     let port = Some(identity.serving.port());
-    let mut retry = DHT_RETRY;
+    let mut retry = identity.tuning().discovery.dht_retry;
     let mut last_scrape = None;
 
     loop {
@@ -52,13 +51,14 @@ pub(super) async fn announce(announcer: Announcer, dht: DhtWatch, row: Row) {
             lookups = futures::future::join_all(lookups) => lookups,
         };
         let round = Round::of(lookups, scrape);
+        let tuning = identity.tuning().discovery;
         let wait = if round.peers.is_empty() {
-            let wait = retry;
-            retry = (retry * 2).min(DHT_ANNOUNCE_INTERVAL);
+            let wait = retry.min(tuning.dht_announce_interval);
+            retry = (retry * 2).min(tuning.dht_announce_interval);
             wait
         } else {
-            retry = DHT_RETRY;
-            DHT_ANNOUNCE_INTERVAL
+            retry = tuning.dht_retry;
+            tuning.dht_announce_interval
         };
         let next = Some(Instant::now() + wait);
         bus.emit(BusEvent::DhtLookup {

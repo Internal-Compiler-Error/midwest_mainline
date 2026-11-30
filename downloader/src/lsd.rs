@@ -1,13 +1,13 @@
 //! Local Service Discovery (BEP 14): peers on the same LAN find each other by multicasting
 //! `BT-SEARCH` messages naming the torrents they serve, to an IPv4 group and an IPv6 one. A
-//! task per family sends one message naming every torrent every LSD_INTERVAL (and right after
+//! task per family sends one message naming every torrent every `lsd_interval` of the tuning (and right after
 //! a torrent is added), and listens for everyone else's; a message naming a torrent we have
 //! turns its sender into a `PeersDiscovered` for that swarm. Private torrents (BEP 27) take no
 //! part. A host without IPv6 runs the IPv4 half alone.
 
+use crate::config::SettingsWatch;
 use crate::events::PeerSource;
 use crate::magnet::decode_hex;
-use crate::settings::LSD_INTERVAL;
 use crate::torrent_swarm::TorrentSwarmHandle;
 use midwest_mainline::types::InfoHash;
 use rand::RngExt;
@@ -66,7 +66,7 @@ impl Lsd {
         }
     }
 
-    pub fn spawn(swarms: Swarms, tcp_port: u16, shutdown: CancellationToken) -> Lsd {
+    pub fn spawn(swarms: Swarms, tcp_port: u16, shutdown: CancellationToken, settings: SettingsWatch) -> Lsd {
         // tells our own announces apart from another client's on this machine
         let cookie: Arc<str> = format!("{:08x}", rand::rng().random::<u32>()).into();
         let announce_now = [Family::V4, Family::V6].map(|family| {
@@ -78,6 +78,7 @@ impl Lsd {
                 cookie.clone(),
                 announce_now.clone(),
                 shutdown.clone(),
+                settings.clone(),
             ));
             announce_now
         });
@@ -98,6 +99,7 @@ async fn run(
     cookie: Arc<str>,
     announce_now: Arc<Notify>,
     shutdown: CancellationToken,
+    settings: SettingsWatch,
 ) {
     let socket = match multicast_socket(family) {
         Ok(socket) => socket,
@@ -134,8 +136,9 @@ async fn run(
                     }
                 }
             }
+            let interval = settings.borrow().tuning.discovery.lsd_interval;
             tokio::select! {
-                _ = tokio::time::sleep(LSD_INTERVAL) => {}
+                _ = tokio::time::sleep(interval) => {}
                 _ = announce_now.notified() => {}
             }
         }

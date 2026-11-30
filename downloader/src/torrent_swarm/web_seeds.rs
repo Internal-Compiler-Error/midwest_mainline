@@ -2,7 +2,7 @@
 //! their own, and their part in the endgame.
 
 use crate::peer::PeerSnapshot;
-use crate::settings::BLOCK_SIZE;
+use crate::protocol::BLOCK_SIZE;
 use crate::webseed::{self, Failure, WebJob};
 use crate::wire::Piece;
 use std::net::SocketAddr;
@@ -56,14 +56,14 @@ impl TorrentSwarm {
     /// Gives web seed `seed` a run of consecutive missing pieces, as long as its rate earns
     /// (see `WebSeed::run_bytes`), and starts fetching it. Returns the bytes it took on.
     pub(super) fn assign_web_run(&mut self, seed: usize) -> Option<usize> {
-        if !self.web_seeds[seed].has_room(Instant::now()) {
+        if !self.web_seeds[seed].has_room(Instant::now(), &self.tuning.web_seeds) {
             return None;
         }
         let first_pos = self.pick_piece_for_web()?;
         let first = self.picker.missing[first_pos];
         let tier = self.tier(first);
         let piece_size = self.torrent.piece_size as usize;
-        let max_pieces = (self.web_seeds[seed].run_bytes() / piece_size).max(1);
+        let max_pieces = (self.web_seeds[seed].run_bytes(&self.tuning.web_seeds) / piece_size).max(1);
         // where each of the next pieces sits in `missing`, if it's there; a run doesn't go on
         // into a lower tier: not from a high file into a normal one, nor from a file's first
         // pieces into its middle while its last ones wait
@@ -136,7 +136,7 @@ impl TorrentSwarm {
             .collect();
         seeds.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (seed, _) in seeds {
-            while self.web_seeds[seed].has_room(now) {
+            while self.web_seeds[seed].has_room(now, &self.tuning.web_seeds) {
                 let addr = self.web_seeds[seed].addr;
                 let Some((_, piece)) = self
                     .in_flight
@@ -193,6 +193,7 @@ impl TorrentSwarm {
             end,
             redirects: w.redirects.clone(),
             net: self.shared.id.net.clone(),
+            tuning: self.tuning.web_seeds,
         };
         let events = self.events_tx.clone();
         tokio::spawn(async move {
@@ -219,7 +220,8 @@ impl TorrentSwarm {
 
     pub(super) fn web_block_arrived(&mut self, seed: usize, job: u64, block: Piece) {
         let w = &mut self.web_seeds[seed];
-        w.stats.block_received(block.len() as usize, Instant::now());
+        w.stats
+            .block_received(block.len() as usize, Instant::now(), self.tuning.requests.rate_window);
         self.stat.downloaded += block.len() as u64;
         let addr = w.addr;
         if self.in_flight.holds(addr, block.index) {
@@ -248,7 +250,7 @@ impl TorrentSwarm {
             Ok(()) => w.succeeded(),
             Err(failure) => {
                 warn!("web seed {} failed: {failure}", w.url);
-                w.failed(failure, Instant::now());
+                w.failed(failure, Instant::now(), &self.tuning.web_seeds);
             }
         }
         // whatever it didn't deliver goes back up for grabs

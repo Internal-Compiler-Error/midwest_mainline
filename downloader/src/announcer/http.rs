@@ -7,7 +7,7 @@ use super::tracker::{
 };
 use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::net::{Http, Net};
-use crate::settings::{HTTP_TRACKER_TIMEOUT, TRACKER_RESPONSE_MAX};
+use crate::tuning::Trackers;
 use anyhow::{Context, bail};
 use juicy_bencode::BencodeItemView;
 use midwest_mainline::types::InfoHash;
@@ -19,10 +19,9 @@ use std::time::Duration;
 use tracing::{debug, warn};
 use url::Url;
 
-/// One client shared by every tracker, so announces reuse connections; the timeout covers
-/// the whole request.
+/// One client shared by every tracker, so announces reuse connections.
 fn client(net: &Net) -> Client {
-    net.http(Http::Tracker, |builder| builder.timeout(HTTP_TRACKER_TIMEOUT))
+    net.http(Http::Tracker, |builder| builder)
 }
 
 impl AnnounceEvent {
@@ -49,10 +48,11 @@ pub(super) async fn announce(tracker: &Tracker, event: AnnounceEvent) -> anyhow:
         event,
     )?;
     debug!("Announcing to {url}");
-    let (status, body) = get(url, "the announce", &identity.net).await?;
+    let tuning = identity.tuning().trackers;
+    let (status, body) = get(url, "the announce", &identity.net, &tuning).await?;
     debug!("Tracker [{}] responded {status}: {}", tracker.url, preview(&body));
 
-    let response = parse_response(&body).map_err(|e| {
+    let response = parse_response(&body, &tuning).map_err(|e| {
         if status.is_success() {
             e
         } else {
@@ -75,22 +75,25 @@ pub(super) async fn announce(tracker: &Tracker, event: AnnounceEvent) -> anyhow:
 pub(super) async fn scrape(tracker: &Tracker) -> anyhow::Result<SwarmCounts> {
     let info_hash = &tracker.announcer.info_hash;
     let url = scrape_url(&tracker.url, info_hash).context("the tracker has no scrape URL")?;
-    let (_, body) = get(url, "the scrape", &tracker.announcer.identity.net).await?;
+    let identity = &tracker.announcer.identity;
+    let (_, body) = get(url, "the scrape", &identity.net, &identity.tuning().trackers).await?;
     parse_scrape(&body, info_hash)
 }
 
 /// A GET's status and body. Errors leave the URL out: private trackers' URLs carry a passkey,
 /// and errors end up in the GUI.
-async fn get(url: Url, what: &str, net: &Net) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+/// The answer to a GET, the whole of which may take `tuning.http_timeout`.
+async fn get(url: Url, what: &str, net: &Net, tuning: &Trackers) -> anyhow::Result<(StatusCode, Vec<u8>)> {
     net.require_up()?;
     let response = client(net)
         .get(url)
+        .timeout(tuning.http_timeout)
         .send()
         .await
         .map_err(|e| e.without_url())
         .with_context(|| format!("sending {what}{}", net.http_route()))?;
     let status = response.status();
-    Ok((status, read_capped(response, TRACKER_RESPONSE_MAX).await?))
+    Ok((status, read_capped(response, tuning.response_max).await?))
 }
 
 /// Reads a response body, giving up past `cap` bytes rather than buffering whatever a broken
@@ -245,7 +248,7 @@ struct Response {
     external_ip: Option<IpAddr>,
 }
 
-fn parse_response(body: &[u8]) -> anyhow::Result<Response> {
+fn parse_response(body: &[u8], tuning: &Trackers) -> anyhow::Result<Response> {
     let mut dict = parse_dict(body, "tracker response")?;
     let warning = match dict.remove(b"warning message".as_slice()) {
         Some(BencodeItemView::ByteString(warning)) => Some(preview(warning)),
@@ -278,8 +281,8 @@ fn parse_response(body: &[u8]) -> anyhow::Result<Response> {
     Ok(Response {
         announced: Announced {
             peers,
-            interval: announce_interval(interval, min_interval),
-            min_interval: asked_min_interval(min_interval),
+            interval: announce_interval(interval, min_interval, tuning),
+            min_interval: asked_min_interval(min_interval, tuning),
             counts: counts(&mut dict),
         },
         warning,
@@ -354,12 +357,12 @@ mod test {
 
     #[test]
     fn response_failure_reason_is_the_error() {
-        let e = parse_response(b"d14:failure reason17:unregistered hashe").unwrap_err();
+        let e = parse_response(b"d14:failure reason17:unregistered hashe", &Trackers::default()).unwrap_err();
         assert_eq!(format!("{e:#}"), "tracker: unregistered hash");
 
-        let e = parse_response(b"d15:warning message4:slowe").unwrap_err();
+        let e = parse_response(b"d15:warning message4:slowe", &Trackers::default()).unwrap_err();
         assert_eq!(format!("{e:#}"), "tracker sent no interval, warning: slow");
-        assert!(parse_response(b"<html>").is_err());
+        assert!(parse_response(b"<html>", &Trackers::default()).is_err());
     }
 
     /// BEP 31: `retry in` comes out of a failure with its reason, through the HTTP status
@@ -367,7 +370,9 @@ mod test {
     #[test]
     fn failure_carries_retry_in() {
         let retry = |body: &[u8]| {
-            let e = parse_response(body).unwrap_err().context("HTTP 503");
+            let e = parse_response(body, &Trackers::default())
+                .unwrap_err()
+                .context("HTTP 503");
             let refusal = e.downcast_ref::<Refusal>().expect("a refusal");
             assert_eq!(refusal.to_string(), "tracker: busy");
             refusal.retry
@@ -398,7 +403,7 @@ mod test {
         body.extend_from_slice(&[0; 15]);
         body.extend_from_slice(&[1, 0x1a, 0xe2]);
         body.extend_from_slice(b"15:warning message2:hie");
-        let response = parse_response(&body).unwrap();
+        let response = parse_response(&body, &Trackers::default()).unwrap();
         assert_eq!(
             response,
             Response {
@@ -418,7 +423,7 @@ mod test {
         );
 
         let body = b"d8:intervali60e5:peersld2:ip9:127.0.0.14:porti7eed2:ip3:bad4:porti1eeee";
-        let response = parse_response(body).unwrap();
+        let response = parse_response(body, &Trackers::default()).unwrap();
         assert_eq!(response.announced.peers, ["127.0.0.1:7".parse::<SocketAddr>().unwrap()]);
     }
 

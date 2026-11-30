@@ -306,7 +306,8 @@ each start; `/status` has the one in use), `download_dir`, `dht`,
 `seed_ratio_limit`, `encryption` (see below), `utp`, `port_mapping`,
 `max_active_downloads`, `interface`, `proxy` (null, or its `kind`, `host`, `port`, `username`,
 `password`, `trackers`, `peers`), `client` (see below), `categories` (see
-[Categories and tags](#categories-and-tags)). For the limits and caps, 0 means none.
+[Categories and tags](#categories-and-tags)), `tuning` (see [`GET /tunables`](#get-tunables)).
+For the limits and caps, 0 means none.
 
 `encryption` is how peer connections are disguised with MSE, as three parts:
 
@@ -345,13 +346,50 @@ curl -s -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
 ```
 
 Answers `{"restart_needed": true}` if something changed that only takes effect at the next
-start (the listen port, DHT, encryption, uTP, port mapping, interface, proxy); the limits and
-caps apply at once. An unknown setting or a value of the wrong type is a `400`, and nothing
-changes.
+start (the listen port, DHT, encryption, uTP, port mapping, interface, proxy, and the tunables
+that say so); the limits and caps apply at once. An unknown setting or a value of the wrong
+type is a `400`, and nothing changes.
+
+Under `tuning` a patch names the tunables it changes and the others stay, those of the same
+group too:
+
+```sh
+curl -s -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"tuning": {"connections": {"half_open": 64}, "peers": {"bad_peer_ban": 3600}}}' $API/settings
+```
+
+A tunable outside its range is a `400` that says what the range is.
 
 ### `PUT /settings`
 
 Replaces them all; a setting left out takes its default. Same answer as `PATCH`.
+
+### `GET /tunables`
+
+What there is under the `tuning` setting: how much memory, how many connections, how long to
+wait. A list, in the order of the settings, of
+
+```json
+{
+  "group": "connections",
+  "name": "half_open",
+  "about": "Outbound connection attempts in flight across the whole client. ...",
+  "unit": "count",
+  "default": 256.0,
+  "min": 1.0,
+  "max": 65536.0,
+  "applies": "live"
+}
+```
+
+which is the setting `tuning.connections.half_open`. `unit` is `count`, `bytes` or `secs`: a
+count or a size is a whole number, and a time is a number of seconds that may have a fraction.
+`applies` says when a change is felt: `live` (within about a second, or from the next time
+something waits that long), `new_connections`, `new_torrents` (when a torrent next starts) or
+`next_start`.
+
+In `settings.json` a key that names no setting is ignored, with a warning in the log, and a
+tunable outside its range is moved to the nearest end of it.
 
 ### `GET /interfaces`
 
