@@ -2004,7 +2004,7 @@ pub struct Session {
     settings: watch::Sender<Settings>,
     blocklist: watch::Receiver<BlocklistStatus>,
     /// the exclusive lock on `<data dir>/lock`, held until shutdown
-    lock: Option<File>,
+    lock: Option<DataDirLock>,
     /// newer versions of torrents that follow a DHT key, added by `torrents`
     updates: (mpsc::UnboundedSender<FeedUpdate>, mpsc::UnboundedReceiver<FeedUpdate>),
     /// handled by `torrents` too
@@ -2031,10 +2031,21 @@ impl std::fmt::Display for AlreadyRunning {
 
 impl std::error::Error for AlreadyRunning {}
 
+/// The lock on a data directory, let go when dropped.
+struct DataDirLock(File);
+
+impl Drop for DataDirLock {
+    fn drop(&mut self) {
+        // Closing the file isn't enough: a child process being spawned at that moment holds a
+        // copy of it until it execs, and the lock would stay taken for as long.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Takes the exclusive advisory lock on `<data dir>/lock`, which goes with the process if it
 /// dies. A file system that can't lock at all only gets a warning: refusing to start there
 /// would be worse than the risk the lock guards against.
-fn lock_data_dir(data_dir: &Path) -> anyhow::Result<Option<File>> {
+fn lock_data_dir(data_dir: &Path) -> anyhow::Result<Option<DataDirLock>> {
     let path = data_dir.join("lock");
     let file = File::options()
         .create(true)
@@ -2043,7 +2054,7 @@ fn lock_data_dir(data_dir: &Path) -> anyhow::Result<Option<File>> {
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(DataDirLock(file))),
         Err(TryLockError::WouldBlock) => Err(AlreadyRunning {
             data_dir: data_dir.to_path_buf(),
         }
@@ -4677,6 +4688,18 @@ mod test {
         };
         assert!(e.is::<AlreadyRunning>(), "{e:#}");
         assert!(e.to_string().contains("already using"), "{e}");
+        first.shutdown();
+        Session::new(test_config(&dir)).unwrap().shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Shutdown frees the data directory even while a copy of the open lock file is around,
+    /// as one is in a child process from when it's spawned until it execs.
+    #[test]
+    fn shutdown_frees_the_data_dir_while_a_copy_of_the_lock_file_is_open() {
+        let dir = scratch("lock-copy");
+        let mut first = Session::new(test_config(&dir)).unwrap();
+        let _copy = first.lock.as_ref().unwrap().0.try_clone().unwrap();
         first.shutdown();
         Session::new(test_config(&dir)).unwrap().shutdown();
         std::fs::remove_dir_all(dir).unwrap();
