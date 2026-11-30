@@ -71,6 +71,10 @@ pub struct ResumeData {
     /// when the user added it, in seconds since the Unix epoch (`added`); a file written
     /// before this was kept has none
     pub added: Option<u64>,
+    /// the files that aren't under the torrent's own names, by index, and where each is,
+    /// relative to `root` (`Torrent::renamed`); stored as `names`, an index then a path for
+    /// each, and not at all when there are none
+    pub names: BTreeMap<usize, PathBuf>,
 }
 
 /// The per-torrent switches the user flips, which live in the resume file.
@@ -105,6 +109,7 @@ impl ResumeData {
             peers: vec![],
             labels: Labels::default(),
             added: None,
+            names: torrent.renamed(),
         }
     }
 
@@ -120,6 +125,7 @@ impl ResumeData {
     pub fn to_torrent(&self) -> anyhow::Result<Torrent> {
         let mut torrent = parse_torrent(&self.torrent_file())?;
         torrent.web_seeds = self.web_seeds.clone();
+        torrent.place(&self.names);
         Ok(torrent)
     }
 
@@ -151,6 +157,16 @@ impl ResumeData {
         }
         dict.flag(b"edges first", self.modes.edges_first);
         dict.raw(b"info", &self.raw_info);
+        if !self.names.is_empty() {
+            let mut names = b"l".to_vec();
+            for (index, path) in &self.names {
+                let path = path.as_os_str().as_encoded_bytes();
+                names.extend_from_slice(format!("i{index}e{}:", path.len()).as_bytes());
+                names.extend_from_slice(path);
+            }
+            names.push(b'e');
+            dict.raw(b"names", &names);
+        }
         dict.flag(b"paused", self.paused);
         for (key, v4) in [(b"peers".as_slice(), true), (b"peers6", false)] {
             let family = self.peers.iter().filter(|peer| peer.is_ipv4() == v4);
@@ -231,6 +247,18 @@ impl ResumeData {
         };
         let skip = dict.remove(b"skip".as_slice());
         let priority = dict.remove(b"priority".as_slice());
+        let mut names = BTreeMap::new();
+        if let Some(BencodeItemView::List(listed)) = dict.remove(b"names".as_slice()) {
+            for pair in listed.chunks_exact(2) {
+                if let [BencodeItemView::Integer(index), BencodeItemView::ByteString(path)] = pair
+                    && let Ok(index) = usize::try_from(*index)
+                {
+                    // a Unix path is bytes, as `encode` writes it
+                    let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
+                    names.insert(index, PathBuf::from(path));
+                }
+            }
+        }
         let mut peers = vec![];
         for (key, each) in [(b"peers".as_slice(), 6), (b"peers6", 18)] {
             if let Some(BencodeItemView::ByteString(compact)) = dict.remove(key) {
@@ -325,6 +353,7 @@ impl ResumeData {
             peers,
             labels,
             added,
+            names,
         })
     }
 
@@ -1018,6 +1047,18 @@ mod test {
         };
         assert!(ranked.encode().windows(14).any(|w| w == b"8:priorityli1e"));
         assert_eq!(ResumeData::decode(&ranked.encode()).unwrap(), ranked);
+
+        // a file renamed is kept by its index and where it is, and none at all when none is
+        assert!(data.encode().windows(7).all(|w| w != b"5:names"));
+        let mut renamed = data.to_torrent().unwrap();
+        let from = renamed.files[0].path.clone();
+        renamed.rename(&from, "another name").unwrap();
+        let named = ResumeData::from_torrent(&renamed, Path::new("/downloads"), &data.verified);
+        assert!(named.encode().windows(27).any(|w| w == b"5:namesli0e12:another namee"));
+        let back = ResumeData::decode(&named.encode()).unwrap();
+        assert_eq!(back.names, named.names);
+        assert_eq!(back.to_torrent().unwrap().files[0].path, Path::new("another name"));
+        assert_eq!(back.to_torrent().unwrap().files[0].own_path, from);
         assert_eq!(decoded.uploaded, 123_456);
 
         let following = ResumeData {

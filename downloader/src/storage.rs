@@ -319,6 +319,26 @@ pub enum Relocated {
     Copied,
 }
 
+/// Renames what is at `from` on disk, a file or a folder, to `to` (both relative to `root`),
+/// for a torrent whose files were renamed that way (`Torrent::rename`). Nothing there yet is
+/// nothing to do: a file that hasn't been created will be, under its new name. Something at
+/// `to` already is refused, since a rename would replace it without a word. Blocking.
+pub fn rename(root: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
+    use crate::torrent::disk_key;
+    let (was, will_be) = (root.join(from), root.join(to));
+    if was.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    // a name that differs only in what the disk doesn't tell apart is the entry itself
+    if disk_key(from) != disk_key(to) && will_be.symlink_metadata().is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} is there already", will_be.display()),
+        ));
+    }
+    std::fs::rename(was, will_be)
+}
+
 /// The folders `relocate` copies into as though they were on another volume, which a test
 /// can't otherwise arrange.
 #[cfg(test)]

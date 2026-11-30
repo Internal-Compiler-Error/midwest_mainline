@@ -781,6 +781,46 @@ mod test {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
+    /// A file renamed before the torrent is added is created under its new name, and nothing
+    /// is made under the one the torrent gives it: a name doesn't have to exist on disk first
+    /// to be changed.
+    #[tokio::test]
+    async fn a_file_renamed_before_it_exists_is_created_under_its_new_name() {
+        let root = std::env::temp_dir().join(format!("downloader-rename-before-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut info = b"d5:filesl".to_vec();
+        info.extend_from_slice(b"d6:lengthi10e4:pathl6:disc 16:a.flacee");
+        info.extend_from_slice(b"d6:lengthi5e4:pathl9:cover.jpgee");
+        info.extend_from_slice(b"e4:name5:album12:piece lengthi16384e6:pieces20:01234567890123456789e");
+        let mut torrent = crate::torrent::parse_torrent(&crate::metadata::build_torrent_file(&info, &[])).unwrap();
+        torrent.rename(Path::new("album/disc 1"), "cd1").unwrap();
+        torrent.rename(Path::new("album"), "Album").unwrap();
+
+        let client = BtClient::new(
+            Identity {
+                peer_id: *b"-DL0100-rename-test.",
+                serving: SocketAddr::from(([127, 0, 0, 1], 1)),
+                dht: false,
+                encryption: crate::config::Encryption::plaintext(),
+                client: crate::config::ClientId::ours(),
+                net: crate::net::Net::any(),
+                blocklist: Default::default(),
+                settings: crate::bt_client::default_settings(),
+            },
+            crate::dht::Dht::none(),
+        );
+        client.add_torrent(torrent, &root).unwrap();
+        assert_eq!(fs::metadata(root.join("Album/cd1/a.flac")).unwrap().len(), 10);
+        assert_eq!(fs::metadata(root.join("Album/cover.jpg")).unwrap().len(), 5);
+        assert!(
+            !root.join("album").exists() || cfg!(target_os = "macos"),
+            "one folder on a disk that folds case"
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert!(!root.join("Album/disc 1").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// An inbound connection from a blocked address is closed before anything is read from it;
     /// one from elsewhere is given the time a handshake takes.
     #[tokio::test]

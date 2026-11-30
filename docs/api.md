@@ -231,6 +231,17 @@ across volumes the files are copied, the torrent's `kind` is `moving` meanwhile 
 reason when it can't be moved (it's still resolving or being checked, the folder already has
 something of that name) or the move fails part-way, in which case the torrent is where it was.
 
+### `POST /torrents/{id}/rename`
+
+Renames one of a torrent's files, a folder of them, or its top level:
+`{"path": "Album/disc 1/01.flac", "name": "01 Intro.flac"}`. `path` is where it is now,
+relative to the torrent's folder, as the `files` of the torrent give it; `name` is a single
+name, and the file or folder stays in the folder it's in. It is renamed on disk and the
+torrent carries on with what it had, without a recheck; what the torrent itself calls its
+files doesn't change, so peers and web seeds notice nothing. `204`. `409` with the reason when
+it can't be: nothing of the torrent is at `path`, `name` has a slash in it, another file has
+that name already, or the torrent is still resolving, being checked or being moved.
+
 ### `POST /torrents/{id}/trackers`, `DELETE /torrents/{id}/trackers`
 
 Adds a tracker to a torrent, or takes one off; the body is `{"url": "https://tracker.example/announce"}`.

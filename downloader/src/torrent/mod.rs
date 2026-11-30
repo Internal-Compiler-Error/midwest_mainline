@@ -4,11 +4,13 @@
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod parse;
+mod rename;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use parse::web_seed_urls;
 pub use parse::{parse_torrent, swarm_info_hash};
+pub(crate) use rename::disk_key;
 
 use crate::merkle::{self, Hash};
 use crate::wire::V2Support;
@@ -96,9 +98,12 @@ pub struct V2 {
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct TorrentFile {
     pub len: u64,
-    /// relative to the download root, starting with the torrent's top level (see
-    /// `Torrent::top_level`)
+    /// where it is on disk, relative to the download root, starting with the torrent's top
+    /// level (see `Torrent::top_level`)
     pub path: PathBuf,
+    /// where it is unless it was renamed (see `rename`): the torrent's own path, made safe to
+    /// put on disk
+    pub own_path: PathBuf,
     /// the path exactly as the info dict spells it, `name` first, before it was made safe to
     /// put on disk: what a web seed's URLs are built from
     pub raw_path: Vec<String>,

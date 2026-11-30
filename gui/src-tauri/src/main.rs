@@ -122,6 +122,14 @@ async fn move_torrent(app: State<'_, App>, id: TorrentId, to: String) -> Result<
     moved.await
 }
 
+/// Renames a torrent's file or folder at `path` (relative to the folder the torrent is in)
+/// to `name`; resolves once it's renamed, or fails with a sentence for the user.
+#[tauri::command(async)]
+async fn rename_file(app: State<'_, App>, id: TorrentId, path: String, name: String) -> Result<(), String> {
+    let renamed = app.control.rename(id, path.into(), name);
+    renamed.await
+}
+
 #[tauri::command(async)]
 fn set_sequential(app: State<App>, id: TorrentId, on: bool) {
     app.control.set_sequential(id, on);
@@ -408,6 +416,7 @@ fn main() {
             define_category,
             remove_category,
             move_torrent,
+            rename_file,
             set_sequential,
             set_edges_first,
             set_super_seed,
