@@ -256,7 +256,13 @@ export async function viewport([width, height]: [number, number]) {
  * going. (What turns for ever, a spinner, isn't waited for.) */
 export async function settled() {
   await browser.waitUntil(
-    () => browser.execute(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)),
+    () =>
+      browser.execute(async () => {
+        // What a change sets off is under way a frame after it, not at once: until then Svelte
+        // holds a transition's place with an animation of no length, which is over as it's made.
+        await new Promise(requestAnimationFrame)
+        return document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity)
+      }),
     // hundreds of rows coming in at once, on a machine busy with something else, take a while
     { timeout: 20_000 },
   )
