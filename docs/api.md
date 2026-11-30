@@ -300,8 +300,8 @@ Totals and the network: `download_bps`, `upload_bps`, `dht_nodes` (null without 
 
 ### `GET /settings`
 
-The settings, as the app's Settings dialog has them: `listen_port` (0 for a free one found at
-each start; `/status` has the one in use), `download_dir`, `dht`,
+The settings, as the app's Settings dialog has them: `listen_port` (0, the default, for a free
+one found at each start; `/status` has the one in use), `download_dir`, `dht`,
 `dht_read_only`, `max_peers_per_torrent`, `download_limit`, `upload_limit` (bytes per second),
 `seed_ratio_limit`, `encryption` (see below), `utp`, `port_mapping`,
 `max_active_downloads`, `interface`, `proxy` (null, or its `kind`, `host`, `port`, `username`,

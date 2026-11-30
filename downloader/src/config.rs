@@ -394,7 +394,10 @@ pub const FILE_NAME: &str = "settings.json";
 #[serde(default)]
 pub struct Settings {
     /// port for inbound peers, TCP and uTP alike; the DHT node takes the next one up (see
-    /// `Identity::dht_port`). 0 is a free one found at each start (see `net::free_port`).
+    /// `Identity::dht_port`). 0, the default, is a free one found at each start (see
+    /// `net::free_port`): port mapping follows it, and a fixed number is only for a port
+    /// forwarded by hand. 6881, the port BitTorrent is known by, is also the first one a
+    /// network that minds blocks, and the one another client on the machine has taken.
     /// Takes effect at the next start.
     pub listen_port: u16,
     /// where a new torrent goes unless the user picks somewhere else
@@ -447,7 +450,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            listen_port: 6881,
+            listen_port: 0,
             download_dir: default_download_dir(),
             dht: true,
             dht_read_only: false,

@@ -29,7 +29,7 @@ LOG_PORT=9999
 DHT_PORT=${DHT_PORT:-44444}
 RPC_PORT=${RPC_PORT:-3000}
 mkdir -p "$RUN_DIR" "$DATA_DIR"
-# the user's own GUI holds 6881/6882 (the defaults): runs listen elsewhere unless settings.json
+# the user's own GUI may hold 6881/6882 (its saved port): runs listen on a port of their own unless settings.json
 # already names a port, and download into the scratch dir rather than ~/Downloads
 LISTEN_PORT=${LISTEN_PORT:-51001}
 python3 - "$DATA_DIR/settings.json" "$LISTEN_PORT" "$RUN_DIR/gui-download" <<'PY'
