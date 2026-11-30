@@ -40,6 +40,16 @@ RUSTFLAGS="--cfg tokio_unstable" cargo +nightly fuzz run krpc_decode \
   and `peer_wire`, which read none.
 - Without `-max_total_time` (seconds) it runs until it finds something or is stopped.
 
+## All of them, and CI
+
+`fuzz/run-all.sh [seconds]` runs every target in turn for that long each (60 by default), and
+after each cuts its corpus down to the inputs that still reach something the others do not.
+
+The Fuzz workflow (`.github/workflows/fuzz.yml`) runs that script: a minute a target when a
+change touches the crates or `fuzz/`, ten minutes a target every night. It keeps the corpus in
+the Actions cache, so each run starts where the last one stopped. When a target finds
+something the job fails, and the input is in the run's `fuzz-artifacts` download.
+
 ## When it finds something
 
 The input is written to `fuzz/artifacts/<target>/crash-<hash>`, and the run prints the panic.

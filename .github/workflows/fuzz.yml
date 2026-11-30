@@ -1,0 +1,70 @@
+name: Fuzz
+
+# The fuzz targets (fuzz/README.md), run on the parsers of untrusted bytes. A minute each when
+# what they cover changes, which is enough to see that they build and that nothing shallow
+# broke; ten minutes each every night, which is where a deep input gets found.
+on:
+  push:
+    branches: [ "main" ]
+    paths: &fuzzed
+    - dht/**
+    - downloader/**
+    - fuzz/**
+    - .cargo/**
+    - .github/workflows/fuzz.yml
+  pull_request:
+    branches: [ "main" ]
+    paths: *fuzzed
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to run each target for
+        default: "600"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # .cargo/config.toml links with clang and mold, a developer's convenience
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v7
+    # cargo-fuzz's sanitizer flags are unstable, so the targets need a nightly compiler
+    # and it is the default here so that the build cache below is keyed by its version
+    - run: rustup toolchain install nightly --profile minimal && rustup default nightly
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: fuzz
+    - name: Install cargo-fuzz
+      run: cargo install cargo-fuzz --locked
+    # What earlier runs found their way to, so each run starts where the last one stopped.
+    # A cache is never written over, hence a key per run and the newest one restored.
+    - name: Corpus
+      uses: actions/cache@v5
+      with:
+        path: fuzz/corpus
+        key: fuzz-corpus-${{ github.run_id }}
+        restore-keys: fuzz-corpus-
+    - name: Fuzz
+      env:
+        SECONDS_EACH: ${{ inputs.seconds || (github.event_name == 'schedule' && '600' || '60') }}
+      run: fuzz/run-all.sh "$SECONDS_EACH"
+    - name: Keep what was found
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: fuzz-artifacts
+        path: fuzz/artifacts
+        if-no-files-found: ignore
