@@ -109,8 +109,13 @@ mod test {
         let torrent = Arc::new(torrent);
         let storage = Arc::new(TorrentStorage::new(torrent.clone(), std::path::Path::new("")));
         let verified = bitvec![u8, Msb0; 1; PIECES].into_boxed_bitslice();
-        let (swarm, handle) =
-            TorrentSwarm::new(torrent, storage, verified, shared(crate::bt_client::default_settings()));
+        // no choking round falls within a test: a round gives a slot to one more peer than
+        // has one while those take little, and the peers here take nothing
+        let mut settings = crate::config::Settings::default();
+        settings.tuning.sharing.choking_round = Duration::from_secs(10 * 60);
+        let (settings_tx, settings) = watch::channel(settings);
+        std::mem::forget(settings_tx);
+        let (swarm, handle) = TorrentSwarm::new(torrent, storage, verified, shared(settings));
         (swarm, handle, dir)
     }
 
@@ -122,7 +127,8 @@ mod test {
             .unwrap()
     }
 
-    /// Interested peers enough to take every upload slot, so the next one stays choked.
+    /// Interested peers enough to take every upload slot, so the next one stays choked until
+    /// a choking round.
     async fn fill_upload_slots(handle: &TorrentSwarmHandle) -> Vec<Wire> {
         let mut fillers = Vec::new();
         for n in 1..=crate::tuning::Sharing::default().upload_slots {
