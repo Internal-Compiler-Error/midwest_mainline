@@ -189,7 +189,7 @@ describe('categories and tags', () => {
   })
 
   it("put a torrent added in a category into the category's folder, unless another was chosen", async () => {
-    const files = [{ path: 'film.mkv', size: 1_500_000_000, selected: true, priority: 'normal' as const, pad: false }]
+    const files = [{ path: 'film.mkv', size: 1_500_000_000, selected: true, priority: 'normal' as const, have: 0, pad: false }]
     const choosing = { id: 7, ...UNSORTED, kind: 'choosing' as const, info_hash: '07'.repeat(20), name: 'film.mkv', root: '/Users/someone/Downloads', files, total_size: 1_500_000_000 }
     await open(state({ ...sorted(), torrents: [choosing] }))
     const dialog = $('[role="dialog"]')

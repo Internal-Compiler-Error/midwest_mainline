@@ -335,6 +335,35 @@ impl Torrent {
         (start / piece) as u32..end.div_ceil(piece) as u32
     }
 
+    /// How many bytes of each file are in the pieces `verified` has: what of the file is
+    /// here and known good. A piece two files share counts toward each for the part that's
+    /// its own.
+    pub fn bytes_had(&self, verified: &BitSlice<u8, Msb0>) -> Vec<u64> {
+        let piece = self.piece_size as u64;
+        (0..self.files.len())
+            .map(|index| {
+                let pieces = self.pieces_of_file(index);
+                let (first, end) = (pieces.start as usize, pieces.end as usize);
+                if first == end || end > verified.len() {
+                    return 0;
+                }
+                let (start, stop) = (
+                    self.files[index].offset,
+                    self.files[index].offset + self.files[index].len,
+                );
+                // whole pieces, less what of the first and the last is another file's
+                let mut had = verified[first..end].count_ones() as u64 * piece;
+                if verified[first] {
+                    had -= start - first as u64 * piece;
+                }
+                if verified[end - 1] {
+                    had -= end as u64 * piece - stop;
+                }
+                had
+            })
+            .collect()
+    }
+
     /// One bit per piece: set if the piece holds any byte of a selected file. A piece
     /// shared by a selected and an unselected file is wanted; padding wants nothing.
     pub fn wanted_pieces(&self, selected: &[bool]) -> BitBox<u8, Msb0> {

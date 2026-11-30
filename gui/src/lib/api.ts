@@ -104,6 +104,8 @@ export interface TorrentFile {
   selected: boolean
   /** shown only while the file is selected */
   priority: FilePriority
+  /** how many of its bytes are here and verified, whether it's selected or not */
+  have: number
   /** BEP 47 padding: never on disk, not listed */
   pad: boolean
 }

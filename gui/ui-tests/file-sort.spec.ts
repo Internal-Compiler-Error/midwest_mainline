@@ -6,7 +6,7 @@ import type { FilePriority, TorrentFile, TorrentRow } from '../src/lib/api'
 import { calls, open, reload, settled, trouble, viewport } from './backend'
 import { UNSORTED, downloading, state } from './fixtures'
 
-const file = (path: string, size: number): TorrentFile => ({ path: `show/${path}`, size, selected: true, priority: 'normal', pad: false })
+const file = (path: string, size: number): TorrentFile => ({ path: `show/${path}`, size, selected: true, priority: 'normal', have: 0, pad: false })
 
 const FILES = [
   file('e10.mkv', 300),

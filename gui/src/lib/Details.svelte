@@ -362,6 +362,7 @@
                 priorities={priorities.value}
                 onchange={(next) => files.ask(next, onselectfiles)}
                 onpriorities={(next) => priorities.ask(next, onpriorities)}
+                progress
               />
               {/key}
             {/if}

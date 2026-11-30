@@ -278,13 +278,23 @@ pub struct FileInfo {
     pub selected: bool,
     /// how soon, among the selected files; see `Session::set_file_priorities`
     pub priority: FilePriority,
+    /// how many of its bytes are here and verified, selected or not: a skipped file has
+    /// what the pieces it shares with a wanted one brought
+    pub have: u64,
     /// BEP 47 padding: part of the piece stream, never on disk, nothing to show
     pub pad: bool,
 }
 
 /// A torrent's files with the user's choice of them; a file past the end of `selected` or
-/// `priorities` is wanted, at normal priority.
-fn file_infos(torrent: &Torrent, selected: &[bool], priorities: &[FilePriority]) -> Vec<FileInfo> {
+/// `priorities` is wanted, at normal priority. `verified` is the pieces it has, if any could
+/// be had yet.
+fn file_infos(
+    torrent: &Torrent,
+    selected: &[bool],
+    priorities: &[FilePriority],
+    verified: Option<&BitSlice<u8, Msb0>>,
+) -> Vec<FileInfo> {
+    let had = verified.map(|verified| torrent.bytes_had(verified));
     torrent
         .files
         .iter()
@@ -294,6 +304,7 @@ fn file_infos(torrent: &Torrent, selected: &[bool], priorities: &[FilePriority])
             size: file.len,
             selected: selected.get(i).copied().unwrap_or(true),
             priority: priorities.get(i).copied().unwrap_or_default(),
+            have: had.as_ref().map_or(0, |had| had[i]),
             pad: file.attr.pad,
         })
         .collect()
@@ -1818,7 +1829,7 @@ impl Shown {
             name: torrent.name.clone(),
             root: self.root.display().to_string(),
             files: match lists {
-                Lists::Full => file_infos(torrent, &selected, &priorities),
+                Lists::Full => file_infos(torrent, &selected, &priorities, Some(&stats.verified)),
                 Lists::Left => vec![],
             },
             total_size: torrent.total_size,
@@ -2980,7 +2991,7 @@ impl Entry {
                 info_hash: torrent.info_hash.to_string(),
                 name: torrent.name.clone(),
                 root: root.display().to_string(),
-                files: file_infos(&torrent, &selected, &priorities),
+                files: file_infos(&torrent, &selected, &priorities, None),
                 total_size: torrent.total_size,
             },
             Phase::Checking { torrent, checked } => TorrentState::Checking {

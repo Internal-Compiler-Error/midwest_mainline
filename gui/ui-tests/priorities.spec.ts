@@ -13,7 +13,7 @@ const file = (path: string, priority: FilePriority = 'normal', selected = true):
   size: 1_234_567_890,
   selected,
   priority,
-  pad: false,
+  have: 0, pad: false,
 })
 
 const FILES = [

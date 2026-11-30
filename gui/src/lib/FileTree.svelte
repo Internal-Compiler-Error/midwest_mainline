@@ -27,6 +27,8 @@
   // its row, and a folder one for everything under it ("Mixed" when the wanted files in it
   // differ). Folders fold away, their contents closing up under them. A heading over the rows
   // sorts what's in each folder by name or by size, its folders still before its files.
+  // Where the torrent is downloading (`progress`), each row says how much of it is here: a
+  // file's own bytes, a folder's as the sum of what's under it.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
   import ChevronsDown from '@lucide/svelte/icons/chevrons-down'
   import ChevronsUp from '@lucide/svelte/icons/chevrons-up'
@@ -45,6 +47,7 @@
     priorities,
     onchange,
     onpriorities,
+    progress = false,
     class: className = '',
   }: {
     /** the torrent's, which a multi-file torrent's paths all start with */
@@ -58,6 +61,8 @@
     onchange: (selected: boolean[]) => void
     /** the priorities as a choice leaves them */
     onpriorities: (priorities: FilePriority[]) => void
+    /** say how much of each file and folder is here */
+    progress?: boolean
     class?: string
   } = $props()
 
@@ -129,6 +134,16 @@
     folded = next
   }
 
+  /// the share of some files that's here, of their bytes together; a file of no bytes is all here
+  function done(indexes: number[]): number {
+    let [have, size] = [0, 0]
+    for (const i of indexes) {
+      have += files[i].have
+      size += files[i].size
+    }
+    return size === 0 ? 1 : Math.min(have / size, 1)
+  }
+
   const wanted = (folder: Folder) => folder.under.filter((i) => selected[i]).length
 
   function set(indexes: number[], on: boolean) {
@@ -197,6 +212,27 @@
   </span>
 {/snippet}
 
+<!-- How much of a row is here, after its size where every row's lines up: the figure over a
+     bar of its own that fills behind it, so a column of them reads at a glance. Rounded down:
+     100% is every byte. -->
+{#snippet had(name: string, indexes: number[])}
+  {#if progress}
+    {@const share = done(indexes)}
+    <span
+      class="relative w-11 shrink-0 overflow-hidden rounded-sm bg-foreground/5 text-right font-normal tabular-nums"
+      role="progressbar"
+      aria-label="how much of {name} is here"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.floor(share * 100)}
+      data-had
+    >
+      <span class={['absolute inset-y-0 left-0', share === 1 ? 'bg-success/25' : 'bg-primary/25']} style="width: {(share * 100).toFixed(1)}%"></span>
+      <span class={['relative px-1', share === 1 ? 'text-foreground' : 'text-muted-foreground']}>{Math.floor(share * 100)}%</span>
+    </span>
+  {/if}
+{/snippet}
+
 <!-- what's in a folder: its folders, each with its own contents under it unless folded, then
      its files. Plain checkboxes: a torrent can have thousands of files, and a component each
      would make the tree slow to show -->
@@ -227,6 +263,7 @@
           <span class="shrink-0 font-normal text-muted-foreground tabular-nums">
             {some} of {sub.under.length} · {humanBytes(sub.size)}
           </span>
+          {@render had(sub.name, sub.under)}
         </label>
         {@render priority(sub.name, priorityOf(sub), sub.under)}
       </div>
@@ -252,6 +289,7 @@
         />
         <MiddleTruncate text={file.name} keep={file.keep} class="flex-1 select-text" />
         <span class="shrink-0 text-muted-foreground tabular-nums">{humanBytes(file.size)}</span>
+        {@render had(file.name, [file.index])}
       </label>
       {@render priority(file.name, selected[file.index] ? (priorities[file.index] ?? 'normal') : undefined, [file.index])}
     </li>
@@ -277,9 +315,10 @@
   <!-- one file has nothing to be sorted among. Ending where the rows' sizes do, short of
        the room their priorities have. -->
   {#if tree.under.length > 1}
-    <div class="sticky top-0 z-10 flex justify-between border-b bg-inherit py-1 pr-6 pl-2 text-xs font-medium text-muted-foreground select-none">
-      {@render heading('name', 'Name')}
+    <div class="sticky top-0 z-10 flex gap-2 border-b bg-inherit py-1 pr-6 pl-2 text-xs font-medium text-muted-foreground select-none">
+      <span class="flex-1">{@render heading('name', 'Name')}</span>
       {@render heading('size', 'Size')}
+      {#if progress}<span class="w-11 shrink-0 text-right">Done</span>{/if}
     </div>
   {/if}
   <ul class="py-1">

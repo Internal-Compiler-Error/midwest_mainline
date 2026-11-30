@@ -81,12 +81,14 @@ there:
 | `checking` | its files are being hashed again | `name`, `checked_pieces`, `total_pieces` |
 | `failed` | it went wrong; `error` says how | `source`, `error` |
 
-Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `priority`, `pad`),
+Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `priority`, `have`, `pad`),
 `total_size`, `downloaded`, `wasted`, `uploaded`, `left`, `verified_pieces`, `total_pieces`,
 `completed`, `download_bps`, `upload_bps`, `time_left`, `peers`, `reach`, `sequential`, `edges_first`, `super_seed`,
 `trackers` and
 `feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
 they are never on disk; leave them out of what you show, but keep them in `selected` lists.
+A file's `have` is how many of its bytes are here and verified, whether it is selected or not: a
+skipped file has what the pieces it shares with a wanted one brought.
 
 Each of `peers` is `addr`, `client`, `progress` (the share of the torrent it has, 0 to 1),
 `downloaded`, `uploaded`, `download_bps`, `upload_bps`, `choked_us`, `choked_them`,

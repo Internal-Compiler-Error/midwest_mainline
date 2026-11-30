@@ -896,3 +896,24 @@ fn files_differing_only_in_unicode_normalization_get_one_each() {
         );
     }
 }
+
+#[test]
+fn a_files_bytes_are_those_of_the_verified_pieces_it_is_in() {
+    // pieces of 100: `a` is 0..250, `b` 250..260 (inside piece 2), an empty file, `c` 260..1030
+    let bytes = multi_file_torrent(&[(250, "a"), (10, "b"), (0, "empty"), (770, "c")], 100, 11);
+    let t = parse_torrent(&bytes).unwrap();
+    let had = |pieces: &[usize]| {
+        let mut verified = bitvec![u8, Msb0; 0; 11];
+        pieces.iter().for_each(|&piece| verified.set(piece, true));
+        t.bytes_had(&verified)
+    };
+    assert_eq!(had(&[]), [0, 0, 0, 0]);
+    assert_eq!(had(&[0, 1]), [200, 0, 0, 0]);
+    // the piece all three share gives each its own part
+    assert_eq!(had(&[2]), [50, 10, 0, 40]);
+    // the last piece is the 30 bytes the torrent ends with
+    assert_eq!(had(&[10]), [0, 0, 0, 30]);
+    assert_eq!(had(&(0..11).collect::<Vec<_>>()), [250, 10, 0, 770]);
+    // a bitfield too short to be this torrent's says nothing of the files past its end
+    assert_eq!(t.bytes_had(&bitvec![u8, Msb0; 1; 3]), [250, 10, 0, 0]);
+}
