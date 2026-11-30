@@ -1,6 +1,6 @@
 // The peer table: addresses of every shape, and as many rows as a busy swarm has.
 import { SIZES, layoutProblems } from '../e2e/app'
-import { open, trouble, viewport, type Peer } from './backend'
+import { open, settled, trouble, viewport, type Peer } from './backend'
 import { downloading, peer, state } from './fixtures'
 
 const PANEL = '[role="tabpanel"][data-state="active"]'
@@ -249,7 +249,7 @@ describe('the peer table', () => {
     await browser.execute(() => void (window.__backend as unknown as Swarm).state.torrents[0].peers.shift())
     await browser.waitUntil(async () => (await shown()).length === 3)
     expect(await shown()).toEqual([...first.slice(1), newcomer.addr])
-    await browser.waitUntil(() => browser.execute(() => document.getAnimations().every((a) => a.playState !== 'running')))
+    await settled()
     expect(await layoutProblems(PANEL)).toEqual([])
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
