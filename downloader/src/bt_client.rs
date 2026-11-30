@@ -799,15 +799,16 @@ mod test {
             crate::dht::Dht::none(),
             bus,
         );
-        // both families' listeners, on the one port
+        // both families' listeners, on the one port; a host without IPv6 has just the one
+        let ipv6 = crate::test_support::ipv6_loopback();
         let port = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             let mut listening = vec![];
-            while listening.len() < 2 {
+            while listening.len() < if ipv6 { 2 } else { 1 } {
                 if let Event::Listening { transport: "tcp", port } = events.next().await.unwrap().event {
                     listening.push(port);
                 }
             }
-            listening[1]
+            *listening.last().unwrap()
         })
         .await
         .unwrap();
@@ -817,7 +818,9 @@ mod test {
             matches!(read, Ok(Ok(0) | Err(_)))
         };
         assert!(closed_at_once(SocketAddr::from(([127, 0, 0, 1], port))).await);
-        assert!(!closed_at_once(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await);
+        if ipv6 {
+            assert!(!closed_at_once(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await);
+        }
     }
 
     /// One listener per address family on the one port, both up and accepting: the IPv6 one
@@ -825,6 +828,9 @@ mod test {
     /// port from the other.
     #[tokio::test]
     async fn listens_on_both_families_at_one_port() {
+        if !crate::test_support::ipv6_loopback() {
+            return;
+        }
         let v6 = bind_listener(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)), &Net::any()).unwrap();
         assert!(socket2::SockRef::from(&v6).only_v6().unwrap());
         drop(v6);

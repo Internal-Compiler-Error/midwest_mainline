@@ -35,6 +35,8 @@ mod storage;
 mod stream;
 mod tally;
 pub mod telemetry;
+#[cfg(test)]
+mod test_support;
 mod torrent;
 pub mod torrent_swarm;
 pub mod tuning;
