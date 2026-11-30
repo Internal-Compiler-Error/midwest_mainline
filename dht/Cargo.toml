@@ -34,3 +34,4 @@ zerocopy = { version = "0.8.48", features = ["derive"] }
 
 [dev-dependencies]
 color-eyre = "0.6.5"
+proptest = "1.12.0"

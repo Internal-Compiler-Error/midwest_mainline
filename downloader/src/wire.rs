@@ -564,6 +564,9 @@ pub(crate) async fn shake_hands<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 #[cfg(test)]
+mod proptests;
+
+#[cfg(test)]
 mod test {
     use super::*;
     use tokio::net::{TcpListener, TcpStream};
