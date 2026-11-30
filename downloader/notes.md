@@ -1111,3 +1111,28 @@ details panel. Tests: `edge_pieces_cover_each_selected_files_two_ends`,
 `the_edges_follow_the_switch_and_the_selection`,
 `a_web_seeds_run_stops_where_a_files_edge_does`, `a_resumed_torrent_keeps_its_modes`. Not
 measured on a real swarm.
+
+# Upload slots follow what the peers take, 2026-11-29 (MID-24)
+The slot count was `max(4, sqrt(interested) + 1)`: eleven of a hundred leechers. A fixed
+handful is from clients where an upload cost a thread and a disk arm. Here a slot is a queue
+and a read off the loop, so the line is what limits them, and the count should follow it.
+
+- The line's capacity isn't known and can't be told from a socket: a send buffer is full
+  whether the peer is slow or our uplink is, and a peer keeps seconds of requests queued with
+  us either way. What is known is what each unchoked peer took, so that's what's measured
+  (`Peer::measure_upload`, from bytes the writer put on the socket, not bytes queued).
+- `next_slots`: while the unchoked peers average `sharing.slot_rate` (16 KiB/s, a block a
+  second) there are half as many again at the next round; under half of it, only as many as
+  the upload carries at that rate; in between the count stays. A gigabit seed reaches a
+  hundred leechers in nine rounds, and a 1 MiB/s line settles between 64 and 128 peers.
+  `sharing.upload_slots` is the floor.
+- Known gap: a swarm of peers that are all slower than `slot_rate`, on a line with room to
+  spare, stays at the floor, since thin shares look the same as a full line. Telling them
+  apart takes watching whether the peers already served slow down when one is added.
+- A seed ranked its leechers by what they gave it, which is nothing, so the first to connect
+  kept the slots for good. The ranking now falls back on what each takes.
+- More slots is more memory: a block is read when its request is accepted, up to 8 MiB a
+  peer. `memory.unsent_total` (256 MiB) bounds it across the client: past it requests are
+  turned down, and from half of it the slot count stops growing.
+- Not measured against a real swarm yet. The case to look at is seeding a popular torrent:
+  slots over time, the rate each takes, and RSS.

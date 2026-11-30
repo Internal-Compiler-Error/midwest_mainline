@@ -28,6 +28,8 @@ pub enum Unit {
     Count,
     Bytes,
     Secs,
+    /// bytes a second
+    BytesPerSec,
 }
 
 /// When a change to a tunable is felt.
@@ -134,6 +136,9 @@ macro_rules! unit_type {
     };
     (Secs) => {
         Duration
+    };
+    (BytesPerSec) => {
+        usize
     };
 }
 
@@ -265,6 +270,10 @@ tunables! {
         /// How much may wait in memory to be written across every torrent. Past it no torrent
         /// hands out a new piece, whatever room its own `unwritten` has left.
         unwritten_total: Bytes = GIB, MIB => 1024.0 * GIB, Live;
+        /// How much may wait in memory to be sent, across every peer of every torrent: blocks
+        /// peers asked for, read off disk and not yet on a socket. Past it requests are
+        /// turned down, and from half of it no more peers are unchoked.
+        unsent_total: Bytes = 256.0 * MIB, MIB => 1024.0 * GIB, Live;
         /// Blocks of a piece that have arrived and wait in memory to be written together:
         /// enough that a fast peer's piece goes to disk in a few writes rather than one per
         /// block, few enough that what waits is small beside what's on the wire.
@@ -318,9 +327,15 @@ tunables! {
 
     /// Who gets upload.
     sharing: Sharing {
-        /// The fewest interested peers kept unchoked at once for what they give back, not
-        /// counting the optimistic slot; a bigger swarm gets more.
+        /// The fewest interested peers kept unchoked at once, not counting the optimistic
+        /// slot. More are unchoked for as long as each one takes `slot_rate`.
         upload_slots: Count = 4.0, 1.0 => 1000.0, Live;
+        /// What an unchoked peer should be taking for another to be worth unchoking. While
+        /// the unchoked peers average this much each, half as many again are unchoked at the
+        /// next round; when they average under half of it the upload is spread too thin, and
+        /// only as many stay unchoked as the upload carries at this rate. So a fast line
+        /// serves everyone who asks, and a slow one a few peers properly.
+        slot_rate: BytesPerSec = 16.0 * KIB, KIB => GIB, Live;
         /// Every this-many choking rounds, one more peer is unchoked at random whatever it
         /// gives back, so a new or currently worse peer gets a chance to prove itself.
         optimistic_every: Count = 3.0, 1.0 => 100.0, Live;

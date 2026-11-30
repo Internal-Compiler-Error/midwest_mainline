@@ -243,6 +243,8 @@ pub(crate) struct Shared {
     pub external: ExternalAddress,
     /// bytes waiting in memory to be written, of every torrent of the client
     pub unwritten: Arc<AtomicUsize>,
+    /// bytes read off disk for peers and not yet on a socket, of every torrent of the client
+    pub unsent: Arc<AtomicUsize>,
     /// the client's: its announcers say goodbye when this goes, not only when the swarm does
     pub shutdown: CancellationToken,
 }
@@ -454,7 +456,7 @@ impl TorrentSwarm {
         let disk = disk::Disk {
             storage: storage.clone(),
             events: events_tx.clone(),
-            unwritten: Arc::new(disk::Unwritten::new(shared.unwritten.clone())),
+            unwritten: Arc::new(crate::tally::Tally::new(shared.unwritten.clone())),
         };
         let swarm = TorrentSwarm {
             peers: vec![],

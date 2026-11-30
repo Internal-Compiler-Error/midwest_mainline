@@ -33,6 +33,7 @@ pub mod resume;
 pub mod session;
 mod storage;
 mod stream;
+mod tally;
 pub mod telemetry;
 mod torrent;
 pub mod torrent_swarm;

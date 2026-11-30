@@ -84,6 +84,7 @@ impl TorrentSwarm {
             self.next_conn,
             self.inbox.clone(),
             &self.tuning,
+            &self.shared.unsent,
         );
         peer.stats = known.stats.clone();
         let opened = self.open(&mut peer, extensions, dht);

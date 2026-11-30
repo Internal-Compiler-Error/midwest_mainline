@@ -2,6 +2,7 @@ use crate::announcer::exchange;
 use crate::defs::Identity;
 use crate::protocol::BLOCK_SIZE;
 use crate::stream::{DialHints, PeerStream};
+use crate::tally::Tally;
 use crate::torrent::Torrent;
 use crate::tuning::{Requests, Tuning};
 use crate::wire::{
@@ -332,10 +333,13 @@ pub(crate) struct Peer {
     /// blocks the peer asked us for that we've accepted and not sent yet; a Cancel takes one
     /// out, and a block read for a request no longer here isn't sent
     uploads: BTreeSet<BlockRef>,
-    /// the bytes `uploads` asks for
-    upload_bytes: usize,
-    /// bytes of blocks queued for the writer and not yet written
-    unsent: Arc<AtomicUsize>,
+    /// the bytes `uploads` asks for, and those of blocks queued for the writer and not yet
+    /// written: what serving this peer holds or is about to hold in memory
+    backlog: Arc<Tally>,
+    /// bytes of blocks the writer has put on the socket, ever
+    written: Arc<AtomicUsize>,
+    /// `written` as of the last `measure_upload`
+    written_before: usize,
     /// the last time this peer delivered a block, or was first asked for one after being idle;
     /// what "stalled" is measured from (see `stalled`)
     last_progress: Instant,
@@ -487,7 +491,14 @@ impl Peer {
     /// Starts the connection's reader and writer tasks on the current runtime; the reader
     /// delivers to `inbox` tagged with `conn`. What `tuning` says of a connection holds for
     /// this one as long as it lives.
-    pub fn new(connected: ConnectedPeer, num_pieces: usize, conn: u64, inbox: Inbox, tuning: &Tuning) -> Self {
+    pub fn new(
+        connected: ConnectedPeer,
+        num_pieces: usize,
+        conn: u64,
+        inbox: Inbox,
+        tuning: &Tuning,
+        unsent: &Arc<AtomicUsize>,
+    ) -> Self {
         let ConnectedPeer {
             stream,
             dialed,
@@ -503,11 +514,15 @@ impl Peer {
         // room for a whole block and then some, so a 16 KiB Piece doesn't grow the buffer
         let source = FramedRead::with_capacity(source, BtCodec, 64 * 1024);
         let (outbox, queued) = mpsc::channel(tuning.connections.peer_outbox);
-        let unsent = Arc::new(AtomicUsize::new(0));
+        let backlog = Arc::new(Tally::new(unsent.clone()));
+        let written = Arc::new(AtomicUsize::new(0));
         let writer = tokio::spawn(write_loop(
             sink,
             queued,
-            unsent.clone(),
+            Sent {
+                backlog: backlog.clone(),
+                written: written.clone(),
+            },
             remote_addr,
             conn,
             inbox.clone(),
@@ -550,8 +565,9 @@ impl Peer {
             interested_us: false,
             requested: BTreeMap::new(),
             uploads: BTreeSet::new(),
-            upload_bytes: 0,
-            unsent,
+            backlog,
+            written,
+            written_before: 0,
             last_progress: Instant::now(),
             last_received: Instant::now(),
             stats: PeerStatistics::default(),
@@ -809,7 +825,7 @@ impl Peer {
     pub fn accept_upload(&mut self, req: BlockRef) -> bool {
         let new = self.uploads.insert(req);
         if new {
-            self.upload_bytes += req.length as usize;
+            self.backlog.add(req.length as usize);
         }
         new
     }
@@ -847,7 +863,7 @@ impl Peer {
     pub fn take_upload(&mut self, req: &BlockRef) -> bool {
         let had = self.uploads.remove(req);
         if had {
-            self.upload_bytes -= req.length as usize;
+            self.backlog.sub(req.length as usize);
         }
         had
     }
@@ -860,7 +876,18 @@ impl Peer {
     /// The bytes of what it asked of us that haven't gone out on the socket yet: blocks being
     /// read or held back, and blocks queued for the writer.
     pub fn upload_backlog(&self) -> usize {
-        self.upload_bytes + self.unsent.load(Ordering::Relaxed)
+        self.backlog.own()
+    }
+
+    /// Works out how fast the peer has been taking what we send, from what reached its socket
+    /// in the `elapsed` since this was last called. Queued isn't sent: a peer that asks for
+    /// much and reads little has a rate to match.
+    pub fn measure_upload(&mut self, elapsed: Duration) {
+        let written = self.written.load(Ordering::Relaxed);
+        if !elapsed.is_zero() {
+            self.stats.tx_rate = (written - self.written_before) as f64 / elapsed.as_secs_f64();
+        }
+        self.written_before = written;
     }
 
     /// Whether this peer owes us blocks and hasn't delivered any for `limit`. Measured from
@@ -1010,7 +1037,7 @@ impl Peer {
 
     pub fn send_block(&mut self, piece: Piece) -> io::Result<()> {
         let length = piece.len() as usize;
-        self.unsent.fetch_add(length, Ordering::Relaxed);
+        self.backlog.add(length);
         self.send(BtMessage::Piece(piece))?;
         self.stats.block_sent(length);
         Ok(())
@@ -1068,6 +1095,13 @@ async fn read_loop(mut source: Source, addr: SocketAddr, conn: u64, inbox: Inbox
     }
 }
 
+/// Where `write_loop` counts the blocks it has put on the socket.
+struct Sent {
+    /// they wait in memory no longer
+    backlog: Arc<Tally>,
+    written: Arc<AtomicUsize>,
+}
+
 /// What `write_loop` keeps to, from the tuning as it was when the connection was made.
 struct WriteLimits {
     /// the bytes one batch gathers before writing them
@@ -1083,7 +1117,7 @@ struct Batch {
     encoded: BytesMut,
     chunks: VecDeque<Bytes>,
     len: usize,
-    /// the bytes of blocks in it, for `Peer::unsent`
+    /// the bytes of blocks in it, for `Sent`
     blocks: usize,
 }
 
@@ -1159,7 +1193,7 @@ impl Batch {
 async fn write_loop(
     mut sink: Sink,
     mut queued: mpsc::Receiver<BtMessage>,
-    unsent: Arc<AtomicUsize>,
+    sent: Sent,
     addr: SocketAddr,
     conn: u64,
     inbox: Inbox,
@@ -1186,7 +1220,9 @@ async fn write_loop(
                     }
                     let more = batch.len >= limits.batch;
                     batch.write(&mut sink).await?;
-                    unsent.fetch_sub(std::mem::take(&mut batch.blocks), Ordering::Relaxed);
+                    let blocks = std::mem::take(&mut batch.blocks);
+                    sent.backlog.sub(blocks);
+                    sent.written.fetch_add(blocks, Ordering::Relaxed);
                     if !more {
                         return sink.flush().await;
                     }
@@ -1362,6 +1398,10 @@ pub struct PeerStatistics {
     /// Number of bytes we've received from the peer
     pub received: usize,
 
+    /// Upload throughput to this peer, bytes per second, as of the last choking round (see
+    /// `Peer::measure_upload`)
+    pub tx_rate: f64,
+
     /// Download throughput from this peer, bytes per second, measured over the last
     /// RATE_WINDOW of deliveries. Only updated while the peer owes us blocks, so it holds the
     /// last measured value while the peer sits idle rather than decaying to zero.
@@ -1489,7 +1529,7 @@ mod test {
         };
         let (inbox, incoming) = mpsc::channel(8);
         (
-            Peer::new(connected, pieces, 0, inbox, &Tuning::default()),
+            Peer::new(connected, pieces, 0, inbox, &Tuning::default(), &Arc::default()),
             other_end,
             incoming,
         )
@@ -2011,6 +2051,44 @@ mod test {
         let later = t0 + RATE_WINDOW + Duration::from_secs(10);
         stats.block_received(1_000, later, RATE_WINDOW);
         assert_eq!(stats.rx_rate, 1_000.0 / RATE_WINDOW.as_secs_f64());
+    }
+
+    /// The upload rate is what reached the socket, not what was queued for it, and what was
+    /// asked for stops counting as held in memory once it's there.
+    #[tokio::test]
+    async fn the_upload_rate_is_what_reached_the_socket() {
+        use tokio::io::AsyncReadExt;
+        let (mut peer, mut other_end, _incoming) = test_peer(4).await;
+        let request = BlockRef {
+            index: 0,
+            begin: 0,
+            length: 16_384,
+        };
+        assert!(peer.accept_upload(request));
+        assert_eq!(
+            peer.upload_backlog(),
+            16_384,
+            "asked for, so about to be read into memory"
+        );
+        assert!(peer.take_upload(&request));
+        peer.send_block(Piece {
+            index: 0,
+            begin: 0,
+            data: tokio_util::bytes::Bytes::from(vec![7; 16_384]),
+        })
+        .unwrap();
+        peer.measure_upload(Duration::ZERO);
+
+        let mut sent = vec![0; 13 + 16_384];
+        other_end.read_exact(&mut sent).await.unwrap();
+        // the writer counts a block once the write has returned, a moment after the bytes show
+        while peer.upload_backlog() > 0 {
+            tokio::task::yield_now().await;
+        }
+        peer.measure_upload(Duration::from_secs(2));
+        assert_eq!(peer.stats.tx_rate, 8192.0);
+        peer.measure_upload(Duration::from_secs(2));
+        assert_eq!(peer.stats.tx_rate, 0.0, "nothing more went out");
     }
 
     #[tokio::test]

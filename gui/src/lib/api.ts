@@ -355,12 +355,13 @@ export interface Settings {
 }
 
 /** One value under the settings' `tuning`, at `tuning[group][name]`. The figures are in
- * `unit`: a count or bytes as a whole number, seconds with a fraction if need be. */
+ * `unit`: a count, bytes or bytes a second as a whole number, seconds with a fraction if need
+ * be. */
 export interface Tunable {
   group: string
   name: string
   about: string
-  unit: 'count' | 'bytes' | 'secs'
+  unit: 'count' | 'bytes' | 'secs' | 'bytes_per_sec'
   default: number
   min: number
   max: number

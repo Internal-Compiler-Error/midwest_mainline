@@ -45,11 +45,12 @@
    * which its default is a whole number, so 2 h isn't shown as 7200 s nor 100 s as 1.67 min. */
   export function shownIn(t: Tunable): { unit: string; scale: number } {
     const whole = (scale: number) => t.default >= scale && t.default % scale === 0
-    if (t.unit === 'bytes') {
-      if (whole(KIB ** 3)) return { unit: 'GiB', scale: KIB ** 3 }
-      if (whole(KIB ** 2)) return { unit: 'MiB', scale: KIB ** 2 }
-      if (whole(KIB)) return { unit: 'KiB', scale: KIB }
-      return { unit: 'bytes', scale: 1 }
+    if (t.unit === 'bytes' || t.unit === 'bytes_per_sec') {
+      const per = t.unit === 'bytes' ? '' : '/s'
+      if (whole(KIB ** 3)) return { unit: `GiB${per}`, scale: KIB ** 3 }
+      if (whole(KIB ** 2)) return { unit: `MiB${per}`, scale: KIB ** 2 }
+      if (whole(KIB)) return { unit: `KiB${per}`, scale: KIB }
+      return { unit: `bytes${per}`, scale: 1 }
     }
     if (t.unit === 'secs') {
       if (whole(3600)) return { unit: 'h', scale: 3600 }

@@ -544,7 +544,7 @@ mod test {
         swarm.peers[0].choked_us = false;
         swarm.picker.exploring.insert(swarm.peers[0].remote_addr);
 
-        let another = super::super::disk::Unwritten::new(swarm.shared.unwritten.clone());
+        let another = crate::tally::Tally::new(swarm.shared.unwritten.clone());
         another.add(swarm.tuning.memory.unwritten_total);
         swarm.assign_pieces(None);
         assert_eq!(swarm.in_flight.len(), 0);

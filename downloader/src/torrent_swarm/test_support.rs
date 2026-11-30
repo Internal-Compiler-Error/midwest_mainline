@@ -162,6 +162,7 @@ pub(super) fn shared(settings: crate::config::SettingsWatch) -> Shared {
         limiter: Arc::new(RateLimiter::new(settings)),
         external: ExternalAddress::default(),
         unwritten: Arc::default(),
+        unsent: Arc::default(),
         shutdown: tokio_util::sync::CancellationToken::new(),
     }
 }

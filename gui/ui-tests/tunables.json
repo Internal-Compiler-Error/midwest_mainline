@@ -21,6 +21,16 @@
   },
   {
     "group": "memory",
+    "name": "unsent_total",
+    "about": "How much may wait in memory to be sent, across every peer of every torrent: blocks peers asked for, read off disk and not yet on a socket. Past it requests are turned down, and from half of it no more peers are unchoked.",
+    "unit": "bytes",
+    "default": 268435456.0,
+    "min": 1048576.0,
+    "max": 1099511627776.0,
+    "applies": "live"
+  },
+  {
+    "group": "memory",
     "name": "write_behind",
     "about": "Blocks of a piece that have arrived and wait in memory to be written together: enough that a fast peer's piece goes to disk in a few writes rather than one per block, few enough that what waits is small beside what's on the wire.",
     "unit": "count",
@@ -152,11 +162,21 @@
   {
     "group": "sharing",
     "name": "upload_slots",
-    "about": "The fewest interested peers kept unchoked at once for what they give back, not counting the optimistic slot; a bigger swarm gets more.",
+    "about": "The fewest interested peers kept unchoked at once, not counting the optimistic slot. More are unchoked for as long as each one takes `slot_rate`.",
     "unit": "count",
     "default": 4.0,
     "min": 1.0,
     "max": 1000.0,
+    "applies": "live"
+  },
+  {
+    "group": "sharing",
+    "name": "slot_rate",
+    "about": "What an unchoked peer should be taking for another to be worth unchoking. While the unchoked peers average this much each, half as many again are unchoked at the next round; when they average under half of it the upload is spread too thin, and only as many stay unchoked as the upload carries at this rate. So a fast line serves everyone who asks, and a slow one a few peers properly.",
+    "unit": "bytes_per_sec",
+    "default": 16384.0,
+    "min": 1024.0,
+    "max": 1073741824.0,
     "applies": "live"
   },
   {

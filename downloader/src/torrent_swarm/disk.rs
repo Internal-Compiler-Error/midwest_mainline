@@ -13,6 +13,7 @@
 
 use super::SwarmEvent;
 use crate::storage::TorrentStorage;
+use crate::tally::Tally;
 use bytes::Bytes;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -71,56 +72,14 @@ impl PieceWrites {
     }
 }
 
-/// Bytes of blocks that have arrived and aren't written yet: one torrent's, counted into the
-/// client's too. What is still counted when the torrent goes is taken off the client's.
-pub(super) struct Unwritten {
-    own: AtomicUsize,
-    all: Arc<AtomicUsize>,
-}
-
-impl Unwritten {
-    /// Counting into `all`, the client's.
-    pub(super) fn new(all: Arc<AtomicUsize>) -> Self {
-        Unwritten {
-            own: AtomicUsize::new(0),
-            all,
-        }
-    }
-
-    pub(super) fn add(&self, bytes: usize) {
-        self.own.fetch_add(bytes, Ordering::Relaxed);
-        self.all.fetch_add(bytes, Ordering::Relaxed);
-    }
-
-    pub(super) fn sub(&self, bytes: usize) {
-        self.own.fetch_sub(bytes, Ordering::Relaxed);
-        self.all.fetch_sub(bytes, Ordering::Relaxed);
-    }
-
-    /// This torrent's.
-    pub(super) fn own(&self) -> usize {
-        self.own.load(Ordering::Relaxed)
-    }
-
-    /// Every torrent's of the client.
-    pub(super) fn all(&self) -> usize {
-        self.all.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for Unwritten {
-    fn drop(&mut self) {
-        self.all.fetch_sub(self.own(), Ordering::Relaxed);
-    }
-}
-
 /// A swarm's way to its files for what it downloads.
 #[derive(Clone)]
 pub(super) struct Disk {
     pub(super) storage: Arc<TorrentStorage>,
     pub(super) events: mpsc::WeakSender<SwarmEvent>,
-    /// the swarm adds a block's bytes as it takes it, `write` takes them off
-    pub(super) unwritten: Arc<Unwritten>,
+    /// bytes of blocks that have arrived and aren't written yet, this torrent's and the
+    /// client's: the swarm adds a block's as it takes it, `write` takes them off
+    pub(super) unwritten: Arc<Tally>,
 }
 
 impl Disk {

@@ -382,8 +382,9 @@ wait. A list, in the order of the settings, of
 }
 ```
 
-which is the setting `tuning.connections.half_open`. `unit` is `count`, `bytes` or `secs`: a
-count or a size is a whole number, and a time is a number of seconds that may have a fraction.
+which is the setting `tuning.connections.half_open`. `unit` is `count`, `bytes`,
+`bytes_per_sec` or `secs`: a count, a size or a rate is a whole number, and a time is a number
+of seconds that may have a fraction.
 `applies` says when a change is felt: `live` (within about a second, or from the next time
 something waits that long), `new_connections`, `new_torrents` (when a torrent next starts) or
 `next_start`.

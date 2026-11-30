@@ -5,10 +5,13 @@ use crate::events::Event;
 use crate::layers::{self, Answer};
 use crate::peer::parse_ut_metadata_request;
 use crate::protocol::{MAX_SERVED_BLOCK, METADATA_PIECE_SIZE};
+use crate::tuning::Sharing;
 use crate::wire::{BlockRef, BtMessage, HashRequest, Hashes, Piece};
 use rand::seq::IndexedRandom;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use tracing::warn;
 
 use super::{SwarmEvent, TorrentSwarm};
@@ -30,13 +33,47 @@ pub(super) struct Uploads {
     /// hash requests being answered from data on disk, at most `sharing.hash_reads` of the tuning
     pub(super) hash_reads: usize,
     pub(super) hash_trees: layers::HashTrees,
+    /// regular (non-optimistic) upload slots as of the last choking round, see `next_slots`;
+    /// before the first, fewer than the fewest there may be
+    pub(super) slots: usize,
+    /// when the last choking round measured what each peer had taken
+    pub(super) measured: Option<Instant>,
 }
 
-/// Regular (non-optimistic) upload slots for `interested` peers. A handful of slots reciprocates
-/// with only a handful of a big swarm's leechers, and the rest have no reason to send us
-/// anything, so the count grows with the square root of the demand.
-pub(super) fn upload_slots(interested: usize, fewest: usize) -> usize {
-    fewest.max(interested.isqrt() + 1)
+/// What the unchoked peers took between two choking rounds, which is what says how many
+/// there should be at the next.
+pub(super) struct Taken {
+    /// interested peers that were unchoked
+    pub(super) unchoked: usize,
+    /// what they took together, in bytes a second
+    pub(super) rate: f64,
+}
+
+/// Regular (non-optimistic) upload slots for the next choking round, from `slots` at this
+/// one. Other clients fix the count at a handful, which made sense when each upload cost a
+/// thread and a disk arm; here a slot costs a queue, so what limits them is the line. That
+/// isn't known, but what the peers took is: while they average `slot_rate` each there is
+/// upload enough for more of them, and when they average under half of it there are too many
+/// for any to get on. Between the two the count stays, so it doesn't swing.
+///
+/// Never fewer than the fewest there may be, nor more than are asking, or the count would run
+/// on while few peers ask and unchoke a crowd at once when more turn up. `room` is whether
+/// there's memory for more peers' blocks (see `Memory::unsent_total`).
+pub(super) fn next_slots(slots: usize, taken: Taken, interested: usize, room: bool, tuning: &Sharing) -> usize {
+    let slots = slots.max(tuning.upload_slots);
+    let worth = tuning.slot_rate as f64;
+    let each = taken.rate / taken.unchoked.max(1) as f64;
+    let next = if each >= worth {
+        match room {
+            true => slots + (slots / 2).max(1),
+            false => slots,
+        }
+    } else if each < worth / 2.0 {
+        (taken.rate / worth) as usize
+    } else {
+        slots
+    };
+    next.min(interested).max(tuning.upload_slots)
 }
 
 impl TorrentSwarm {
@@ -156,7 +193,8 @@ impl TorrentSwarm {
                 .is_none_or(|view| view.offered.contains(&request.index));
         let sane = request.length > 0 && request.length <= MAX_SERVED_BLOCK;
         let room = peer.queued_uploads() < peer.queued_limit
-            && peer.upload_backlog() + request.length as usize <= max_upload_backlog(peer.queued_limit);
+            && peer.upload_backlog() + request.length as usize <= max_upload_backlog(peer.queued_limit)
+            && self.shared.unsent.load(Ordering::Relaxed) < self.tuning.memory.unsent_total;
         if !entitled || !verified || !sane || !room {
             if peer.send_reject(request).is_err() {
                 self.drop_peer(idx, "send failed");
@@ -264,10 +302,9 @@ impl TorrentSwarm {
     /// A peer that just declared interest gets a free upload slot now rather than at the next
     /// choking round, up to 10 s away; the round still decides who keeps one.
     pub(super) fn unchoke_if_slot_free(&mut self, idx: usize) {
-        let interested = self.peers.iter().filter(|p| p.interested_us).count();
         let unchoked = self.peers.iter().filter(|p| !p.choked_them).count();
         let peer = &mut self.peers[idx];
-        if !peer.choked_them || unchoked >= upload_slots(interested, self.tuning.sharing.upload_slots) {
+        if !peer.choked_them || unchoked >= self.uploads.slots.max(self.tuning.sharing.upload_slots) {
             return;
         }
         self.shared.events.emit(Event::ChokeChanged {
@@ -281,21 +318,36 @@ impl TorrentSwarm {
         }
     }
 
-    /// Tit-for-tat unchoking, run periodically. Ranks interested peers (those who want to
-    /// download from us) by the download rate they've been giving us -- reciprocation is the
-    /// point -- and unchokes the top `upload_slots`. Every OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS
-    /// rounds, one additional peer is unchoked at random so a new or under-rated peer gets a
-    /// chance to prove itself instead of the same top N being unchoked forever.
+    /// Unchoking, run periodically. How many peers get a slot follows what the unchoked ones
+    /// took since the last round (`next_slots`). Which ones: the interested peers (those who
+    /// want to download from us) ranked by the download rate they've been giving us, since
+    /// reciprocation is the point, and among those giving the same by how fast they take what
+    /// we send. A seed is given nothing by anyone, so there it's the second alone, and the
+    /// slots go to whoever makes the most of them. Every `optimistic_every` rounds, one
+    /// additional peer is unchoked at random so a new or under-rated peer gets a chance to
+    /// prove itself instead of the same top N being unchoked forever.
     pub(super) fn run_choking_algorithm(&mut self, round: u64) {
-        let mut interested: Vec<(SocketAddr, f64)> = self
+        let now = Instant::now();
+        let elapsed = self.uploads.measured.replace(now).map_or(Duration::ZERO, |at| now - at);
+        for peer in &mut self.peers {
+            peer.measure_upload(elapsed);
+        }
+        let served = || self.peers.iter().filter(|p| p.interested_us && !p.choked_them);
+        let taken = Taken {
+            unchoked: served().count(),
+            rate: served().map(|p| p.stats.tx_rate).sum(),
+        };
+        let mut interested: Vec<(SocketAddr, f64, f64)> = self
             .peers
             .iter()
             .filter(|p| p.interested_us)
-            .map(|p| (p.remote_addr, p.stats.rx_rate))
+            .map(|p| (p.remote_addr, p.stats.rx_rate, p.stats.tx_rate))
             .collect();
-        interested.sort_by(|a, b| b.1.total_cmp(&a.1));
+        interested.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.total_cmp(&a.2)));
 
-        let slots = upload_slots(interested.len(), self.tuning.sharing.upload_slots);
+        let room = self.shared.unsent.load(Ordering::Relaxed) < self.tuning.memory.unsent_total / 2;
+        let slots = next_slots(self.uploads.slots, taken, interested.len(), room, &self.tuning.sharing);
+        self.uploads.slots = slots;
         let mut to_unchoke: Vec<SocketAddr> = interested.iter().take(slots).map(|p| p.0).collect();
 
         if round.is_multiple_of(self.tuning.sharing.optimistic_every as u64) {
@@ -332,7 +384,116 @@ impl TorrentSwarm {
 #[cfg(test)]
 mod test {
     use super::super::test_support::*;
-    use super::max_upload_backlog;
+    use super::{Taken, max_upload_backlog, next_slots};
+    use crate::tuning::Sharing;
+
+    const KIB: f64 = 1024.0;
+
+    /// The slot count follows what the unchoked peers took: more while each takes enough,
+    /// fewer when the upload is spread thin, unchanged in between, and never outside the
+    /// fewest there may be and how many are asking.
+    #[test]
+    fn slots_grow_while_each_takes_enough_and_shrink_when_spread_thin() {
+        let tuning = Sharing::default();
+        assert_eq!((tuning.upload_slots, tuning.slot_rate), (4, 16 * 1024));
+        let next =
+            |slots, unchoked, rate, interested| next_slots(slots, Taken { unchoked, rate }, interested, true, &tuning);
+
+        // nobody served yet: the fewest
+        assert_eq!(next(0, 0, 0.0, 100), 4);
+        // four peers at 1 MiB/s each: half as many again each round, as far as peers ask
+        assert_eq!(next(4, 4, 4.0 * 1024.0 * KIB, 100), 6);
+        assert_eq!(next(6, 6, 6.0 * 1024.0 * KIB, 100), 9);
+        assert_eq!(next(80, 80, 80.0 * 1024.0 * KIB, 100), 100);
+        assert_eq!(
+            next(4, 3, 3.0 * 1024.0 * KIB, 3),
+            4,
+            "three ask, so the count doesn't run on"
+        );
+        // 40 peers sharing 400 KiB/s get 10 KiB/s each: under a slot's worth, over half of it
+        assert_eq!(next(40, 40, 400.0 * KIB, 100), 40);
+        // sharing 160 KiB/s they get 4 KiB/s each: only as many stay as it carries at 16
+        assert_eq!(next(40, 40, 160.0 * KIB, 100), 10);
+        assert_eq!(next(40, 40, 20.0 * KIB, 100), 4, "but never fewer than the fewest");
+        // with memory short, a count that would grow stays
+        assert_eq!(
+            next_slots(
+                6,
+                Taken {
+                    unchoked: 6,
+                    rate: 6.0 * 1024.0 * KIB
+                },
+                100,
+                false,
+                &tuning
+            ),
+            6
+        );
+    }
+
+    /// A seed is given nothing by anyone, so its slots go to the peers that take the most,
+    /// and there are more of them each round those peers take a slot's worth.
+    #[tokio::test]
+    async fn a_seeds_slots_go_to_who_takes_most_and_there_are_more_while_they_take_enough() {
+        let (mut swarm, _handle, path) = swarm_with("generous", true);
+        let mut wires = vec![];
+        for n in 0..12 {
+            let (connected, wire) = fake_connection(&format!("10.0.1.{n}:6881"), true).await;
+            swarm.add_peer(connected);
+            wires.push(wire);
+            let peer = swarm.peers.last_mut().unwrap();
+            peer.interested_us = true;
+            // the later a peer joined, the faster it takes
+            peer.stats.tx_rate = (n + 1) as f64 * 1024.0 * KIB;
+        }
+        // rounds with no time between them, so the rates above stand as what was measured
+        let round = |swarm: &mut super::TorrentSwarm| {
+            swarm.uploads.measured = None;
+            swarm.run_choking_algorithm(1);
+            let unchoked: Vec<usize> = (0..12).filter(|&n| !swarm.peers[n].choked_them).collect();
+            unchoked
+        };
+        assert_eq!(
+            round(&mut swarm),
+            [8, 9, 10, 11],
+            "the fewest slots, to the four that take most"
+        );
+        assert_eq!(round(&mut swarm), [6, 7, 8, 9, 10, 11]);
+        assert_eq!(round(&mut swarm).len(), 9);
+        assert_eq!(round(&mut swarm).len(), 12, "everyone who asks");
+
+        // the line turns out to carry far less than twelve peers' worth
+        for peer in &mut swarm.peers {
+            peer.stats.tx_rate = 4.0 * KIB;
+        }
+        assert_eq!(round(&mut swarm).len(), 4);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// With as much waiting to be sent as the client may hold, across all its torrents, a
+    /// request is turned down instead of being read off disk into more memory.
+    #[tokio::test]
+    async fn a_request_is_turned_down_while_too_much_waits_to_be_sent() {
+        let (mut swarm, _handle, path) = swarm_with("unsent", true);
+        let (connected, _wire) = fake_connection("10.0.1.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.peers[0].choked_them = false;
+        let request = BlockRef {
+            index: 0,
+            begin: 0,
+            length: 16_384,
+        };
+
+        let elsewhere = crate::tally::Tally::new(swarm.shared.unsent.clone());
+        elsewhere.add(swarm.tuning.memory.unsent_total);
+        swarm.serve_request(0, request);
+        assert_eq!(swarm.peers[0].queued_uploads(), 0);
+
+        drop(elsewhere);
+        swarm.serve_request(0, request);
+        assert_eq!(swarm.peers[0].queued_uploads(), 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     /// How fast one peer is served over loopback, blocks coming off a warm page cache:
     /// `cargo test --release -p downloader upload_throughput -- --ignored --nocapture`.
