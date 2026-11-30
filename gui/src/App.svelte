@@ -573,6 +573,7 @@
               <Details
                 torrent={shown}
                 pieces={'info_hash' in shown ? insights.pieces.get(shown.info_hash) : undefined}
+                listening={!status?.proxy?.peers}
                 bind:tab={detailsTab}
                 onclose={closeDetails}
                 onreveal={() => reveal(shown.id)}

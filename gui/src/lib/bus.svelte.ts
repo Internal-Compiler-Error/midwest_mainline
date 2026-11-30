@@ -115,6 +115,7 @@ export class Insights {
   announces = $state.raw<Announce[]>([])
   lifecycle = $state.raw<Stamped[]>([])
   dialsFailed = $state(0)
+  dialFailures = new SvelteMap<string, number>()
   wasted = $state(0)
   wastedBlocks = $state(0)
 
@@ -263,6 +264,7 @@ export class Insights {
       }
       case 'dial_failed':
         this.dialsFailed += 1
+        bump(this.dialFailures, e.reason.replaceAll('_', ' '))
         break
       case 'peer_connected': {
         const client = e.client || 'unknown'
@@ -399,6 +401,7 @@ export class Insights {
     this.announces = []
     this.lifecycle = []
     this.dialsFailed = 0
+    this.dialFailures.clear()
     this.wasted = 0
     this.wastedBlocks = 0
   }

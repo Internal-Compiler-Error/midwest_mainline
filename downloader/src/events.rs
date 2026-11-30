@@ -47,6 +47,22 @@ pub enum PeerSource {
     Metadata,
 }
 
+/// How far a dial got before it failed: the first three never reached the peer, the fourth did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialFailure {
+    /// the host answered that nothing listens there: the peer has gone, or its port is closed
+    Refused,
+    /// nothing came back in time: offline, or behind a firewall or a NAT that drops strangers
+    NoAnswer,
+    /// this network can't get to the address at all, as IPv6 from an IPv4-only connection
+    NoRoute,
+    /// connected, then hung up on or left waiting during the opening exchange: it's full,
+    /// doesn't take the encryption we offered, or doesn't want us
+    TurnedAway,
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
@@ -144,6 +160,7 @@ pub enum Event {
         #[serde(serialize_with = "hex")]
         info_hash: InfoHash,
         addr: SocketAddr,
+        reason: DialFailure,
     },
     PeerConnected {
         #[serde(serialize_with = "hex")]

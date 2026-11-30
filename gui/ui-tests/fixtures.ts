@@ -132,6 +132,7 @@ export function downloading(id: number, name: string, over: Partial<Running> = {
     download_bps: 12_345_678,
     upload_bps: 345_678,
     peers: [],
+    reach: null,
     sequential: false,
     edges_first: false,
     super_seed: false,

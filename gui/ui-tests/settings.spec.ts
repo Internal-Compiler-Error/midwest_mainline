@@ -315,7 +315,8 @@ describe('the colour scheme in settings', () => {
     expect(await own('gruvbox')).toBe(slot(dark ? 'gruvbox-dark' : 'gruvbox-light', 'base00'))
     await expect(preview('default')).toHaveAttribute('aria-pressed', 'true')
     await preview('nord').click()
-    expect((await worn()).theme).toBe('nord')
+    // mode-watcher puts a scheme on at the next frame, with transitions off for that frame
+    await browser.waitUntil(async () => (await worn()).theme === 'nord', { timeoutMsg: 'nord was never put on' })
     await expect(preview('nord')).toHaveAttribute('aria-pressed', 'true')
     expect(await own('gruvbox')).toBe(slot(dark ? 'gruvbox-dark' : 'gruvbox-light', 'base00'))
     expect(await own('default')).not.toBe(await own('nord'))

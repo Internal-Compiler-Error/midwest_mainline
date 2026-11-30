@@ -1,6 +1,7 @@
 //! What the swarm remembers about an address between connections: dial backoff, bans, and
 //! the statistics UCB built up on it.
 
+use crate::events::DialFailure;
 use crate::peer::PeerStatistics;
 use crate::settings::{BAD_PEER_BAN, DIAL_BACKOFF, DIAL_BACKOFF_MAX, FRUITLESS_PEER_COOLDOWN};
 use crate::stream::{DialHints, Opening};
@@ -18,6 +19,8 @@ use super::TorrentSwarm;
 pub(super) struct KnownPeer {
     pub(super) stats: PeerStatistics,
     pub(super) consecutive_dial_failures: u32,
+    /// why the last dial failed, until one gets through
+    pub(super) unreached: Option<DialFailure>,
     pub(super) dial_after: Option<Instant>,
     pub(super) banned_until: Option<Instant>,
     /// PEX flagged it uTP-capable
@@ -41,7 +44,8 @@ impl KnownPeer {
 }
 
 impl KnownPeer {
-    pub(super) fn dial_failed(&mut self, now: Instant) {
+    pub(super) fn dial_failed(&mut self, why: DialFailure, now: Instant) {
+        self.unreached = Some(why);
         self.consecutive_dial_failures += 1;
         let backoff = DIAL_BACKOFF.saturating_mul(1 << (self.consecutive_dial_failures - 1).min(16));
         self.dial_after = Some(now + backoff.min(DIAL_BACKOFF_MAX));
@@ -49,6 +53,7 @@ impl KnownPeer {
 
     pub(super) fn connected(&mut self) {
         self.consecutive_dial_failures = 0;
+        self.unreached = None;
         self.dial_after = None;
     }
 
@@ -93,6 +98,55 @@ impl Directory {
     }
 }
 
+/// Where the swarm stands with the addresses it has tried: each one counted once, by how its
+/// last attempt went, so a dead address dialled again every backoff is still one address. Most
+/// of a swarm can't be reached (gone since the tracker heard of them, or behind a NAT), which
+/// is why so many are tried at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Reach {
+    /// peers connected now, web seeds aside
+    pub connected: usize,
+    /// of those, the ones that called us: none for long means nobody can reach our port
+    pub incoming: usize,
+    /// dials under way or waiting their turn
+    pub trying: usize,
+    /// addresses whose last dial failed, by `DialFailure`
+    pub refused: usize,
+    pub no_answer: usize,
+    pub no_route: usize,
+    pub turned_away: usize,
+    pub other: usize,
+    /// `Settings::max_peers_per_torrent`, None for no limit: with `connected` and `trying`
+    /// adding up to it, nothing more is dialled
+    pub limit: Option<usize>,
+}
+
+impl TorrentSwarm {
+    pub(super) fn reach(&self) -> Reach {
+        let mut reach = Reach {
+            connected: self.peers.len(),
+            incoming: self.peers.iter().filter(|p| !p.dialed).count(),
+            trying: self.directory.dialing.len(),
+            limit: Some(self.shared.settings.borrow().peer_cap()).filter(|&cap| cap != usize::MAX),
+            ..Default::default()
+        };
+        for (addr, known) in &self.directory.known {
+            // one being dialled again counts as that, until it's known how it went this time
+            let Some(why) = known.unreached.filter(|_| !self.directory.dialing.contains(addr)) else {
+                continue;
+            };
+            *match why {
+                DialFailure::Refused => &mut reach.refused,
+                DialFailure::NoAnswer => &mut reach.no_answer,
+                DialFailure::NoRoute => &mut reach.no_route,
+                DialFailure::TurnedAway => &mut reach.turned_away,
+                DialFailure::Other => &mut reach.other,
+            } += 1;
+        }
+        reach
+    }
+}
+
 /// See `prune_known`. A few thousand is a busy swarm's worth over days.
 pub(super) const KNOWN_PEERS_MAX: usize = 20_000;
 
@@ -128,14 +182,14 @@ mod test {
         let mut k = KnownPeer::default();
         assert!(k.may_dial(t0), "nothing known against it");
 
-        k.dial_failed(t0);
+        k.dial_failed(DialFailure::NoAnswer, t0);
         assert!(!k.may_dial(t0 + DIAL_BACKOFF / 2));
         assert!(k.may_dial(t0 + DIAL_BACKOFF));
-        k.dial_failed(t0);
+        k.dial_failed(DialFailure::NoAnswer, t0);
         assert!(!k.may_dial(t0 + DIAL_BACKOFF), "the second failure waits twice as long");
         assert!(k.may_dial(t0 + 2 * DIAL_BACKOFF));
         for _ in 0..40 {
-            k.dial_failed(t0);
+            k.dial_failed(DialFailure::NoAnswer, t0);
         }
         assert!(k.may_dial(t0 + DIAL_BACKOFF_MAX), "the backoff is capped");
 
@@ -162,6 +216,45 @@ mod test {
         assert!(k.banned(t0 + BAD_PEER_BAN / 2));
         assert!(!k.may_dial(t0 + BAD_PEER_BAN / 2));
         assert!(!k.banned(t0 + BAD_PEER_BAN));
+    }
+
+    /// What became of each address tried is counted by how its dial went: a port nothing
+    /// listens on refused it, a peer that hangs up on the handshake turned us away, and one
+    /// that called us is connected and incoming.
+    #[tokio::test]
+    async fn reach_counts_each_address_by_how_its_dial_went() {
+        let (swarm, handle, path) = swarm("reach");
+        tokio::spawn(swarm.work_loop());
+
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let refusing = closed.local_addr().unwrap();
+        drop(closed);
+        let rude = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let hanging_up = rude.local_addr().unwrap();
+        // again for the second opening it's tried with
+        tokio::spawn(async move { while rude.accept().await.is_ok() {} });
+        let _caller = fake_peer(&handle, "198.51.100.7:6881").await;
+
+        handle
+            .peers_discovered(vec![refusing, hanging_up], PeerSource::Lsd)
+            .await;
+        let mut reach = handle.reach();
+        let settled = reach.wait_for(|r| r.refused + r.turned_away == 2 && r.connected == 1);
+        let reach = *tokio::time::timeout(Duration::from_secs(10), settled)
+            .await
+            .unwrap_or_else(|_| panic!("it stayed at {:?}", *handle.reach().borrow()))
+            .unwrap();
+        let limit = crate::config::Settings::default().max_peers_per_torrent;
+        let expected = Reach {
+            connected: 1,
+            incoming: 1,
+            refused: 1,
+            turned_away: 1,
+            limit: Some(limit).filter(|&n| n > 0),
+            ..Default::default()
+        };
+        assert_eq!(reach, expected);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     /// Trackers and PEX keep handing out the same addresses. One that connected and then hung

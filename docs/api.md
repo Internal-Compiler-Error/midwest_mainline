@@ -83,12 +83,21 @@ there:
 
 Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected`, `priority`, `pad`),
 `total_size`, `downloaded`, `wasted`, `uploaded`, `left`, `verified_pieces`, `total_pieces`,
-`completed`, `download_bps`, `upload_bps`, `time_left`, `peers`, `sequential`, `edges_first`, `super_seed`, `trackers` and
+`completed`, `download_bps`, `upload_bps`, `time_left`, `peers`, `reach`, `sequential`, `edges_first`, `super_seed`,
+`trackers` and
 `feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
 they are never on disk; leave them out of what you show, but keep them in `selected` lists.
 
 Every torrent, whatever its `kind`, also has `category` (a name, or null) and `tags` (names,
 in order, each once): see [Categories and tags](#categories-and-tags).
+
+`reach` is what became of the peers a running torrent has tried, each address counted once by
+how its last dial went (null unless it's `downloading`): `connected` now, `incoming` of those
+that dialled us, `trying` (being dialled or waiting to be), then the ones that failed, as
+`no_answer` (nothing came back), `turned_away` (it answered, then hung up or stalled before the
+handshake was done), `refused` (nothing listens on the port), `no_route` (this network can't get
+to the address) and `other`; and `limit`, the `max_peers_per_torrent` setting (null for none),
+at which nothing more is tried. Refreshed once a second.
 
 `time_left` is when a download would be done, in seconds from now: `{"likely": 310, "soonest":
 240, "latest": 450}`. The finish falls between `soonest` and `latest` about four times in five,

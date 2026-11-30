@@ -209,6 +209,7 @@
     })
   })
 
+  let dialFailures = $derived(countBars(insights.dialFailures, '#94a3b8'))
   let goodbyes = $derived(countBars(insights.disconnects, '#f59e0b'))
 
   // -- the piece map: one cell per piece (or per few pieces for a big torrent), coloured by
@@ -331,6 +332,7 @@
     <Panel title="Clients" chart={clients} height="h-44" />
     <Panel title="Transport" note="(outer ring: who called whom)" chart={transport} height="h-44" />
     <Panel title="Why peers left" chart={goodbyes} height="h-44" />
+    <Panel title="Why dials failed" note="(every attempt, retries too)" chart={dialFailures} height="h-44" />
 
     <Panel title="Announces">
       <ul class="mt-1 max-h-44 overflow-auto font-mono text-[11px] leading-4">

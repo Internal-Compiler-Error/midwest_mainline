@@ -27,6 +27,8 @@ export interface Progress {
   /** the connected peers; of a paused torrent, the ones it had when it stopped (after a
    * restart, with nothing known of them but the address) */
   peers: Peer[]
+  /** what became of the peers it tried; null unless it's running */
+  reach: Reach | null
   /** pieces are fetched in order, for playing a file while it downloads */
   sequential: boolean
   edges_first: boolean
@@ -37,6 +39,27 @@ export interface Progress {
   trackers: Tracker[]
   /** BEP 46: the DHT key it updates through */
   feed: Feed | null
+}
+
+/** Each address a torrent has tried, counted once by how its last dial went. */
+export interface Reach {
+  /** connected now, web seeds aside */
+  connected: number
+  /** of those, the ones that dialled us */
+  incoming: number
+  /** being dialled, or waiting their turn */
+  trying: number
+  /** the rest are addresses whose last dial failed: the host said nothing listens there, */
+  refused: number
+  /** nothing came back, */
+  no_answer: number
+  /** this network can't get to the address, */
+  no_route: number
+  /** or it answered and then didn't let us in */
+  turned_away: number
+  other: number
+  /** the peers-per-torrent setting, null for none: nothing more is tried at it */
+  limit: number | null
 }
 
 export interface Feed {
