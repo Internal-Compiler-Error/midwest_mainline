@@ -772,13 +772,16 @@ mod migration_tests {
 #[cfg(test)]
 mod ipv6_tests {
     use super::*;
-    use crate::test_support::{eventually, node, scratch_dir};
+    use crate::test_support::{eventually, ipv6_loopback, node, scratch_dir};
 
     const V6_LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0);
     const V4_LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_lookup_and_an_announce_over_ipv6() {
+        if !ipv6_loopback() {
+            return;
+        }
         let dir = scratch_dir("v6-lookup");
         let b = node(&dir, "b", V6_LOOPBACK).await;
         let a = node(&dir, "a", V6_LOOPBACK).await;
@@ -815,6 +818,9 @@ mod ipv6_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_paired_ipv4_node_seeds_the_ipv6_table() {
+        if !ipv6_loopback() {
+            return;
+        }
         let dir = scratch_dir("v6-seed");
         // a dual-stack remote: its IPv6 table knows one node, X
         let remote4 = node(&dir, "remote", V4_LOOPBACK).await;
