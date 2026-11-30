@@ -292,6 +292,9 @@ export const magnetLink = (id: TorrentId) => invoke<string | null>('magnet_link'
 /** moves its files to the folder `to` and carries on from there; resolves once they're there,
  * and rejects with a sentence for the user when they couldn't be (the torrent is then where it was) */
 export const moveTorrent = (id: TorrentId, to: string) => invoke<void>('move_torrent', { id, to })
+/** Renames the file or folder at `path` (a file's `path`, or the start of one up to a folder)
+ * to `name`, in the folder it's in; rejects with a sentence for the user when it can't. */
+export const renameFile = (id: TorrentId, path: string, name: string) => invoke<void>('rename_file', { id, path, name })
 /** rejects with the sentence to show, for a name that isn't one; null is no category. Moves nothing. */
 export const setCategory = (id: TorrentId, category: string | null) => invoke<void>('set_category', { id, category })
 /** replaces its tags; rejects like `setCategory` */

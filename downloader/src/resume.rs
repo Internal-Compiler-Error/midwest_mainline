@@ -249,7 +249,7 @@ impl ResumeData {
         let priority = dict.remove(b"priority".as_slice());
         let mut names = BTreeMap::new();
         if let Some(BencodeItemView::List(listed)) = dict.remove(b"names".as_slice()) {
-            for pair in listed.chunks_exact(2) {
+            for pair in listed.as_chunks::<2>().0 {
                 if let [BencodeItemView::Integer(index), BencodeItemView::ByteString(path)] = pair
                     && let Ok(index) = usize::try_from(*index)
                 {
