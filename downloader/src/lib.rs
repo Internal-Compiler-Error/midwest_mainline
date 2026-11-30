@@ -67,6 +67,8 @@ pub use torrent::{FilePriority, Torrent, TorrentFile, parse_torrent};
 pub use torrent_swarm::TorrentSwarmStats;
 pub use tuning::Tuning;
 pub use utp::UtpWatch;
+#[cfg(fuzzing)]
+pub use wire::fuzz_peer_wire;
 
 use anyhow::Context;
 use std::sync::Arc;

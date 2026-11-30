@@ -234,3 +234,17 @@ proptest! {
         }
     }
 }
+
+/// The fuzzer starts from the packets in `fuzz/seeds/krpc_decode`, so each has to be one
+/// that gets past the first check.
+#[test]
+fn the_fuzz_seeds_are_messages() {
+    let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../fuzz/seeds/krpc_decode");
+    let mut methods = std::collections::BTreeSet::new();
+    for seed in std::fs::read_dir(seeds).unwrap() {
+        let path = seed.unwrap().path();
+        let message = Krpc::decode(&std::fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        methods.extend(message.body.method());
+    }
+    assert_eq!(methods.len(), 7, "a seed for every query: {methods:?}");
+}

@@ -61,3 +61,8 @@ rustix = "1"
 
 [dev-dependencies]
 proptest = "1.12.0"
+
+# cargo-fuzz builds with `--cfg fuzzing`; under it the crate exports what fuzz/ needs of its
+# private modules
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }

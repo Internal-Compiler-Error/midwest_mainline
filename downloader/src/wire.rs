@@ -563,6 +563,21 @@ pub(crate) async fn shake_hands<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(handshake)
 }
 
+/// What the `peer_wire` fuzz target (`fuzz/`) checks of `stream`, the bytes a peer sends after
+/// the handshake: reading it as messages never panics, and each message read is written back
+/// as bytes that read as the same message.
+#[cfg(fuzzing)]
+pub fn fuzz_peer_wire(stream: &[u8]) {
+    let mut src = BytesMut::from(stream);
+    while let Ok(Some(message)) = BtCodec.decode(&mut src) {
+        let mut encoded = BytesMut::new();
+        BtCodec.encode(message.clone(), &mut encoded).unwrap();
+        let again = BtCodec.decode(&mut encoded).unwrap();
+        assert_eq!(again.as_ref(), Some(&message));
+        assert!(encoded.is_empty(), "bytes left over after {message:?}");
+    }
+}
+
 #[cfg(test)]
 mod proptests;
 

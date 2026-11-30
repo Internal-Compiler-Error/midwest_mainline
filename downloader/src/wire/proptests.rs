@@ -113,3 +113,19 @@ proptest! {
         while let Ok(Some(_)) = BtCodec.decode(&mut stream) {}
     }
 }
+
+/// The fuzzer starts from the streams in `fuzz/seeds/peer_wire`, so each has to be whole
+/// messages.
+#[test]
+fn the_fuzz_seeds_are_messages() {
+    let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../fuzz/seeds/peer_wire");
+    for seed in std::fs::read_dir(seeds).unwrap() {
+        let path = seed.unwrap().path();
+        let mut stream = BytesMut::from(&std::fs::read(&path).unwrap()[..]);
+        let mut messages = 0;
+        while BtCodec.decode(&mut stream).unwrap().is_some() {
+            messages += 1;
+        }
+        assert!(stream.is_empty() && messages > 1, "{path:?}: {messages} messages");
+    }
+}
