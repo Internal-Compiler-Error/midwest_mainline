@@ -908,6 +908,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         }
     }
 

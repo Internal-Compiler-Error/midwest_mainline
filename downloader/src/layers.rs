@@ -16,8 +16,6 @@ use std::time::{Duration, Instant};
 
 /// Hashes per request; libtorrent asks for (and expects to be asked for) 512.
 const CHUNK: u32 = 512;
-/// A peer that hasn't sent a whole layer by then loses it to another.
-const LAYER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The base layer of piece hashes: how far above the 16 KiB leaves a piece's root sits.
 pub fn piece_layer_base(torrent: &Torrent) -> u32 {
@@ -89,7 +87,7 @@ impl LayerFetch {
         }
     }
 
-    /// Hands every layer nobody is sending (or whose sender stalled) to a peer `has` says can
+    /// Hands every layer nobody is sending (or whose sender has had it for `patience`) to a peer `has` says can
     /// serve that file, one it hasn't failed with yet; returns the requests to send.
     pub fn assign(
         &mut self,
@@ -97,11 +95,12 @@ impl LayerFetch {
         peers: &[SocketAddr],
         has: impl Fn(SocketAddr, usize) -> bool,
         now: Instant,
+        patience: Duration,
     ) -> Vec<(SocketAddr, HashRequest)> {
         let mut out = vec![];
         for (&file, job) in &mut self.jobs {
             if let Some((peer, since)) = job.peer {
-                if now.duration_since(since) < LAYER_TIMEOUT {
+                if now.duration_since(since) < patience {
                     continue;
                 }
                 job.tried.insert(peer);
@@ -171,8 +170,6 @@ impl LayerFetch {
     }
 }
 
-/// Hash requests answered from data on disk at once, per torrent; more are rejected.
-pub const MAX_HASH_READS: usize = 4;
 /// The most hashes we send in one answer; what libtorrent caps them at too.
 const MAX_ANSWER: u32 = 8192;
 /// The most 16 KiB blocks of data a request below the piece layer may make us read: 8 MiB,
@@ -399,6 +396,8 @@ pub fn answer_from_data(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    const PATIENCE: Duration = Duration::from_secs(30);
     use crate::torrent::fixtures::{self, sorted};
     use crate::torrent::parse_torrent;
 
@@ -641,8 +640,8 @@ mod test {
         let now = Instant::now();
 
         // nobody has the pieces: nothing asked
-        assert!(fetch.assign(&t, &[addr(1)], |_, _| false, now).is_empty());
-        let asked = fetch.assign(&t, &[addr(1), addr(2)], |_, _| true, now);
+        assert!(fetch.assign(&t, &[addr(1)], |_, _| false, now, PATIENCE).is_empty());
+        let asked = fetch.assign(&t, &[addr(1), addr(2)], |_, _| true, now, PATIENCE);
         assert_eq!(asked.len(), 2);
         assert!(
             asked
@@ -650,7 +649,9 @@ mod test {
                 .all(|(peer, req)| *peer == addr(1) && req.proof_layers == 0 && req.index == 0)
         );
         assert!(
-            fetch.assign(&t, &[addr(1), addr(2)], |_, _| true, now).is_empty(),
+            fetch
+                .assign(&t, &[addr(1), addr(2)], |_, _| true, now, PATIENCE)
+                .is_empty(),
             "already asked"
         );
 
@@ -686,10 +687,10 @@ mod test {
         assert_eq!(t.missing_layers().len(), 1);
 
         // the liar's layer goes to the other peer
-        let again = fetch.assign(&t, &[addr(1), addr(2)], |_, _| true, now);
+        let again = fetch.assign(&t, &[addr(1), addr(2)], |_, _| true, now, PATIENCE);
         assert_eq!(again, [(addr(2), req_for(big))]);
         fetch.give_up(addr(2));
-        let third = fetch.assign(&t, &[addr(1), addr(2)], |_, _| true, now);
+        let third = fetch.assign(&t, &[addr(1), addr(2)], |_, _| true, now, PATIENCE);
         assert_eq!(third.len(), 1, "everyone failed once, so everyone gets another go");
         let (peer, req) = third[0];
         assert!(matches!(
@@ -752,6 +753,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         };
         let seed_port = free_port();
         let seeder = BtClient::new(identity(seed_port, b"-DL0100-v2-seeder..."), crate::dht::Dht::none());
@@ -893,6 +895,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         };
         crate::wire::shake_hands(&mut tcp, &full.info_hash, &us, V2Support::Only)
             .await

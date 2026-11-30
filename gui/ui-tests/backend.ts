@@ -3,7 +3,7 @@
 // state showable (three hundred peers, an IPv6 one among them, a tracker with a seven-digit
 // count) without a swarm that happens to be in it. What it can't show is whether the real
 // session behaves; the end-to-end tests (../e2e) are for that.
-import type { ClientIds, Peer, Settings, ShellSettings, Status, TorrentRow } from '../src/lib/api'
+import type { ClientIds, Peer, Settings, ShellSettings, Status, TorrentRow, Tunable } from '../src/lib/api'
 import type { Event } from '../src/lib/events'
 
 export interface State {
@@ -14,6 +14,8 @@ export interface State {
   interfaces: { name: string; addresses: string[] }[]
   /** as the app answers `client_ids`: its own name and the clients it can pass for */
   clients: ClientIds
+  /** as the app answers `tunables` */
+  tunables: Tunable[]
   /** `DOWNLOADER_SHOW`: 'settings', 'trackers' */
   shown: string[]
   /** what the folder picker returns */
@@ -56,6 +58,7 @@ export function install(initial: string, opening: string) {
     },
     interfaces: () => state.interfaces,
     client_ids: () => state.clients,
+    tunables: () => state.tunables,
     shown_at_start: () => state.shown,
     take_opened: () => [],
     resumable: () => [],

@@ -1,6 +1,16 @@
 // States to show the page: every field the page reads, with plain values a spec overrides.
-import type { ClientIds, Peer, Settings, Status, Tracker, TorrentRow } from '../src/lib/api'
+import { readFileSync } from 'node:fs'
+import type { ClientIds, Peer, Settings, Status, Tracker, TorrentRow, Tunable } from '../src/lib/api'
 import type { State } from './backend'
+
+/** as the app answers `tunables`; a Rust test (in src-tauri) keeps the file current */
+export const tunables: Tunable[] = JSON.parse(readFileSync(new URL('./tunables.json', import.meta.url), 'utf8'))
+/** every tunable at its default, as the settings have them */
+export const tuning = () => {
+  const groups: Settings['tuning'] = {}
+  for (const t of tunables) (groups[t.group] ??= {})[t.name] = t.default
+  return groups
+}
 
 type Running = Extract<TorrentRow, { kind: 'downloading' }>
 
@@ -23,6 +33,7 @@ export const settings: Settings = {
   blocklist: null,
   blocked_addresses: [],
   categories: {},
+  tuning: tuning(),
 }
 
 export const status: Status = {
@@ -67,6 +78,7 @@ export function state(over: Partial<State> = {}): State {
       { name: 'utun4', addresses: ['10.2.0.2'] },
     ],
     clients,
+    tunables,
     shown: [],
     picked: null,
     ...over,

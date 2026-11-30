@@ -13,6 +13,7 @@
 
 use super::SwarmEvent;
 use crate::storage::TorrentStorage;
+use crate::tally::Tally;
 use bytes::Bytes;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -76,9 +77,9 @@ impl PieceWrites {
 pub(super) struct Disk {
     pub(super) storage: Arc<TorrentStorage>,
     pub(super) events: mpsc::WeakSender<SwarmEvent>,
-    /// bytes of blocks that have arrived and aren't written yet: the swarm adds a block's as it
-    /// takes it, `write` takes them off
-    pub(super) unwritten: Arc<AtomicUsize>,
+    /// bytes of blocks that have arrived and aren't written yet, this torrent's and the
+    /// client's: the swarm adds a block's as it takes it, `write` takes them off
+    pub(super) unwritten: Arc<Tally>,
 }
 
 impl Disk {
@@ -95,7 +96,7 @@ impl Disk {
                 .iter()
                 .try_for_each(|run| disk.storage.write_at(piece, run.begin, &run.blocks));
             drop(runs);
-            disk.unwritten.fetch_sub(bytes, Ordering::Relaxed);
+            disk.unwritten.sub(bytes);
             if let Err(e) = written {
                 let error = format!("{e:#}");
                 if writes.failed.set(error.clone()).is_ok()

@@ -104,7 +104,7 @@ impl TorrentSwarm {
 
 #[cfg(test)]
 mod test {
-    use super::super::connect::MAX_PENDING_DIALS;
+    const MAX_PENDING_DIALS: usize = 1024;
     use super::super::test_support::*;
     use super::*;
 
@@ -168,7 +168,12 @@ mod test {
     #[tokio::test]
     async fn introductions_and_gossip_cannot_queue_unbounded_dials() {
         let (mut swarm, _handle, path) = swarm_with("holepunch-flood", true);
-        let mut utp = crate::utp::start(0, tokio_util::sync::CancellationToken::new(), crate::net::Net::any());
+        let mut utp = crate::utp::start(
+            0,
+            tokio_util::sync::CancellationToken::new(),
+            crate::net::Net::any(),
+            swarm.tuning,
+        );
         utp.wait_for(Option::is_some).await.unwrap();
         swarm.shared.utp = utp;
         let (relay, _theirs) = fake_connection("10.0.0.1:6881", false).await;

@@ -683,6 +683,40 @@ async fn settings_are_read_and_changed() {
     }
     assert_eq!(daemon.get("/settings").await["upload_limit"], 12345);
 
+    // tunables are patched one at a time, and one that can't be run with is refused
+    assert_eq!(settings["tuning"]["connections"]["half_open"], 256);
+    let patch = json!({"tuning": {"connections": {"half_open": 32}, "peers": {"bad_peer_ban": 60.5}}});
+    let patched = daemon.call(Method::PATCH, "/settings", Some(patch)).await;
+    assert_eq!(patched.json_value().await, json!({"restart_needed": false}));
+    let tuning = daemon.get("/settings").await["tuning"].clone();
+    assert_eq!(tuning["connections"]["half_open"], 32);
+    assert_eq!(tuning["peers"]["bad_peer_ban"], 60.5);
+    assert_eq!(
+        tuning["connections"]["connect_timeout"], 5,
+        "the rest of the group stays"
+    );
+    for refused in [
+        json!({"tuning": {"connections": {"no_such_tunable": 1}}}),
+        json!({"tuning": {"no_such_group": {}}}),
+        json!({"tuning": {"sharing": {"upload_slots": 0}}}),
+        json!({"tuning": {"sharing": {"upload_slots": "many"}}}),
+    ] {
+        let response = daemon.call(Method::PATCH, "/settings", Some(refused.clone())).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{refused}");
+    }
+    assert_eq!(daemon.get("/settings").await["tuning"], tuning);
+    let described = daemon.get("/tunables").await;
+    let half_open = described
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["group"] == "connections" && t["name"] == "half_open")
+        .unwrap();
+    assert_eq!(
+        (&half_open["unit"], &half_open["default"], &half_open["applies"]),
+        (&json!("count"), &json!(256.0), &json!("live"))
+    );
+
     // what the client calls itself: its own name until a preset is patched in whole
     assert_eq!(settings["client"], Value::Null);
     let clients = daemon.get("/clients").await;

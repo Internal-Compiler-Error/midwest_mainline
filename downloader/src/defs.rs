@@ -1,6 +1,7 @@
 use crate::blocklist::Blocklist;
-use crate::config::{ClientId, Encryption};
+use crate::config::{ClientId, Encryption, SettingsWatch};
 use crate::net::Net;
+use crate::tuning::Tuning;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 #[derive(Debug, Clone)]
@@ -19,9 +20,17 @@ pub struct Identity {
     pub net: Net,
     /// addresses never dialled or accepted
     pub blocklist: Blocklist,
+    /// the settings as they are now; what was copied out of them above is what the client
+    /// started with
+    pub settings: SettingsWatch,
 }
 
 impl Identity {
+    /// The tunables as they are set now. A copy, so nothing is held while it's used.
+    pub fn tuning(&self) -> Tuning {
+        self.settings.borrow().tuning
+    }
+
     /// The port peers are told they can dial us on (BEP 10's `p`): none while we hide behind
     /// a proxy, where nothing listens and the port would be one more thing known about us.
     pub fn advertised_port(&self) -> Option<u16> {

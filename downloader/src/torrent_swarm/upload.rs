@@ -2,15 +2,16 @@
 //! choking algorithm, ut_metadata pieces and BEP 52 hash requests.
 
 use crate::events::Event;
-use crate::layers::{self, Answer, MAX_HASH_READS};
+use crate::layers::{self, Answer};
 use crate::peer::parse_ut_metadata_request;
-use crate::settings::{
-    MAX_QUEUED_UPLOADS, MAX_SERVED_BLOCK, MAX_UNCHOKED_PEERS, METADATA_PIECE_SIZE, OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS,
-};
+use crate::protocol::{MAX_SERVED_BLOCK, METADATA_PIECE_SIZE};
+use crate::tuning::Sharing;
 use crate::wire::{BlockRef, BtMessage, HashRequest, Hashes, Piece};
 use rand::seq::IndexedRandom;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use tracing::warn;
 
 use super::{SwarmEvent, TorrentSwarm};
@@ -18,8 +19,10 @@ use super::{SwarmEvent, TorrentSwarm};
 /// Bytes a peer may have accepted from us and not yet taken off the socket: read off disk,
 /// held by the upload limit, or queued for its writer. Requests past it are rejected, or a peer
 /// that asks for much and reads little would have us hold blocks in memory for it. As deep as
-/// the queue our `reqq` advertises, at the usual block size.
-pub(super) const MAX_UPLOAD_BACKLOG: usize = MAX_QUEUED_UPLOADS * crate::settings::BLOCK_SIZE;
+/// the queue our `reqq` advertises to it, at the usual block size.
+pub(super) fn max_upload_backlog(queued_limit: usize) -> usize {
+    queued_limit * crate::protocol::BLOCK_SIZE
+}
 
 /// What serving peers keeps besides each peer's own queue.
 #[derive(Default)]
@@ -27,16 +30,141 @@ pub(super) struct Uploads {
     /// blocks read off disk that the upload limit didn't allow out yet, oldest first;
     /// housekeeping sends what the limit allows
     pub(super) held: VecDeque<(SocketAddr, Piece)>,
-    /// hash requests being answered from data on disk, at most `MAX_HASH_READS`
+    /// hash requests being answered from data on disk, at most `sharing.hash_reads` of the tuning
     pub(super) hash_reads: usize,
     pub(super) hash_trees: layers::HashTrees,
+    /// how many regular (non-optimistic) upload slots there are
+    pub(super) slots: Slots,
+    /// when the last choking round measured what each peer had taken
+    pub(super) measured: Option<Instant>,
 }
 
-/// Regular (non-optimistic) upload slots for `interested` peers. A handful of slots reciprocates
-/// with only a handful of a big swarm's leechers, and the rest have no reason to send us
-/// anything, so the count grows with the square root of the demand.
-pub(super) fn upload_slots(interested: usize) -> usize {
-    MAX_UNCHOKED_PEERS.max(interested.isqrt() + 1)
+/// How many regular (non-optimistic) upload slots there are, worked out again at each
+/// choking round from what the peers that had one took.
+///
+/// Other clients fix the count at a handful, which made sense when each upload cost a thread
+/// and a disk arm; here a slot costs a queue, so what limits them is the line. While the
+/// peers served average `slot_rate` each there is plainly upload enough, and half as many
+/// again get a slot. When they average less, either the line is full or the peers are slow,
+/// and a socket looks the same either way. What tells them apart is what more peers do to
+/// the ones already served: half as many again are let in on trial, and if those served
+/// before kept their rate the line had room and the count goes on up, while if they lost
+/// some of it the line is full and the newcomers' slots are taken back. A full line is known
+/// without a trial when our own upload limit is holding blocks back.
+///
+/// On a full line the count comes down when the peers average under half of `slot_rate`, to
+/// what the upload carries at that rate: too many for any to get on is worse than a few
+/// served properly. After a trial that found the line full the next waits, twice as long
+/// each time, so a line that stays full isn't made to prove it every round.
+#[derive(Default)]
+pub(super) struct Slots {
+    count: usize,
+    trial: Option<Trial>,
+    /// choking rounds to let pass before the next trial, and how many have
+    rest: u32,
+    rested: u32,
+}
+
+/// More peers let in to see whether the line has room for them.
+struct Trial {
+    /// the peers that had a slot before, and what each was taking
+    before: Vec<(SocketAddr, f64)>,
+    added: usize,
+}
+
+/// What the peers of a trial's `before` may lose of their rate, as a share of it, with the
+/// line still counted as having room. Half as many peers again on a full line leave them two
+/// thirds, and between two rounds on a line with room a tenth comes and goes.
+const KEPT_UP: f64 = 0.85;
+/// The most rounds between two trials on a line that keeps turning out full.
+const LONGEST_REST: u32 = 16;
+
+impl Trial {
+    /// Whether the peers served before the trial are still taking what they were, of those
+    /// that are still served. With none of them left there's nothing to go by, and no.
+    fn kept_up(&self, served: &[(SocketAddr, f64)]) -> bool {
+        let (mut before, mut now) = (0.0, 0.0);
+        for (addr, was) in &self.before {
+            if let Some((_, is)) = served.iter().find(|(served, _)| served == addr) {
+                before += was;
+                now += is;
+            }
+        }
+        before > 0.0 && now >= KEPT_UP * before
+    }
+}
+
+impl Slots {
+    /// As of the last round; before the first, the fewest there may be.
+    pub(super) fn count(&self, tuning: &Sharing) -> usize {
+        self.count.max(tuning.upload_slots)
+    }
+
+    /// The count for the next round. `served` is the interested peers that had a slot and
+    /// the bytes a second each took since the last round, `held_back` whether the upload
+    /// limit is keeping blocks from going out, and `room` whether there's memory for more
+    /// peers' blocks (see `Memory::unsent_total`).
+    ///
+    /// Never fewer than the fewest there may be, nor more than are asking, or the count
+    /// would run on while few peers ask and unchoke a crowd at once when more turn up.
+    pub(super) fn round(
+        &mut self,
+        served: &[(SocketAddr, f64)],
+        interested: usize,
+        held_back: bool,
+        room: bool,
+        tuning: &Sharing,
+    ) -> usize {
+        let slots = self.count(tuning);
+        let trial = self.trial.take();
+        let worth = tuning.slot_rate as f64;
+        let rate: f64 = served.iter().map(|(_, rate)| rate).sum();
+        let each = rate / served.len().max(1) as f64;
+        // on a full line: fewer if the upload is spread too thin, else as many as there were
+        let full = |slots: usize| match each < worth / 2.0 {
+            true => slots.min((rate / worth) as usize),
+            false => slots,
+        };
+        let more = slots + (slots / 2).max(1);
+
+        let mut try_more = false;
+        let next = if served.is_empty() {
+            slots
+        } else if each >= worth {
+            (self.rest, self.rested) = (0, 0);
+            if room { more } else { slots }
+        } else if held_back {
+            full(slots - trial.map_or(0, |trial| trial.added))
+        } else {
+            match trial.map(|trial| (trial.kept_up(served), trial.added)) {
+                Some((true, _)) => {
+                    (self.rest, self.rested) = (0, 0);
+                    try_more = room;
+                    if room { more } else { slots }
+                }
+                Some((false, added)) => {
+                    (self.rest, self.rested) = ((self.rest * 2).clamp(2, LONGEST_REST), 0);
+                    full(slots - added)
+                }
+                None if self.rested >= self.rest && room => {
+                    try_more = true;
+                    more
+                }
+                None => {
+                    self.rested += 1;
+                    slots
+                }
+            }
+        };
+        self.count = next.min(interested).max(tuning.upload_slots);
+        if try_more && self.count > slots {
+            self.trial = Some(Trial {
+                before: served.to_vec(),
+                added: self.count - slots,
+            });
+        }
+        self.count
+    }
 }
 
 impl TorrentSwarm {
@@ -65,7 +193,7 @@ impl TorrentSwarm {
             _ if !self.torrent.v2_consistent() => BtMessage::HashReject(req),
             Some(pieces) => {
                 let had = pieces.clone().all(|p| self.stat.verified[p as usize]);
-                if had && self.uploads.hash_reads < MAX_HASH_READS {
+                if had && self.uploads.hash_reads < self.tuning.sharing.hash_reads {
                     self.answer_from_data(self.peers[idx].remote_addr, req, pieces);
                     return;
                 }
@@ -155,8 +283,9 @@ impl TorrentSwarm {
                 .as_ref()
                 .is_none_or(|view| view.offered.contains(&request.index));
         let sane = request.length > 0 && request.length <= MAX_SERVED_BLOCK;
-        let room = peer.queued_uploads() < MAX_QUEUED_UPLOADS
-            && peer.upload_backlog() + request.length as usize <= MAX_UPLOAD_BACKLOG;
+        let room = peer.queued_uploads() < peer.queued_limit
+            && peer.upload_backlog() + request.length as usize <= max_upload_backlog(peer.queued_limit)
+            && self.shared.unsent.load(Ordering::Relaxed) < self.tuning.memory.unsent_total;
         if !entitled || !verified || !sane || !room {
             if peer.send_reject(request).is_err() {
                 self.drop_peer(idx, "send failed");
@@ -264,10 +393,9 @@ impl TorrentSwarm {
     /// A peer that just declared interest gets a free upload slot now rather than at the next
     /// choking round, up to 10 s away; the round still decides who keeps one.
     pub(super) fn unchoke_if_slot_free(&mut self, idx: usize) {
-        let interested = self.peers.iter().filter(|p| p.interested_us).count();
         let unchoked = self.peers.iter().filter(|p| !p.choked_them).count();
         let peer = &mut self.peers[idx];
-        if !peer.choked_them || unchoked >= upload_slots(interested) {
+        if !peer.choked_them || unchoked >= self.uploads.slots.count(&self.tuning.sharing) {
             return;
         }
         self.shared.events.emit(Event::ChokeChanged {
@@ -281,24 +409,54 @@ impl TorrentSwarm {
         }
     }
 
-    /// Tit-for-tat unchoking, run periodically. Ranks interested peers (those who want to
-    /// download from us) by the download rate they've been giving us -- reciprocation is the
-    /// point -- and unchokes the top `upload_slots`. Every OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS
-    /// rounds, one additional peer is unchoked at random so a new or under-rated peer gets a
-    /// chance to prove itself instead of the same top N being unchoked forever.
+    /// Unchoking, run periodically. How many peers get a slot follows what the unchoked ones
+    /// took since the last round (`Slots`). Which ones: the interested peers (those who
+    /// want to download from us) ranked by the download rate they've been giving us, since
+    /// reciprocation is the point, and among those giving the same by how fast they take what
+    /// we send. A seed is given nothing by anyone, so there it's the second alone, and the
+    /// slots go to whoever makes the most of them. Every `optimistic_every` rounds, one
+    /// additional peer is unchoked at random so a new or under-rated peer gets a chance to
+    /// prove itself instead of the same top N being unchoked forever.
     pub(super) fn run_choking_algorithm(&mut self, round: u64) {
-        let mut interested: Vec<(SocketAddr, f64)> = self
+        let now = Instant::now();
+        let elapsed = self.uploads.measured.replace(now).map_or(Duration::ZERO, |at| now - at);
+        for peer in &mut self.peers {
+            peer.measure_upload(elapsed);
+        }
+        let served: Vec<(SocketAddr, f64)> = self
+            .peers
+            .iter()
+            .filter(|p| p.interested_us && !p.choked_them)
+            .map(|p| (p.remote_addr, p.stats.tx_rate))
+            .collect();
+        let mut interested: Vec<(SocketAddr, f64, f64)> = self
             .peers
             .iter()
             .filter(|p| p.interested_us)
-            .map(|p| (p.remote_addr, p.stats.rx_rate))
+            .map(|p| (p.remote_addr, p.stats.rx_rate, p.stats.tx_rate))
             .collect();
-        interested.sort_by(|a, b| b.1.total_cmp(&a.1));
+        interested.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.total_cmp(&a.2)));
 
-        let slots = upload_slots(interested.len());
+        let unsent = self.shared.unsent.load(Ordering::Relaxed);
+        let room = unsent < self.tuning.memory.unsent_total / 2;
+        // `RUST_LOG=downloader::choke=debug` shows how the slot count follows the upload
+        tracing::debug!(
+            target: "downloader::choke",
+            "{} interested, {} of them unchoked took {} KiB/s, {} slots were allowed, {} KiB wait to be sent",
+            interested.len(),
+            served.len(),
+            served.iter().map(|(_, rate)| rate).sum::<f64>() as usize / 1024,
+            self.uploads.slots.count(&self.tuning.sharing),
+            unsent / 1024
+        );
+        let held_back = !self.uploads.held.is_empty();
+        let slots = self
+            .uploads
+            .slots
+            .round(&served, interested.len(), held_back, room, &self.tuning.sharing);
         let mut to_unchoke: Vec<SocketAddr> = interested.iter().take(slots).map(|p| p.0).collect();
 
-        if round.is_multiple_of(OPTIMISTIC_UNCHOKE_EVERY_N_ROUNDS) {
+        if round.is_multiple_of(self.tuning.sharing.optimistic_every as u64) {
             let candidates: Vec<_> = interested.iter().filter(|p| !to_unchoke.contains(&p.0)).collect();
             if let Some(pick) = candidates.choose(&mut rand::rng()) {
                 to_unchoke.push(pick.0);
@@ -332,7 +490,192 @@ impl TorrentSwarm {
 #[cfg(test)]
 mod test {
     use super::super::test_support::*;
-    use super::MAX_UPLOAD_BACKLOG;
+    use super::{Slots, max_upload_backlog};
+    use crate::tuning::Sharing;
+    use std::net::SocketAddr;
+
+    const KIB: f64 = 1024.0;
+
+    /// `n` peers with a slot, taking `each` KiB/s.
+    fn served(n: usize, each: f64) -> Vec<(SocketAddr, f64)> {
+        (0..n)
+            .map(|i| {
+                (
+                    SocketAddr::from(([10, 0, (i / 256) as u8, (i % 256) as u8], 6881)),
+                    each * KIB,
+                )
+            })
+            .collect()
+    }
+
+    /// While the peers served take a slot's worth each, half as many again get one, as far
+    /// as peers ask and memory allows, and never fewer than the fewest there may be.
+    #[test]
+    fn slots_grow_while_each_peer_takes_enough() {
+        let tuning = Sharing::default();
+        assert_eq!((tuning.upload_slots, tuning.slot_rate), (4, 16 * 1024));
+        let mut slots = Slots::default();
+        assert_eq!(slots.round(&[], 100, false, true, &tuning), 4, "nobody served yet");
+        assert_eq!(slots.round(&served(4, 1024.0), 100, false, true, &tuning), 6);
+        assert_eq!(slots.round(&served(6, 1024.0), 100, false, true, &tuning), 9);
+        assert_eq!(
+            slots.round(&served(9, 1024.0), 100, false, false, &tuning),
+            9,
+            "no memory for more"
+        );
+        assert_eq!(
+            slots.round(&served(9, 1024.0), 11, false, true, &tuning),
+            11,
+            "eleven ask"
+        );
+        assert_eq!(
+            slots.round(&served(3, 1024.0), 3, false, true, &tuning),
+            4,
+            "the fewest"
+        );
+    }
+
+    /// Peers that take little each may be slow peers on a line with room, or a full line.
+    /// More are let in on trial: where those served before keep their rate the count goes on
+    /// up, though every share is small.
+    #[test]
+    fn slow_peers_on_a_line_with_room_all_get_slots() {
+        let tuning = Sharing::default();
+        let mut slots = Slots::default();
+        slots.round(&[], 40, false, true, &tuning);
+        // each takes 5 KiB/s, under half a slot's worth, however many there are
+        let mut count = 4;
+        for expected in [6, 9, 13, 19, 28, 40, 40] {
+            count = slots.round(&served(count, 5.0), 40, false, true, &tuning);
+            assert_eq!(count, expected);
+        }
+    }
+
+    /// On a full line the peers let in on trial take their rate from the ones served before,
+    /// so their slots are taken back; the next trial waits, and longer after each that fails.
+    #[test]
+    fn a_full_line_takes_back_the_slots_it_tried_and_tries_less_often() {
+        let tuning = Sharing::default();
+        let mut slots = Slots::default();
+        slots.round(&[], 100, false, true, &tuning);
+        // 20 slots, the line carrying 240 KiB/s: 12 KiB/s each
+        let mut count = 4;
+        while count < 20 {
+            count = slots.round(&served(count, 64.0), 20, false, true, &tuning);
+        }
+        let full = |count: usize| served(count, 240.0 / count as f64);
+
+        let mut trials = vec![];
+        for round in 0..40 {
+            let next = slots.round(&full(count), 100, false, true, &tuning);
+            if next > count {
+                trials.push(round);
+                assert_eq!(next, 30);
+                // the thirty share what the twenty had
+                assert_eq!(slots.round(&full(30), 100, false, true, &tuning), 20);
+            } else {
+                assert_eq!(next, 20);
+            }
+        }
+        assert_eq!(
+            trials,
+            [0, 3, 8, 17, 34],
+            "2, 4, 8 and 16 rounds apart, then 16 for good"
+        );
+    }
+
+    /// The upload limit holding blocks back says the line is full without a trial. Then the
+    /// count stays while each peer gets half a slot's worth, and comes down to what the
+    /// upload carries when they get less.
+    #[test]
+    fn a_line_known_to_be_full_holds_its_slots_or_sheds_them() {
+        let tuning = Sharing::default();
+        let mut slots = Slots::default();
+        let mut count = 4;
+        slots.round(&[], 100, true, true, &tuning);
+        while count < 40 {
+            count = slots.round(&served(count, 64.0), 40, true, true, &tuning);
+        }
+        // 400 KiB/s between forty is 10 KiB/s each: under a slot's worth, over half of it
+        assert_eq!(slots.round(&served(40, 10.0), 100, true, true, &tuning), 40);
+        // 160 KiB/s between them is 4 KiB/s each: ten are served properly instead
+        assert_eq!(slots.round(&served(40, 4.0), 100, true, true, &tuning), 10);
+        assert_eq!(
+            slots.round(&served(10, 0.5), 100, true, true, &tuning),
+            4,
+            "never fewer than the fewest"
+        );
+    }
+
+    /// A seed is given nothing by anyone, so its slots go to the peers that take the most,
+    /// and there are more of them each round those peers take a slot's worth.
+    #[tokio::test]
+    async fn a_seeds_slots_go_to_who_takes_most_and_there_are_more_while_they_take_enough() {
+        let (mut swarm, _handle, path) = swarm_with("generous", true);
+        let mut wires = vec![];
+        for n in 0..12 {
+            let (connected, wire) = fake_connection(&format!("10.0.1.{n}:6881"), true).await;
+            swarm.add_peer(connected);
+            wires.push(wire);
+            let peer = swarm.peers.last_mut().unwrap();
+            peer.interested_us = true;
+            // the later a peer joined, the faster it takes
+            peer.stats.tx_rate = (n + 1) as f64 * 1024.0 * KIB;
+        }
+        // rounds with no time between them, so the rates above stand as what was measured
+        let round = |swarm: &mut super::TorrentSwarm| {
+            swarm.uploads.measured = None;
+            swarm.run_choking_algorithm(1);
+            let unchoked: Vec<usize> = (0..12).filter(|&n| !swarm.peers[n].choked_them).collect();
+            unchoked
+        };
+        assert_eq!(
+            round(&mut swarm),
+            [8, 9, 10, 11],
+            "the fewest slots, to the four that take most"
+        );
+        assert_eq!(round(&mut swarm), [6, 7, 8, 9, 10, 11]);
+        assert_eq!(round(&mut swarm).len(), 9);
+        assert_eq!(round(&mut swarm).len(), 12, "everyone who asks");
+
+        // the upload limit turns out to carry far less than twelve peers' worth
+        for peer in &mut swarm.peers {
+            peer.stats.tx_rate = 4.0 * KIB;
+        }
+        let held = Piece {
+            index: 0,
+            begin: 0,
+            data: vec![0; 16].into(),
+        };
+        swarm.uploads.held.push_back((swarm.peers[0].remote_addr, held));
+        assert_eq!(round(&mut swarm).len(), 4);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// With as much waiting to be sent as the client may hold, across all its torrents, a
+    /// request is turned down instead of being read off disk into more memory.
+    #[tokio::test]
+    async fn a_request_is_turned_down_while_too_much_waits_to_be_sent() {
+        let (mut swarm, _handle, path) = swarm_with("unsent", true);
+        let (connected, _wire) = fake_connection("10.0.1.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.peers[0].choked_them = false;
+        let request = BlockRef {
+            index: 0,
+            begin: 0,
+            length: 16_384,
+        };
+
+        let elsewhere = crate::tally::Tally::new(swarm.shared.unsent.clone());
+        elsewhere.add(swarm.tuning.memory.unsent_total);
+        swarm.serve_request(0, request);
+        assert_eq!(swarm.peers[0].queued_uploads(), 0);
+
+        drop(elsewhere);
+        swarm.serve_request(0, request);
+        assert_eq!(swarm.peers[0].queued_uploads(), 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     /// How fast one peer is served over loopback, blocks coming off a warm page cache:
     /// `cargo test --release -p downloader upload_throughput -- --ignored --nocapture`.
@@ -485,7 +828,7 @@ mod test {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    /// A peer that asks for far more than it reads gets rejects past MAX_UPLOAD_BACKLOG, rather
+    /// A peer that asks for far more than it reads gets rejects past `max_upload_backlog`, rather
     /// than having every block it asked for read off disk and queued in memory for it.
     #[tokio::test]
     async fn a_peer_that_does_not_read_cannot_queue_unbounded_uploads() {
@@ -527,7 +870,7 @@ mod test {
         tokio::time::timeout(Duration::from_secs(10), answers).await.unwrap();
         assert!(rejected > 0, "all {served} blocks were queued");
         assert!(
-            (served * LEN) as usize <= MAX_UPLOAD_BACKLOG + 4 * 1024 * 1024,
+            (served * LEN) as usize <= max_upload_backlog(500) + 4 * 1024 * 1024,
             "{served} blocks were queued, past what the socket buffers explain"
         );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -551,7 +894,7 @@ mod test {
             .await
             .unwrap();
 
-        // the choking algorithm runs every CHOKING_ROUND_INTERVAL; we're the only candidate
+        // the choking algorithm runs every choking round; we're the only candidate
         let unchoked = async {
             loop {
                 if let Some(Ok(BtMessage::Unchoke(_))) = leech.next().await {

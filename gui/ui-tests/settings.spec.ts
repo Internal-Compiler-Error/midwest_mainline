@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { SIZES, choose, layoutProblems } from '../e2e/app'
 import type { Settings } from '../src/lib/api'
 import { calls, open, reload, settled, trouble, viewport } from './backend'
-import { settings, state } from './fixtures'
+import { settings, state, tuning, tunables } from './fixtures'
 
 const DIALOG = '[role="dialog"]'
 /// the figure beside a limit's switch, when it's on
@@ -479,6 +479,99 @@ describe('the client identity in settings', () => {
     await $('button=Save').click()
     const [{ settings: saved }] = await calls<{ settings: Settings }>('update_settings')
     expect(saved.client).toBeNull()
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+})
+
+describe('the advanced settings', () => {
+  const field = (key: string) => $(`#tuning-${key}`)
+  const changes = () => $('[data-testid="tuning-changes"]')
+  const fields = () => $$('[id^="tuning-"]').length
+
+  it("are shut until asked for, show each figure in the unit it reads best in, and save in the session's own", async () => {
+    const moved = tuning()
+    moved.peers.bad_peer_ban = 3600
+    await open(state({ settings: { ...settings, tuning: moved }, shown: ['settings'] }))
+    await $('#peer-countries').waitForExist()
+    await expect(field('connections-half_open')).not.toExist()
+    await expect(changes()).toHaveText('1 changed from its default')
+
+    await $('button=Show').click()
+    await field('connections-half_open').waitForExist()
+    // every one the session describes has a field, and nothing here names any of them
+    expect(await fields()).toBe(tunables.length)
+    // 134217728 bytes, 3600 seconds and 0.25 seconds, as nobody would want to type them
+    await expect(field('memory-unwritten')).toHaveValue('128')
+    await expect(field('memory-unwritten').nextElement()).toHaveText('MiB')
+    await expect(field('peers-bad_peer_ban')).toHaveValue('1')
+    await expect(field('peers-bad_peer_ban').nextElement()).toHaveText('h')
+    await expect(field('connections-happy_eyeballs_delay')).toHaveValue('250')
+    await expect(field('connections-happy_eyeballs_delay').nextElement()).toHaveText('ms')
+    // one that a change doesn't reach at once says so beside it
+    await expect(field('utp-window').parentElement()).toHaveText(expect.stringContaining('after a restart'))
+    // what each does, its range and its key are a hover away
+    const about = await $('label[for="tuning-connections-half_open"]').getAttribute('title')
+    expect(about).toContain('Outbound connection attempts in flight')
+    expect(about).toContain('Default 256, from 1 to 65,536. A change applies at once.')
+    expect(about).toContain('tuning.connections.half_open')
+
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+    await viewport(SIZES[0])
+
+    // a figure typed is kept as typed until the field is left, then brought into its range
+    await field('connections-half_open').setValue('64')
+    await field('memory-write_batch').setValue('1')
+    await field('connections-connect_timeout').setValue('2.5')
+    await field('sharing-upload_slots').setValue('0')
+    await field('connections-half_open').click()
+    await expect(field('memory-write_batch')).toHaveValue('16')
+    await expect(field('sharing-upload_slots')).toHaveValue('1')
+    await expect(changes()).toHaveText('5 changed from their defaults')
+
+    // one moved off its default offers the way back, and says what the default is
+    const back = $('button=Reset to 2 h')
+    await back.scrollIntoView()
+    await back.click()
+    await expect(field('peers-bad_peer_ban')).toHaveValue('2')
+    await expect(changes()).toHaveText('4 changed from their defaults')
+
+    await $('button=Save').click()
+    const saved = (await calls<{ settings: Settings }>('update_settings')).at(-1)!.settings.tuning
+    expect(saved.connections).toMatchObject({ half_open: 64, connect_timeout: 2.5, happy_eyeballs_delay: 0.25 })
+    expect(saved.memory).toMatchObject({ write_batch: 16 * 1024, unwritten: 128 * 1024 * 1024 })
+    expect(saved.sharing.upload_slots).toBe(1)
+    expect(saved.peers.bad_peer_ban).toBe(7200)
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('are found by name or by what they do, and all go back to their defaults at once', async () => {
+    const moved = tuning()
+    moved.connections.half_open = 64
+    moved.trackers.numwant = 200
+    await open(state({ settings: { ...settings, tuning: moved }, shown: ['settings'] }))
+    await $('#peer-countries').waitForExist()
+    await $('button=Show').click()
+    const filter = $('input[aria-label="filter the advanced settings"]')
+    await filter.waitForExist()
+
+    await filter.setValue('syn flood')
+    await browser.waitUntil(async () => (await fields()) === 1)
+    await expect(field('connections-half_open')).toExist()
+    await filter.setValue('no such thing')
+    await expect($(DIALOG)).toHaveText(expect.stringContaining('Nothing matches.'))
+    // rubbed out a key at a time, as a hand would: the driver's own way of emptying a field
+    // tells the page nothing
+    await browser.keys(Array.from('no such thing', () => 'Backspace'))
+    await browser.waitUntil(async () => (await fields()) === tunables.length)
+
+    await $('button=Reset all').click()
+    await expect(changes()).toHaveText(`${tunables.length} settings, all at their defaults`)
+    await expect($('button=Reset all')).toBeDisabled()
+    await $('button=Save').click()
+    expect((await calls<{ settings: Settings }>('update_settings')).at(-1)!.settings.tuning).toEqual(tuning())
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 })

@@ -1111,3 +1111,53 @@ details panel. Tests: `edge_pieces_cover_each_selected_files_two_ends`,
 `the_edges_follow_the_switch_and_the_selection`,
 `a_web_seeds_run_stops_where_a_files_edge_does`, `a_resumed_torrent_keeps_its_modes`. Not
 measured on a real swarm.
+
+# Upload slots follow what the peers take, 2026-11-29 (MID-24)
+The slot count was `max(4, sqrt(interested) + 1)`: eleven of a hundred leechers. A fixed
+handful is from clients where an upload cost a thread and a disk arm. Here a slot is a queue
+and a read off the loop, so the line is what limits them, and the count should follow it.
+
+- The line's capacity isn't known and can't be told from a socket: a send buffer is full
+  whether the peer is slow or our uplink is, and a peer keeps seconds of requests queued with
+  us either way. What is known is what each unchoked peer took, so that's what's measured
+  (`Peer::measure_upload`, from bytes the writer put on the socket, not bytes queued).
+- `next_slots`: while the unchoked peers average `sharing.slot_rate` (16 KiB/s, a block a
+  second) there are half as many again at the next round; under half of it, only as many as
+  the upload carries at that rate; in between the count stays. A gigabit seed reaches a
+  hundred leechers in nine rounds, and a 1 MiB/s line settles between 64 and 128 peers.
+  `sharing.upload_slots` is the floor.
+- Known gap: a swarm of peers that are all slower than `slot_rate`, on a line with room to
+  spare, stays at the floor, since thin shares look the same as a full line. Telling them
+  apart takes watching whether the peers already served slow down when one is added.
+- A seed ranked its leechers by what they gave it, which is nothing, so the first to connect
+  kept the slots for good. The ranking now falls back on what each takes.
+- More slots is more memory: a block is read when its request is accepted, up to 8 MiB a
+  peer. `memory.unsent_total` (256 MiB) bounds it across the client: past it requests are
+  turned down, and from half of it the slot count stops growing.
+- A public swarm doesn't measure this: seeding the Arch ISO for nine minutes, nobody was
+  interested (every peer there is a seed, and we aren't reachable from outside). Measured
+  instead against 40 release leechers on loopback that know only our seed (`local-swarm.sh`
+  in the run skill), the seed's upload limit standing in for the line. Left to themselves
+  the leechers find each other through the seed's PEX and trade, which makes what they take
+  of the seed swing between 1 and 144 KiB/s, and each ends up with two connections to it;
+  the figures below are with one peer allowed each, so the seed is all they have.
+  - With the rule as first written (no trials), leechers limited to 20 KiB/s each: 4 slots
+    throughout and 20 to 65 KiB/s taken, where forty peers could have had 800. Thin shares
+    looked like a full line. The square root rule would at least have served nine.
+- So the count now tells a full line from slow peers by trial (`Slots::round`): half as many
+  again are let in, and the peers served before either keep their rate (room: go on up) or
+  lose it (full: the slots are taken back, and the next trial waits 2, 4, 8, then 16
+  rounds). The upload limit holding blocks back is a full line without asking. Measured:
+  - Leechers limited to 20 KiB/s each: 4, 6, 9, 13, 19, 28, 40 slots in a minute, 640 KiB/s
+    taken. The same with `slot_rate` at 64 KiB/s, where every share is thin and only trials
+    can raise the count.
+  - Leechers limited to 512 KiB/s each: the same seven steps, and what they took rose with
+    them from 2 to 20.5 MiB/s, every leecher at its limit.
+  - Seed limited to 256 KiB/s: up to 19 slots in 40 s and 19 from then on, 13 KiB/s each
+    (inside the band that holds), with no trial, 1 to 7 MiB waiting to be sent.
+- Not seen yet: a line that is full with no upload limit set, which is the one case that
+  rests on the trial's verdict alone. Loopback has no such line; it wants a real uplink or
+  a shaped interface.
+- A limit under 16 KiB/s, download or upload, passes nothing at all: `limiter::Bucket` holds
+  a second's worth at most, which is then less than a block. Found when leechers limited to
+  8 KiB/s took nothing.

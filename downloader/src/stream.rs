@@ -9,6 +9,7 @@ use crate::defs::Identity;
 use crate::events::DialFailure;
 use crate::mse;
 use crate::net::Net;
+use crate::tuning::Connections;
 use crate::wire::{HANDSHAKE_STR, Handshake, V2Support, read_handshake, read_handshake_body, shake_hands};
 use librqbit_utp::{UtpSocketUdp, UtpStream};
 use midwest_mainline::types::InfoHash;
@@ -155,10 +156,11 @@ impl Transport {
         }
     }
 
-    async fn dial(&self, addr: SocketAddr, net: &Net) -> io::Result<PeerStream> {
+    /// A connection to `addr`, if one comes up within `patience`.
+    async fn dial(&self, addr: SocketAddr, net: &Net, patience: Duration) -> io::Result<PeerStream> {
         match self {
             Transport::Tcp => {
-                let stream = tokio::time::timeout(crate::settings::CONNECT_TIMEOUT, net.connect(addr))
+                let stream = tokio::time::timeout(patience, net.connect(addr))
                     .await
                     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "connect timed out"))??;
                 Ok(PeerStream::Tcp(stream))
@@ -170,7 +172,7 @@ impl Transport {
                 // traces by its target) cuts that link
                 let root = tracing::error_span!(target: "librqbit_utp", parent: None, "utp_connect", %addr);
                 let connect = tracing::Instrument::instrument(utp.connect(addr), root);
-                let stream = tokio::time::timeout(crate::settings::CONNECT_TIMEOUT, connect)
+                let stream = tokio::time::timeout(patience, connect)
                     .await
                     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "uTP connect timed out"))?
                     .map_err(io::Error::other)?;
@@ -206,17 +208,18 @@ pub(crate) async fn connect(
         let blocked = io::Error::new(ErrorKind::PermissionDenied, "the address is blocked");
         return Err(DialError::other(blocked));
     }
+    let tuning = our_id.tuning().connections;
     let (first, transport) = if hints.utp_only {
         let utp = utp.ok_or_else(|| DialError::other(io::Error::other("holepunch without a uTP socket")))?;
         let transport = Transport::Utp(utp.clone());
-        let dialed = transport.dial(addr, &our_id.net).await;
+        let dialed = transport.dial(addr, &our_id.net, tuning.connect_timeout).await;
         let stream = dialed.map_err(|source| DialError {
             why: unreached(&source),
             source,
         })?;
         (stream, transport)
     } else {
-        open_transport(addr, utp, hints.prefer_utp, &our_id.net).await?
+        open_transport(addr, utp, hints.prefer_utp, &our_id.net, &tuning).await?
     };
     let (opening, fallback) = openings(our_id.encryption.outgoing, hints.opening);
     let methods = our_id.encryption.stream;
@@ -240,7 +243,7 @@ pub(crate) async fn connect(
             tracing::debug!("{addr} didn't take a {opening:?} opening ({e}); dialling again with {fallback:?}");
             // it answered a moment ago, so not answering now is still its doing
             let second = transport
-                .dial(addr, &our_id.net)
+                .dial(addr, &our_id.net, tuning.connect_timeout)
                 .await
                 .map_err(DialError::turned_away)?;
             open(second, fallback).await.map_err(|(e, _)| DialError::turned_away(e))
@@ -256,12 +259,16 @@ async fn open_transport(
     utp: Option<&Arc<UtpSocketUdp>>,
     utp_first: bool,
     net: &Net,
+    tuning: &Connections,
 ) -> Result<(PeerStream, Transport), DialError> {
     let Some(utp) = utp else {
-        let stream = Transport::Tcp.dial(addr, net).await.map_err(|e| DialError {
-            why: unreached(&e),
-            source: io::Error::other(format!("tcp: {e}")),
-        })?;
+        let stream = Transport::Tcp
+            .dial(addr, net, tuning.connect_timeout)
+            .await
+            .map_err(|e| DialError {
+                why: unreached(&e),
+                source: io::Error::other(format!("tcp: {e}")),
+            })?;
         return Ok((stream, Transport::Tcp));
     };
     let utp = Transport::Utp(utp.clone());
@@ -270,11 +277,11 @@ async fn open_transport(
     } else {
         (&Transport::Tcp, &utp)
     };
-    race(addr, first, second, crate::settings::HAPPY_EYEBALLS_DELAY, net).await
+    race(addr, first, second, tuning, net).await
 }
 
 /// Happy eyeballs (RFC 8305) over two transports: `first` is dialled at once and `second`
-/// after `head_start`, or as soon as `first` fails. The first connection up wins and the other
+/// after the happy eyeballs delay, or as soon as `first` fails. The first connection up wins and the other
 /// dial is dropped mid-flight; the race is to connect rather than to handshake, so a peer both
 /// reach never sees two of our handshakes and drops one as a duplicate. With both down, why is
 /// what TCP's error says, or uTP's where TCP's says nothing: a refusal is the host answering,
@@ -283,19 +290,19 @@ async fn race(
     addr: SocketAddr,
     first: &Transport,
     second: &Transport,
-    head_start: Duration,
+    tuning: &Connections,
     net: &Net,
 ) -> Result<(PeerStream, Transport), DialError> {
     let failed = |transport: &Transport, e: io::Error| (transport.clone(), e);
-    let mut first_dial = pin!(first.dial(addr, net));
+    let mut first_dial = pin!(first.dial(addr, net, tuning.connect_timeout));
     let early_failure = tokio::select! {
         result = &mut first_dial => match result {
             Ok(stream) => return Ok((stream, first.clone())),
             Err(e) => Some(failed(first, e)),
         },
-        () = tokio::time::sleep(head_start) => None,
+        () = tokio::time::sleep(tuning.happy_eyeballs_delay) => None,
     };
-    let mut second_dial = pin!(second.dial(addr, net));
+    let mut second_dial = pin!(second.dial(addr, net, tuning.connect_timeout));
     let (failure, last, last_dial) = match early_failure {
         Some(failure) => (failure, second, second_dial),
         None => tokio::select! {
@@ -441,6 +448,7 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         }
     }
 
@@ -483,6 +491,7 @@ mod test {
         let ranges = crate::blocklist::parse("127.0.0.0/8\n").ranges;
         let us = Identity {
             blocklist: crate::blocklist::Blocklist::of(ranges),
+            settings: crate::bt_client::default_settings(),
             ..identity(1, OFF)
         };
         for addr in [addr, mapped] {
@@ -865,7 +874,7 @@ mod test {
         let took = started.elapsed();
         assert!(!stream.is_utp());
         assert!(
-            took >= crate::settings::HAPPY_EYEBALLS_DELAY && took < crate::settings::CONNECT_TIMEOUT / 2,
+            took >= Connections::default().happy_eyeballs_delay && took < Connections::default().connect_timeout / 2,
             "connected in {took:?}"
         );
         assert_eq!(task.await.unwrap(), [None]);
@@ -879,7 +888,11 @@ mod test {
         drop(free);
         let client = UtpSocketUdp::new_udp((Ipv4Addr::LOCALHOST, 0).into()).await.unwrap();
         let utp = Transport::Utp(client);
-        let err = race(addr, &Transport::Tcp, &utp, Duration::from_secs(60), &Net::any())
+        let patient = Connections {
+            happy_eyeballs_delay: Duration::from_secs(60),
+            ..Default::default()
+        };
+        let err = race(addr, &Transport::Tcp, &utp, &patient, &Net::any())
             .await
             .err()
             .unwrap();

@@ -9,11 +9,9 @@
 use crate::announcer::percent_encode;
 use crate::net::{Http, Net};
 use crate::peer::PeerStatistics;
-use crate::settings::{
-    BLOCK_SIZE, WEB_SEED_BACKOFF, WEB_SEED_BACKOFF_MAX, WEB_SEED_CONNECT_TIMEOUT, WEB_SEED_JOBS, WEB_SEED_MAX_RUN,
-    WEB_SEED_PIPELINE, WEB_SEED_READ_TIMEOUT, WEB_SEED_RUN_TARGET,
-};
+use crate::protocol::BLOCK_SIZE;
 use crate::torrent::Torrent;
+use crate::tuning::WebSeeds;
 use crate::wire::Piece;
 use bytes::Bytes;
 use reqwest::{StatusCode, Url, header};
@@ -29,12 +27,13 @@ use tokio_util::sync::DropGuard;
 use tracing::Instrument;
 
 /// One client for every web seed of every torrent: connections to a host are pooled and kept
-/// alive across requests, and HTTP/2 is negotiated where the server offers it.
-fn client(net: &Net) -> reqwest::Client {
+/// alive across requests, and HTTP/2 is negotiated where the server offers it. Its timeouts
+/// are the ones of the first request made, for good.
+fn client(net: &Net, tuning: &WebSeeds) -> reqwest::Client {
     net.http(Http::WebSeed, |builder| {
         builder
-            .connect_timeout(WEB_SEED_CONNECT_TIMEOUT)
-            .read_timeout(WEB_SEED_READ_TIMEOUT)
+            .connect_timeout(tuning.connect_timeout)
+            .read_timeout(tuning.read_timeout)
             .pool_idle_timeout(Duration::from_secs(90))
             .http2_adaptive_window(true)
     })
@@ -117,6 +116,8 @@ pub(crate) struct Job {
     pub end: u64,
     pub redirects: Arc<Mutex<Redirects>>,
     pub net: Net,
+    /// as it was when the job started
+    pub tuning: WebSeeds,
 }
 
 /// Where a web seed's URLs redirected to last time. A mirror network that redirects every
@@ -171,7 +172,7 @@ impl Job {
     /// Fetches the range, handing each block to `deliver` as soon as it's complete. Returns
     /// early, successfully, once `deliver` says nobody wants the blocks any more.
     ///
-    /// A range spanning many files takes a request per file; up to WEB_SEED_PIPELINE of them
+    /// A range spanning many files takes a request per file; up to `tuning.pipeline` of them
     /// run at once, so a run of small files costs about one round trip, not one each.
     pub async fn run<F>(&self, mut deliver: impl FnMut(Piece) -> F) -> Result<(), Failure>
     where
@@ -181,7 +182,7 @@ impl Job {
         let mut ranges = file_ranges(&self.torrent, self.start, self.end - self.start).into_iter();
         let mut pipeline = VecDeque::new();
         loop {
-            while pipeline.len() < WEB_SEED_PIPELINE
+            while pipeline.len() < self.tuning.pipeline
                 && let Some(range) = ranges.next()
             {
                 // BEP 47: padding is zeros, and not on the server
@@ -261,12 +262,13 @@ impl Job {
         let base = self.base.clone();
         let redirects = self.redirects.clone();
         let net = self.net.clone();
+        let tuning = self.tuning;
         let task = tokio::spawn(
             async move {
                 let span = tracing::Span::current();
                 let mut read = 0u64;
                 let fetched = async {
-                    let mut response = request(&url, range, &net).await?;
+                    let mut response = request(&url, range, &net, &tuning).await?;
                     if response.url() != &url {
                         redirects
                             .lock()
@@ -331,10 +333,10 @@ impl Drop for AbortOnDrop {
 }
 
 /// One Range request, checked down to its head.
-async fn request(url: &Url, range: FileRange, net: &Net) -> Result<reqwest::Response, Failure> {
+async fn request(url: &Url, range: FileRange, net: &Net, tuning: &WebSeeds) -> Result<reqwest::Response, Failure> {
     net.require_up().map_err(|e| transient(e.to_string()))?;
     let last = range.offset + range.len - 1;
-    let response = client(net)
+    let response = client(net, tuning)
         .get(url.clone())
         .header(header::RANGE, format!("bytes={}-{last}", range.offset))
         .header(header::ACCEPT_ENCODING, "identity")
@@ -471,23 +473,23 @@ impl WebSeed {
     }
 
     /// It may take another job now.
-    pub fn has_room(&self, now: Instant) -> bool {
-        self.gave_up.is_none() && self.retry_at.is_none_or(|at| at <= now) && self.jobs.len() < WEB_SEED_JOBS
+    pub fn has_room(&self, now: Instant, tuning: &WebSeeds) -> bool {
+        self.gave_up.is_none() && self.retry_at.is_none_or(|at| at <= now) && self.jobs.len() < tuning.jobs
     }
 
     /// How much one job should fetch: enough that the seed's jobs together cover
-    /// WEB_SEED_RUN_TARGET at its measured rate, so a fast mirror gets long runs (few requests,
+    /// the run target at its measured rate, so a fast mirror gets long runs (few requests,
     /// big sequential reads) and a slow one single pieces it can finish soon.
-    pub fn run_bytes(&self) -> usize {
-        let bytes = self.stats.rx_rate * WEB_SEED_RUN_TARGET.as_secs_f64() / WEB_SEED_JOBS as f64;
-        (bytes as usize).min(WEB_SEED_MAX_RUN)
+    pub fn run_bytes(&self, tuning: &WebSeeds) -> usize {
+        let bytes = self.stats.rx_rate * tuning.run_target.as_secs_f64() / tuning.jobs as f64;
+        (bytes as usize).min(tuning.max_run)
     }
 
     pub fn succeeded(&mut self) {
         self.consecutive_failures = 0;
     }
 
-    pub fn failed(&mut self, failure: &Failure, now: Instant) {
+    pub fn failed(&mut self, failure: &Failure, now: Instant, tuning: &WebSeeds) {
         match failure {
             Failure::Permanent(e) => self.gave_up = Some(e.clone()),
             Failure::Transient { retry_after, .. } => {
@@ -497,8 +499,10 @@ impl WebSeed {
                     return;
                 }
                 self.consecutive_failures += 1;
-                let backoff = WEB_SEED_BACKOFF.saturating_mul(1 << (self.consecutive_failures - 1).min(16));
-                let wait = retry_after.unwrap_or(backoff).min(WEB_SEED_BACKOFF_MAX);
+                let backoff = tuning
+                    .backoff
+                    .saturating_mul(1 << (self.consecutive_failures - 1).min(16));
+                let wait = retry_after.unwrap_or(backoff).min(tuning.backoff_max);
                 self.retry_at = Some(now + wait);
             }
         }
@@ -677,6 +681,7 @@ pub(crate) mod test {
             end,
             redirects: Arc::default(),
             net: Net::any(),
+            tuning: WebSeeds::default(),
         };
 
         let mut got = vec![];
@@ -747,23 +752,24 @@ pub(crate) mod test {
     #[test]
     fn transient_failures_back_off_and_permanent_ones_give_up() {
         let now = Instant::now();
+        let tuning = WebSeeds::default();
         let mut seed = WebSeed::new(0, "http://m.test/".into());
-        assert!(seed.has_room(now));
-        seed.failed(&transient("reset"), now);
-        assert!(!seed.has_room(now));
-        assert!(seed.has_room(now + WEB_SEED_BACKOFF));
-        seed.failed(&transient("reset"), now);
+        assert!(seed.has_room(now, &tuning));
+        seed.failed(&transient("reset"), now, &tuning);
+        assert!(!seed.has_room(now, &tuning));
+        assert!(seed.has_room(now + tuning.backoff, &tuning));
+        seed.failed(&transient("reset"), now, &tuning);
         assert!(
-            seed.has_room(now + WEB_SEED_BACKOFF),
+            seed.has_room(now + tuning.backoff, &tuning),
             "failing alongside the first is no new failure"
         );
-        let later = now + WEB_SEED_BACKOFF;
-        seed.failed(&transient("reset"), later);
-        assert!(!seed.has_room(later + WEB_SEED_BACKOFF), "the backoff doubles");
-        assert!(seed.has_room(later + 2 * WEB_SEED_BACKOFF));
+        let later = now + tuning.backoff;
+        seed.failed(&transient("reset"), later, &tuning);
+        assert!(!seed.has_room(later + tuning.backoff, &tuning), "the backoff doubles");
+        assert!(seed.has_room(later + 2 * tuning.backoff, &tuning));
         seed.succeeded();
-        seed.failed(&Failure::Permanent("HTTP 404".into()), now);
-        assert!(!seed.has_room(now + WEB_SEED_BACKOFF_MAX));
+        seed.failed(&Failure::Permanent("HTTP 404".into()), now, &tuning);
+        assert!(!seed.has_room(now + tuning.backoff_max, &tuning));
     }
 
     /// BEP 47: padding isn't asked of the server (it has no such file); it comes back as zeros.
@@ -787,6 +793,7 @@ pub(crate) mod test {
             end: (PIECE + 3000) as u64,
             redirects: Arc::default(),
             net: Net::any(),
+            tuning: WebSeeds::default(),
         };
         let mut rebuilt = vec![];
         job.run(|b| {

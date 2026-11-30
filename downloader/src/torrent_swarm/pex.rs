@@ -2,7 +2,6 @@
 
 use crate::events::{Event, PeerSource};
 use crate::peer::{PEX_UTP, parse_pex_message};
-use crate::settings::PEX_MAX_ADDED_PEERS;
 use rand::seq::IndexedRandom;
 use std::net::SocketAddr;
 
@@ -19,15 +18,16 @@ impl TorrentSwarm {
             return;
         }
 
+        let most = self.tuning.discovery.pex_max_added;
         let all: Vec<(SocketAddr, u8)> = self.peers.iter().map(|p| (p.remote_addr, p.pex_flags())).collect();
         self.broadcast(|peer| {
             // BEP 11 recommends capping a single PEX message at roughly 50 added peers; a
             // fresh random sample each round, so over time every peer hears of the whole swarm
             let added: Vec<(SocketAddr, u8)> = all
-                .sample(&mut rand::rng(), PEX_MAX_ADDED_PEERS + 1)
+                .sample(&mut rand::rng(), most + 1)
                 .copied()
                 .filter(|(a, _)| *a != peer.remote_addr)
-                .take(PEX_MAX_ADDED_PEERS)
+                .take(most)
                 .collect();
             if added.is_empty() {
                 return Ok(());
@@ -46,7 +46,7 @@ impl TorrentSwarm {
         // have us dial whoever it likes
         let gossiped: Vec<(SocketAddr, bool)> = parse_pex_message(payload)
             .into_iter()
-            .take(PEX_MAX_ADDED_PEERS)
+            .take(self.tuning.discovery.pex_max_added)
             .map(|(addr, flags)| (addr, flags & PEX_UTP != 0))
             .collect();
         let from = self.peers[idx].remote_addr;

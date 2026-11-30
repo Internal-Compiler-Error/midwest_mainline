@@ -1688,6 +1688,7 @@ impl TorrentTask {
             self.bus.clone(),
         );
         let (torrent, root) = (torrent.clone(), root.to_path_buf());
+        let tuning = self.settings.borrow().tuning.feeds;
         let (selected, priorities, modes, labels) = (
             self.controls.selected.subscribe(),
             self.controls.priorities.subscribe(),
@@ -1736,7 +1737,7 @@ impl TorrentTask {
                     took
                 }
             };
-            let schedule = crate::feed::Schedule::standard(!soon);
+            let schedule = crate::feed::Schedule::standard(!soon, &tuning);
             let info_hash = torrent.info_hash;
             crate::feed::follow(dht, feed_tx.subscribe(), set, info_hash, schedule, hand_off).await;
         };
@@ -1787,6 +1788,7 @@ impl TorrentTask {
                 peers: self.last_peers.clone(),
             });
             let saved = self.save_stopped(torrent, root, verified, Some(reason)).await;
+            let resave = self.settings.borrow().tuning.saving.resave;
             tokio::select! {
                 action = self.controls.next(None) => match action {
                     Some(Action::Pause) | None => {}
@@ -1798,7 +1800,7 @@ impl TorrentTask {
                 },
                 // the key moved on while paused
                 Ok(()) = feed.changed() => {}
-                _ = tokio::time::sleep(RESAVE), if !saved => {}
+                _ = tokio::time::sleep(resave), if !saved => {}
             }
         }
     }
@@ -2066,13 +2068,6 @@ fn lock_data_dir(data_dir: &Path) -> anyhow::Result<Option<DataDirLock>> {
     }
 }
 
-/// How long shutdown waits for the torrents' last resume writes, and then for the trackers'
-/// `stopped` announces and the like.
-const SAVE_BUDGET: Duration = Duration::from_secs(10);
-/// How soon a paused torrent's resume write that failed is tried again.
-const RESAVE: Duration = Duration::from_secs(30);
-const ANNOUNCE_BUDGET: Duration = Duration::from_secs(2);
-
 /// What a session needs to start.
 pub struct SessionConfig {
     /// `None` for a fresh one of whichever client the settings name (`Settings::client_id`)
@@ -2126,6 +2121,7 @@ impl Session {
             0 if !net.hides_address() => crate::net::free_port(),
             port => port,
         };
+        let (settings_tx, settings_rx) = watch::channel(config.settings.clone());
         let blocklist = Blocklist::default();
         let identity = Identity {
             peer_id: config.peer_id.unwrap_or_else(|| client.peer_id()),
@@ -2135,8 +2131,8 @@ impl Session {
             encryption: config.settings.encryption,
             net: net.clone(),
             blocklist: blocklist.clone(),
+            settings: settings_rx.clone(),
         };
-        let (settings_tx, settings_rx) = watch::channel(config.settings.clone());
         let blocklist_status = {
             let _on_runtime = rt.enter();
             crate::blocklist::maintain(blocklist, settings_rx.clone(), shutdown.clone())
@@ -2156,7 +2152,7 @@ impl Session {
             });
             let watch = dht.as_ref().map_or_else(Dht::none, Dht::watch);
             (
-                BtClient::new_with_shutdown(identity.clone(), shutdown.clone(), watch, settings_rx, events.clone()),
+                BtClient::new_with_shutdown(identity.clone(), shutdown.clone(), watch, events.clone()),
                 dht,
             )
         };
@@ -2211,6 +2207,7 @@ impl Session {
             client.check().map_err(anyhow::Error::msg)?;
         }
         settings.check_categories().map_err(anyhow::Error::msg)?;
+        settings.tuning.check().map_err(anyhow::Error::msg)?;
         settings.save(&self.data_dir)?;
         let restart = settings.restart_needed(&self.settings.borrow());
         self.slots.set_limit(slot_count(&settings));
@@ -2327,9 +2324,11 @@ impl Session {
             info_hash_v2: m.info_hash_v2,
         });
         let loader = self.loader();
+        let patience = self.settings.borrow().tuning.feeds.resolve_patience;
         // the key decides which torrent this is, so nothing is claimed before it has
         self.launch(source.clone(), None, None, ask, move |cancel| async move {
-            let (found, version) = crate::feed::resolve(loader.dht.clone(), &key, fallback, cancel.clone()).await?;
+            let (found, version) =
+                crate::feed::resolve(loader.dht.clone(), &key, fallback, patience, cancel.clone()).await?;
             let magnet_uri = crate::magnet::with_version(&source, &version);
             let magnet = crate::magnet::parse_magnet(&magnet_uri)?;
             let mut resolved = Resolved::new(loader.load(&magnet_uri, cancel).await?, root);
@@ -2940,10 +2939,11 @@ impl Session {
     pub fn shutdown(&mut self) {
         self.shutdown.cancel();
         self.torrents.clear();
+        let tuning = self.settings.borrow().tuning.saving;
         if let Some(rt) = self.rt.take() {
             let tasks = std::mem::take(&mut self.tasks);
             rt.block_on(async {
-                if tokio::time::timeout(SAVE_BUDGET, futures::future::join_all(tasks))
+                if tokio::time::timeout(tuning.shutdown_saves, futures::future::join_all(tasks))
                     .await
                     .is_err()
                 {
@@ -2954,7 +2954,7 @@ impl Session {
             self.dht.take();
             let metrics = rt.metrics();
             rt.block_on(async {
-                let deadline = Instant::now() + ANNOUNCE_BUDGET;
+                let deadline = Instant::now() + tuning.shutdown_goodbyes;
                 while metrics.num_alive_tasks() > 0 && Instant::now() < deadline {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
@@ -4458,6 +4458,33 @@ mod test {
             id,
             |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
         );
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Tunables that couldn't be run with are refused whole, and nothing of them is kept;
+    /// ones that can are saved and are the settings from then on.
+    #[test]
+    fn tunables_out_of_range_are_refused_and_good_ones_are_kept() {
+        let dir = scratch("tuning");
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let before = session.settings();
+
+        let mut settings = before.clone();
+        settings.tuning.connections.half_open = 16;
+        settings.tuning.sharing.upload_slots = 0;
+        let e = session.update_settings(settings).unwrap_err();
+        assert!(e.to_string().contains("tuning.sharing.upload_slots is 0"), "{e}");
+        assert_eq!(session.settings(), before);
+
+        let mut settings = before.clone();
+        settings.tuning.connections.half_open = 16;
+        assert!(
+            !session.update_settings(settings.clone()).unwrap(),
+            "no restart for this one"
+        );
+        assert_eq!(session.settings(), settings);
+        assert_eq!(Settings::load(&dir).unwrap().tuning.connections.half_open, 16);
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }

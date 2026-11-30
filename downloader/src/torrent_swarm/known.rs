@@ -3,8 +3,8 @@
 
 use crate::events::DialFailure;
 use crate::peer::PeerStatistics;
-use crate::settings::{BAD_PEER_BAN, DIAL_BACKOFF, DIAL_BACKOFF_MAX, FRUITLESS_PEER_COOLDOWN};
 use crate::stream::{DialHints, Opening};
+use crate::tuning::Peers;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -44,11 +44,13 @@ impl KnownPeer {
 }
 
 impl KnownPeer {
-    pub(super) fn dial_failed(&mut self, why: DialFailure, now: Instant) {
+    pub(super) fn dial_failed(&mut self, why: DialFailure, now: Instant, tuning: &Peers) {
         self.unreached = Some(why);
         self.consecutive_dial_failures += 1;
-        let backoff = DIAL_BACKOFF.saturating_mul(1 << (self.consecutive_dial_failures - 1).min(16));
-        self.dial_after = Some(now + backoff.min(DIAL_BACKOFF_MAX));
+        let backoff = tuning
+            .dial_backoff
+            .saturating_mul(1 << (self.consecutive_dial_failures - 1).min(16));
+        self.dial_after = Some(now + backoff.min(tuning.dial_backoff_max));
     }
 
     pub(super) fn connected(&mut self) {
@@ -57,15 +59,15 @@ impl KnownPeer {
         self.dial_after = None;
     }
 
-    pub(super) fn disconnected(&mut self, stats: &PeerStatistics, now: Instant) {
+    pub(super) fn disconnected(&mut self, stats: &PeerStatistics, now: Instant, tuning: &Peers) {
         if stats.received + stats.sent == 0 {
-            self.dial_after = Some(now + FRUITLESS_PEER_COOLDOWN);
+            self.dial_after = Some(now + tuning.fruitless_cooldown);
         }
         self.stats = stats.for_reconnect();
     }
 
-    pub(super) fn ban(&mut self, now: Instant) {
-        self.banned_until = Some(now + BAD_PEER_BAN);
+    pub(super) fn ban(&mut self, now: Instant, tuning: &Peers) {
+        self.banned_until = Some(now + tuning.bad_peer_ban);
     }
 
     pub(super) fn banned(&self, now: Instant) -> bool {
@@ -178,20 +180,24 @@ mod test {
 
     #[test]
     fn known_peer_backs_off_failed_dials_and_forgets_on_connect() {
+        let tuning = Peers::default();
         let t0 = Instant::now();
         let mut k = KnownPeer::default();
         assert!(k.may_dial(t0), "nothing known against it");
 
-        k.dial_failed(DialFailure::NoAnswer, t0);
-        assert!(!k.may_dial(t0 + DIAL_BACKOFF / 2));
-        assert!(k.may_dial(t0 + DIAL_BACKOFF));
-        k.dial_failed(DialFailure::NoAnswer, t0);
-        assert!(!k.may_dial(t0 + DIAL_BACKOFF), "the second failure waits twice as long");
-        assert!(k.may_dial(t0 + 2 * DIAL_BACKOFF));
+        k.dial_failed(DialFailure::NoAnswer, t0, &tuning);
+        assert!(!k.may_dial(t0 + tuning.dial_backoff / 2));
+        assert!(k.may_dial(t0 + tuning.dial_backoff));
+        k.dial_failed(DialFailure::NoAnswer, t0, &tuning);
+        assert!(
+            !k.may_dial(t0 + tuning.dial_backoff),
+            "the second failure waits twice as long"
+        );
+        assert!(k.may_dial(t0 + 2 * tuning.dial_backoff));
         for _ in 0..40 {
-            k.dial_failed(DialFailure::NoAnswer, t0);
+            k.dial_failed(DialFailure::NoAnswer, t0, &tuning);
         }
-        assert!(k.may_dial(t0 + DIAL_BACKOFF_MAX), "the backoff is capped");
+        assert!(k.may_dial(t0 + tuning.dial_backoff_max), "the backoff is capped");
 
         k.connected();
         assert!(k.may_dial(t0));
@@ -199,23 +205,24 @@ mod test {
 
     #[test]
     fn known_peer_cools_down_after_a_fruitless_connection_and_bans_block_dialing() {
+        let tuning = Peers::default();
         let t0 = Instant::now();
         let mut k = KnownPeer::default();
-        k.disconnected(&PeerStatistics::default(), t0);
-        assert!(!k.may_dial(t0 + FRUITLESS_PEER_COOLDOWN / 2));
-        assert!(k.may_dial(t0 + FRUITLESS_PEER_COOLDOWN));
+        k.disconnected(&PeerStatistics::default(), t0, &tuning);
+        assert!(!k.may_dial(t0 + tuning.fruitless_cooldown / 2));
+        assert!(k.may_dial(t0 + tuning.fruitless_cooldown));
 
         let mut useful = PeerStatistics::default();
-        useful.block_received(16_384, t0);
+        useful.block_received(16_384, t0, Duration::from_secs(10));
         let mut k = KnownPeer::default();
-        k.disconnected(&useful, t0);
+        k.disconnected(&useful, t0, &tuning);
         assert!(k.may_dial(t0), "a peer that delivered is welcome straight back");
         assert_eq!(k.stats.received, 0, "only the rate and pick count carry over");
 
-        k.ban(t0);
-        assert!(k.banned(t0 + BAD_PEER_BAN / 2));
-        assert!(!k.may_dial(t0 + BAD_PEER_BAN / 2));
-        assert!(!k.banned(t0 + BAD_PEER_BAN));
+        k.ban(t0, &tuning);
+        assert!(k.banned(t0 + tuning.bad_peer_ban / 2));
+        assert!(!k.may_dial(t0 + tuning.bad_peer_ban / 2));
+        assert!(!k.banned(t0 + tuning.bad_peer_ban));
     }
 
     /// What became of each address tried is counted by how its dial went: a port nothing

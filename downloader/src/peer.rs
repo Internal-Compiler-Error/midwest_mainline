@@ -1,11 +1,10 @@
 use crate::announcer::exchange;
 use crate::defs::Identity;
-use crate::settings::{
-    BLOCK_SIZE, MAX_QUEUED_UPLOADS, MAX_REQUEST_WINDOW, MIN_REQUEST_WINDOW, PEER_OUTBOX, RATE_WINDOW,
-    REQUEST_PIPELINE_TARGET, WRITE_TIMEOUT,
-};
+use crate::protocol::BLOCK_SIZE;
 use crate::stream::{DialHints, PeerStream};
+use crate::tally::Tally;
 use crate::torrent::Torrent;
+use crate::tuning::{Requests, Tuning};
 use crate::wire::{
     BitField, BlockRef, BtCodec, BtMessage, Choke, Extended, Have, HaveAll, HaveNone, Interested, KeepAlive,
     NotInterested, Piece, Port, Unchoke,
@@ -164,7 +163,7 @@ pub(crate) struct ConnectedPeer {
 }
 
 impl ConnectedPeer {
-    /// Dials `addr` and goes through the handshake for `torrent`, within HANDSHAKE_TIMEOUT.
+    /// Dials `addr` and goes through the handshake for `torrent`, within the handshake timeout.
     pub async fn dial(
         addr: SocketAddr,
         torrent: &Torrent,
@@ -175,7 +174,7 @@ impl ConnectedPeer {
         // a transport connects within seconds or not at all, so what runs out of time here is
         // a peer that connected and then left the opening exchange hanging
         let (stream, handshake) = tokio::time::timeout(
-            crate::settings::HANDSHAKE_TIMEOUT,
+            our_id.tuning().connections.handshake_timeout,
             crate::stream::connect(
                 addr,
                 &torrent.info_hash,
@@ -288,6 +287,8 @@ pub(crate) struct Peer {
     /// how deep its queue turned out to be when it rejected a request; grows back by one per
     /// block it delivers, since a reject can have other causes than a full queue
     learned_reqq: Option<usize>,
+    /// block requests it may have queued with us at once: what our `reqq` tells it
+    pub queued_limit: usize,
     /// we dialed it, so `remote_addr` is where it listens
     pub dialed: bool,
     /// BEP 16: what super-seeding has shown this peer; `None` when it saw our real bitfield
@@ -332,10 +333,13 @@ pub(crate) struct Peer {
     /// blocks the peer asked us for that we've accepted and not sent yet; a Cancel takes one
     /// out, and a block read for a request no longer here isn't sent
     uploads: BTreeSet<BlockRef>,
-    /// the bytes `uploads` asks for
-    upload_bytes: usize,
-    /// bytes of blocks queued for the writer and not yet written
-    unsent: Arc<AtomicUsize>,
+    /// the bytes `uploads` asks for, and those of blocks queued for the writer and not yet
+    /// written: what serving this peer holds or is about to hold in memory
+    backlog: Arc<Tally>,
+    /// bytes of blocks the writer has put on the socket, ever
+    written: Arc<AtomicUsize>,
+    /// `written` as of the last `measure_upload`
+    written_before: usize,
     /// the last time this peer delivered a block, or was first asked for one after being idle;
     /// what "stalled" is measured from (see `stalled`)
     last_progress: Instant,
@@ -485,8 +489,16 @@ pub(crate) struct ProtocolViolation(pub String);
 
 impl Peer {
     /// Starts the connection's reader and writer tasks on the current runtime; the reader
-    /// delivers to `inbox` tagged with `conn`.
-    pub fn new(connected: ConnectedPeer, num_pieces: usize, conn: u64, inbox: Inbox) -> Self {
+    /// delivers to `inbox` tagged with `conn`. What `tuning` says of a connection holds for
+    /// this one as long as it lives.
+    pub fn new(
+        connected: ConnectedPeer,
+        num_pieces: usize,
+        conn: u64,
+        inbox: Inbox,
+        tuning: &Tuning,
+        unsent: &Arc<AtomicUsize>,
+    ) -> Self {
         let ConnectedPeer {
             stream,
             dialed,
@@ -501,15 +513,23 @@ impl Peer {
         let (source, sink) = tokio::io::split(stream);
         // room for a whole block and then some, so a 16 KiB Piece doesn't grow the buffer
         let source = FramedRead::with_capacity(source, BtCodec, 64 * 1024);
-        let (outbox, queued) = mpsc::channel(PEER_OUTBOX);
-        let unsent = Arc::new(AtomicUsize::new(0));
+        let (outbox, queued) = mpsc::channel(tuning.connections.peer_outbox);
+        let backlog = Arc::new(Tally::new(unsent.clone()));
+        let written = Arc::new(AtomicUsize::new(0));
         let writer = tokio::spawn(write_loop(
             sink,
             queued,
-            unsent.clone(),
+            Sent {
+                backlog: backlog.clone(),
+                written: written.clone(),
+            },
             remote_addr,
             conn,
             inbox.clone(),
+            WriteLimits {
+                batch: tuning.memory.write_batch,
+                timeout: tuning.connections.write_timeout,
+            },
         ));
         let reader = tokio::spawn(read_loop(source, remote_addr, conn, inbox));
         Self {
@@ -528,6 +548,7 @@ impl Peer {
             listen_port: None,
             their_reqq: None,
             learned_reqq: None,
+            queued_limit: tuning.sharing.queued_requests,
             dialed,
             super_seed: None,
             allowed_fast: None,
@@ -544,8 +565,9 @@ impl Peer {
             interested_us: false,
             requested: BTreeMap::new(),
             uploads: BTreeSet::new(),
-            upload_bytes: 0,
-            unsent,
+            backlog,
+            written,
+            written_before: 0,
             last_progress: Instant::now(),
             last_received: Instant::now(),
             stats: PeerStatistics::default(),
@@ -605,11 +627,11 @@ impl Peer {
 
     /// Requests to keep outstanding: what the measured rate calls for, within what the peer
     /// says it will queue and what its rejects showed it would.
-    pub fn request_window(&self) -> usize {
+    pub fn request_window(&self, tuning: &Requests) -> usize {
         [self.their_reqq, self.learned_reqq]
             .into_iter()
             .flatten()
-            .fold(self.stats.request_window(), |window, cap| window.min(cap.max(1)))
+            .fold(self.stats.request_window(tuning), |window, cap| window.min(cap.max(1)))
     }
 
     /// The peer rejected one of our requests: take its queue to be as deep as what it still
@@ -790,9 +812,10 @@ impl Peer {
 
     /// Records a block that answers one of our requests. `None` if we never asked for it (or
     /// gave up waiting), in which case the caller should ignore the data.
-    pub fn block_received(&mut self, piece: &Piece) -> Option<()> {
+    pub fn block_received(&mut self, piece: &Piece, tuning: &Requests) -> Option<()> {
         self.requested.remove(&piece.block())?;
-        self.stats.block_received(piece.len() as usize, Instant::now());
+        self.stats
+            .block_received(piece.len() as usize, Instant::now(), tuning.rate_window);
         self.learned_reqq = self.learned_reqq.map(|reqq| reqq + 1);
         self.last_progress = Instant::now();
         Some(())
@@ -802,7 +825,7 @@ impl Peer {
     pub fn accept_upload(&mut self, req: BlockRef) -> bool {
         let new = self.uploads.insert(req);
         if new {
-            self.upload_bytes += req.length as usize;
+            self.backlog.add(req.length as usize);
         }
         new
     }
@@ -840,7 +863,7 @@ impl Peer {
     pub fn take_upload(&mut self, req: &BlockRef) -> bool {
         let had = self.uploads.remove(req);
         if had {
-            self.upload_bytes -= req.length as usize;
+            self.backlog.sub(req.length as usize);
         }
         had
     }
@@ -853,7 +876,18 @@ impl Peer {
     /// The bytes of what it asked of us that haven't gone out on the socket yet: blocks being
     /// read or held back, and blocks queued for the writer.
     pub fn upload_backlog(&self) -> usize {
-        self.upload_bytes + self.unsent.load(Ordering::Relaxed)
+        self.backlog.own()
+    }
+
+    /// Works out how fast the peer has been taking what we send, from what reached its socket
+    /// in the `elapsed` since this was last called. Queued isn't sent: a peer that asks for
+    /// much and reads little has a rate to match.
+    pub fn measure_upload(&mut self, elapsed: Duration) {
+        let written = self.written.load(Ordering::Relaxed);
+        if !elapsed.is_zero() {
+            self.stats.tx_rate = (written - self.written_before) as f64 / elapsed.as_secs_f64();
+        }
+        self.written_before = written;
     }
 
     /// Whether this peer owes us blocks and hasn't delivered any for `limit`. Measured from
@@ -892,6 +926,7 @@ impl Peer {
             self.remote_addr.ip().to_canonical(),
             client_name,
             (!private).then(|| exchange::list_hash(&self.tex_offered)),
+            self.queued_limit,
         );
         self.send(BtMessage::Extended(Extended {
             ext_id: 0,
@@ -1002,7 +1037,7 @@ impl Peer {
 
     pub fn send_block(&mut self, piece: Piece) -> io::Result<()> {
         let length = piece.len() as usize;
-        self.unsent.fetch_add(length, Ordering::Relaxed);
+        self.backlog.add(length);
         self.send(BtMessage::Piece(piece))?;
         self.stats.block_sent(length);
         Ok(())
@@ -1060,8 +1095,20 @@ async fn read_loop(mut source: Source, addr: SocketAddr, conn: u64, inbox: Inbox
     }
 }
 
-/// The bytes one batch of `write_loop` gathers before writing them.
-const WRITE_BATCH: usize = 256 * 1024;
+/// Where `write_loop` counts the blocks it has put on the socket.
+struct Sent {
+    /// they wait in memory no longer
+    backlog: Arc<Tally>,
+    written: Arc<AtomicUsize>,
+}
+
+/// What `write_loop` keeps to, from the tuning as it was when the connection was made.
+struct WriteLimits {
+    /// the bytes one batch gathers before writing them
+    batch: usize,
+    /// how long writing one batch may take
+    timeout: Duration,
+}
 
 /// One batch of messages, encoded: small messages into a shared buffer, and on a stream that
 /// takes vectored writes, each block's data as it came off the disk, behind its header.
@@ -1070,7 +1117,7 @@ struct Batch {
     encoded: BytesMut,
     chunks: VecDeque<Bytes>,
     len: usize,
-    /// the bytes of blocks in it, for `Peer::unsent`
+    /// the bytes of blocks in it, for `Sent`
     blocks: usize,
 }
 
@@ -1139,20 +1186,21 @@ impl Batch {
     }
 }
 
-/// Writes everything queued, in batches of up to WRITE_BATCH, then flushes once: a burst of
+/// Writes everything queued, in batches of up to `limits.batch`, then flushes once: a burst of
 /// Requests or Haves goes out in one syscall rather than one each. A block goes out from the
 /// buffer it was read into, not copied into a write buffer first. A batch that can't be
-/// written within `WRITE_TIMEOUT` ends the connection, reported to the swarm like a read error.
+/// written within `limits.timeout` ends the connection, reported to the swarm like a read error.
 async fn write_loop(
     mut sink: Sink,
     mut queued: mpsc::Receiver<BtMessage>,
-    unsent: Arc<AtomicUsize>,
+    sent: Sent,
     addr: SocketAddr,
     conn: u64,
     inbox: Inbox,
+    limits: WriteLimits,
 ) {
-    async fn timed<F: Future<Output = io::Result<()>>>(write: F) -> io::Result<()> {
-        tokio::time::timeout(WRITE_TIMEOUT, write)
+    async fn timed<F: Future<Output = io::Result<()>>>(limit: Duration, write: F) -> io::Result<()> {
+        tokio::time::timeout(limit, write)
             .await
             .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "write timed out")))
     }
@@ -1163,16 +1211,18 @@ async fn write_loop(
         while let Some(msg) = queued.recv().await {
             batch.push(msg)?;
             // one timer per batch rather than per message: a burst is hundreds of them
-            timed(async {
+            timed(limits.timeout, async {
                 loop {
-                    while batch.len < WRITE_BATCH
+                    while batch.len < limits.batch
                         && let Ok(msg) = queued.try_recv()
                     {
                         batch.push(msg)?;
                     }
-                    let more = batch.len >= WRITE_BATCH;
+                    let more = batch.len >= limits.batch;
                     batch.write(&mut sink).await?;
-                    unsent.fetch_sub(std::mem::take(&mut batch.blocks), Ordering::Relaxed);
+                    let blocks = std::mem::take(&mut batch.blocks);
+                    sent.backlog.sub(blocks);
+                    sent.written.fetch_add(blocks, Ordering::Relaxed);
                     if !more {
                         return sink.flush().await;
                     }
@@ -1200,6 +1250,7 @@ async fn write_loop(
 /// trackers are its own, plus the total metadata size. `tr` is BEP 28's hash of our tracker
 /// list (`exchange::list_hash`), `None` for a private torrent. `yourip` (BEP 10) tells the peer where we see it from, which helps it learn
 /// its own public address; `v` is what we call ourselves (`ClientId::name`). Keys in bencode order.
+#[allow(clippy::too_many_arguments)]
 fn build_extended_handshake(
     metadata_size: u32,
     private: bool,
@@ -1208,6 +1259,7 @@ fn build_extended_handshake(
     yourip: IpAddr,
     version: &str,
     tr: Option<[u8; 20]>,
+    reqq: usize,
 ) -> Vec<u8> {
     let m: String = Extension::ALL
         .into_iter()
@@ -1217,7 +1269,7 @@ fn build_extended_handshake(
     let m = format!("d{m}e");
     let upload_only = if upload_only { "11:upload_onlyi1e" } else { "" };
     let port = listen_port.map(|port| format!("1:pi{port}e")).unwrap_or_default();
-    let mut out = format!("d1:m{m}13:metadata_sizei{metadata_size}e{port}4:reqqi{MAX_QUEUED_UPLOADS}e").into_bytes();
+    let mut out = format!("d1:m{m}13:metadata_sizei{metadata_size}e{port}4:reqqi{reqq}e").into_bytes();
     if let Some(tr) = tr {
         out.extend_from_slice(b"2:tr20:");
         out.extend_from_slice(&tr);
@@ -1346,6 +1398,10 @@ pub struct PeerStatistics {
     /// Number of bytes we've received from the peer
     pub received: usize,
 
+    /// Upload throughput to this peer, bytes per second, as of the last choking round (see
+    /// `Peer::measure_upload`)
+    pub tx_rate: f64,
+
     /// Download throughput from this peer, bytes per second, measured over the last
     /// RATE_WINDOW of deliveries. Only updated while the peer owes us blocks, so it holds the
     /// last measured value while the peer sits idle rather than decaying to zero.
@@ -1381,17 +1437,17 @@ impl PeerStatistics {
     /// divided by the time the peer has been busy within it, not the wait for this block: with
     /// hundreds of blocks queued at a peer, each block's wait is mostly queueing behind the
     /// others and says nothing about how fast the peer sends.
-    pub fn block_received(&mut self, length: usize, now: Instant) {
+    pub fn block_received(&mut self, length: usize, now: Instant, rate_window: Duration) {
         self.received += length;
         self.arrivals.push_back((now, length));
         self.arrived += length;
         while let Some(&(at, len)) = self.arrivals.front()
-            && now.duration_since(at) > RATE_WINDOW
+            && now.duration_since(at) > rate_window
         {
             self.arrivals.pop_front();
             self.arrived -= len;
         }
-        let window_start = self.busy_since.map_or(now, |since| since.max(now - RATE_WINDOW));
+        let window_start = self.busy_since.map_or(now, |since| since.max(now - rate_window));
         let span = now.duration_since(window_start).as_secs_f64();
         if span > 0.0 {
             self.rx_rate = self.arrived as f64 / span;
@@ -1412,11 +1468,14 @@ impl PeerStatistics {
         }
     }
 
-    /// How many block requests to keep outstanding at this peer: REQUEST_PIPELINE_TARGET
-    /// worth of its measured throughput, within MIN_REQUEST_WINDOW..=MAX_REQUEST_WINDOW.
-    pub fn request_window(&self) -> usize {
-        let bytes = self.rx_rate * REQUEST_PIPELINE_TARGET.as_secs_f64();
-        ((bytes / BLOCK_SIZE as f64) as usize).clamp(MIN_REQUEST_WINDOW, MAX_REQUEST_WINDOW)
+    /// How many block requests to keep outstanding at this peer: the pipeline target's worth
+    /// of its measured throughput, within the smallest and largest window.
+    pub fn request_window(&self, tuning: &Requests) -> usize {
+        let bytes = self.rx_rate * tuning.pipeline_target.as_secs_f64();
+        // `max` then `min` rather than `clamp`, which panics on bounds the wrong way round
+        ((bytes / BLOCK_SIZE as f64) as usize)
+            .max(tuning.min_window)
+            .min(tuning.max_window)
     }
 
     /// The two halves of the score: the measured rate relative to the swarm's fastest, and
@@ -1444,6 +1503,8 @@ impl PeerStatistics {
 
 #[cfg(test)]
 mod test {
+    /// the default of `tuning::Requests::rate_window`
+    const RATE_WINDOW: Duration = Duration::from_secs(10);
     use super::*;
 
     /// A peer of a torrent of `pieces` over a localhost socket, the socket's other end, and
@@ -1467,7 +1528,11 @@ mod test {
             peer_id: [0; 20],
         };
         let (inbox, incoming) = mpsc::channel(8);
-        (Peer::new(connected, pieces, 0, inbox), other_end, incoming)
+        (
+            Peer::new(connected, pieces, 0, inbox, &Tuning::default(), &Arc::default()),
+            other_end,
+            incoming,
+        )
     }
 
     #[test]
@@ -1510,16 +1575,28 @@ mod test {
         }
         peer.requested.remove(&block(0));
         peer.request_rejected();
-        assert_eq!(peer.request_window(), 2, "it held two when it rejected");
+        assert_eq!(
+            peer.request_window(&Requests::default()),
+            2,
+            "it held two when it rejected"
+        );
         let delivered = Piece {
             index: 0,
             begin: 16_384,
             data: vec![0; 16_384].into(),
         };
-        peer.block_received(&delivered).unwrap();
-        assert_eq!(peer.request_window(), 3, "a delivery widens it again");
+        peer.block_received(&delivered, &Requests::default()).unwrap();
+        assert_eq!(
+            peer.request_window(&Requests::default()),
+            3,
+            "a delivery widens it again"
+        );
         peer.handle_extended_handshake(b"d4:reqqi1ee");
-        assert_eq!(peer.request_window(), 1, "what it advertises still caps it");
+        assert_eq!(
+            peer.request_window(&Requests::default()),
+            1,
+            "what it advertises still caps it"
+        );
     }
 
     #[tokio::test]
@@ -1595,6 +1672,7 @@ mod test {
             "203.0.113.9".parse().unwrap(),
             "downloader 0.1.0",
             None,
+            500,
         );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(
@@ -1631,6 +1709,7 @@ mod test {
             "203.0.113.9".parse().unwrap(),
             "downloader 0.1.0",
             None,
+            500,
         );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
@@ -1647,6 +1726,7 @@ mod test {
             "::1".parse().unwrap(),
             "downloader 0.1.0",
             None,
+            500,
         );
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
@@ -1671,7 +1751,7 @@ mod test {
     #[test]
     fn extended_handshake_carries_the_tracker_list_hash() {
         let tr = exchange::list_hash(&["udp://tracker.example:6969".to_string()]);
-        let payload = build_extended_handshake(1, false, true, Some(6881), "::1".parse().unwrap(), "dl", Some(tr));
+        let payload = build_extended_handshake(1, false, true, Some(6881), "::1".parse().unwrap(), "dl", Some(tr), 500);
         let (remaining, dict) = crate::bencode::PEER.parse_bencode_dict(&payload).unwrap();
         assert!(remaining.is_empty());
         let BencodeItemView::Dictionary(m) = dict.get(b"m".as_slice()).unwrap() else {
@@ -1875,7 +1955,7 @@ mod test {
         );
         let now = Instant::now();
         stats.requests_started(now);
-        stats.block_received(16_384, now + Duration::from_millis(100));
+        stats.block_received(16_384, now + Duration::from_millis(100), RATE_WINDOW);
         assert!(
             stats.score(10, stats.rx_rate) > 1.0,
             "the exploration bonus is positive"
@@ -1887,14 +1967,24 @@ mod test {
         let t0 = Instant::now();
         let later = t0 + Duration::from_secs(1);
         let mut stats = PeerStatistics::default();
-        assert_eq!(stats.request_window(), MIN_REQUEST_WINDOW, "no measurement yet");
+        assert_eq!(
+            stats.request_window(&Requests::default()),
+            Requests::default().min_window,
+            "no measurement yet"
+        );
 
         stats.requests_started(t0);
-        stats.block_received(10 * BLOCK_SIZE, later);
-        assert_eq!(stats.request_window(), 10 * REQUEST_PIPELINE_TARGET.as_secs() as usize);
+        stats.block_received(10 * BLOCK_SIZE, later, RATE_WINDOW);
+        assert_eq!(
+            stats.request_window(&Requests::default()),
+            10 * Requests::default().pipeline_target.as_secs() as usize
+        );
 
-        stats.block_received(10_000 * BLOCK_SIZE, later);
-        assert_eq!(stats.request_window(), MAX_REQUEST_WINDOW);
+        stats.block_received(10_000 * BLOCK_SIZE, later, RATE_WINDOW);
+        assert_eq!(
+            stats.request_window(&Requests::default()),
+            Requests::default().max_window
+        );
     }
 
     #[test]
@@ -1903,10 +1993,10 @@ mod test {
         let later = t0 + Duration::from_secs(1);
         let mut fast = PeerStatistics::default();
         fast.requests_started(t0);
-        fast.block_received(1_000_000, later);
+        fast.block_received(1_000_000, later, RATE_WINDOW);
         let mut slow = PeerStatistics::default();
         slow.requests_started(t0);
-        slow.block_received(500_000, later);
+        slow.block_received(500_000, later, RATE_WINDOW);
 
         for _ in 0..5000 {
             fast.block_requested();
@@ -1934,7 +2024,7 @@ mod test {
         let mut deep = PeerStatistics::default();
         deep.requests_started(t0);
         for i in 1..=8 {
-            deep.block_received(16_384, t0 + s(i));
+            deep.block_received(16_384, t0 + s(i), RATE_WINDOW);
         }
         assert_eq!(deep.rx_rate, 16_384.0);
 
@@ -1943,7 +2033,7 @@ mod test {
         let mut idle = PeerStatistics::default();
         idle.requests_started(t0 + s(600));
         for i in 1..=8 {
-            idle.block_received(16_384, t0 + s(600 + i));
+            idle.block_received(16_384, t0 + s(600 + i), RATE_WINDOW);
         }
         assert_eq!(idle.rx_rate, 16_384.0);
         assert_eq!(idle.rx_rate, deep.rx_rate);
@@ -1954,13 +2044,51 @@ mod test {
         let t0 = Instant::now();
         let mut stats = PeerStatistics::default();
         stats.requests_started(t0);
-        stats.block_received(1_000_000, t0 + Duration::from_secs(1));
+        stats.block_received(1_000_000, t0 + Duration::from_secs(1), RATE_WINDOW);
         assert_eq!(stats.rx_rate, 1_000_000.0);
 
         // a trickle after the burst has aged out of the window shows the current rate only
         let later = t0 + RATE_WINDOW + Duration::from_secs(10);
-        stats.block_received(1_000, later);
+        stats.block_received(1_000, later, RATE_WINDOW);
         assert_eq!(stats.rx_rate, 1_000.0 / RATE_WINDOW.as_secs_f64());
+    }
+
+    /// The upload rate is what reached the socket, not what was queued for it, and what was
+    /// asked for stops counting as held in memory once it's there.
+    #[tokio::test]
+    async fn the_upload_rate_is_what_reached_the_socket() {
+        use tokio::io::AsyncReadExt;
+        let (mut peer, mut other_end, _incoming) = test_peer(4).await;
+        let request = BlockRef {
+            index: 0,
+            begin: 0,
+            length: 16_384,
+        };
+        assert!(peer.accept_upload(request));
+        assert_eq!(
+            peer.upload_backlog(),
+            16_384,
+            "asked for, so about to be read into memory"
+        );
+        assert!(peer.take_upload(&request));
+        peer.send_block(Piece {
+            index: 0,
+            begin: 0,
+            data: tokio_util::bytes::Bytes::from(vec![7; 16_384]),
+        })
+        .unwrap();
+        peer.measure_upload(Duration::ZERO);
+
+        let mut sent = vec![0; 13 + 16_384];
+        other_end.read_exact(&mut sent).await.unwrap();
+        // the writer counts a block once the write has returned, a moment after the bytes show
+        while peer.upload_backlog() > 0 {
+            tokio::task::yield_now().await;
+        }
+        peer.measure_upload(Duration::from_secs(2));
+        assert_eq!(peer.stats.tx_rate, 8192.0);
+        peer.measure_upload(Duration::from_secs(2));
+        assert_eq!(peer.stats.tx_rate, 0.0, "nothing more went out");
     }
 
     #[tokio::test]
@@ -1985,11 +2113,14 @@ mod test {
         assert!(peer.stalled(limit), "two requests, no delivery");
 
         // one block arrives: the other request is just as old, but the peer is delivering
-        peer.block_received(&Piece {
-            index: 0,
-            begin: 0,
-            data: tokio_util::bytes::Bytes::from_static(&[0; 4]),
-        })
+        peer.block_received(
+            &Piece {
+                index: 0,
+                begin: 0,
+                data: tokio_util::bytes::Bytes::from_static(&[0; 4]),
+            },
+            &Requests::default(),
+        )
         .unwrap();
         assert!(!peer.stalled(limit));
         tokio::time::sleep(limit * 2).await;

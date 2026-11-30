@@ -2,10 +2,11 @@
 //! every announce and scrape carries; requests are retransmitted on a doubling timeout.
 //! Announces carry the URL's path (BEP 41).
 
-use super::tracker::{AnnounceEvent, Announced, NUMWANT, Tracker, announce_interval, preview};
+use super::tracker::{AnnounceEvent, Announced, Tracker, announce_interval, preview};
 use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::net::Net;
-use crate::settings::{UDP_CONNECTION_ID_TTL, UDP_TRACKER_ATTEMPTS, UDP_TRACKER_TIMEOUT};
+use crate::protocol::UDP_CONNECTION_ID_TTL;
+use crate::tuning::Trackers;
 use anyhow::{Context, anyhow, bail};
 use rand::RngExt;
 use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -19,8 +20,6 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 /// Room for the largest UDP datagram, so a long peer list is never silently truncated.
 const MAX_DATAGRAM: usize = 64 * 1024;
-
-const DNS_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[repr(i32)]
 enum Action {
@@ -70,8 +69,9 @@ impl UdpClient {
 
     /// One announce: the peers, and the interval until the next. Connects first if need be.
     pub async fn announce(&mut self, tracker: &Tracker, event: AnnounceEvent) -> anyhow::Result<Announced> {
+        let tuning = tracker.announcer.identity.tuning().trackers;
         if self.socket.is_none() {
-            let (socket, connection) = open(&tracker.url, &tracker.announcer.identity.net).await?;
+            let (socket, connection) = open(&tracker.url, &tracker.announcer.identity.net, &tuning).await?;
             self.socket = Some(socket);
             self.connection = Some(connection);
         }
@@ -110,17 +110,17 @@ impl UdpClient {
             event: event.udp_code().into(),
             ip: 0.into(),
             key: tracker_key().into(),
-            num_want: (NUMWANT as i32).into(),
+            num_want: (tuning.numwant as i32).into(),
             port: tracker.announcer.identity.serving.port().into(),
         };
         let mut request = request.as_bytes().to_vec();
         request.extend(options(&tracker.url));
-        let reply = self.request(&request, transaction_id, "announce").await?;
+        let reply = self.request(&request, transaction_id, "announce", &tuning).await?;
         let is_v6 = matches!(
             self.socket.as_ref().map(UdpSocket::peer_addr),
             Some(Ok(SocketAddr::V6(_)))
         );
-        let announced = parse_announce(&reply, is_v6)?;
+        let announced = parse_announce(&reply, is_v6, &tuning)?;
         debug!("Tracker [{}] announce returned {:?}", tracker.url, announced.peers);
         Ok(announced)
     }
@@ -144,31 +144,42 @@ impl UdpClient {
             transaction_id: transaction_id.into(),
             info_hash: tracker.announcer.info_hash.0,
         };
-        let reply = self.request(request.as_bytes(), transaction_id, "scrape").await?;
+        let tuning = tracker.announcer.identity.tuning().trackers;
+        let reply = self
+            .request(request.as_bytes(), transaction_id, "scrape", &tuning)
+            .await?;
         parse_scrape(&reply)
     }
 
     /// Sends `request` (its first 8 bytes, the connection ID, filled in here) on BEP 15's
     /// retransmit schedule until the answer comes, connecting again whenever the connection ID
     /// has expired: retransmits can outlast it.
-    async fn request(&mut self, request: &[u8], transaction_id: i32, what: &str) -> anyhow::Result<Vec<u8>> {
+    async fn request(
+        &mut self,
+        request: &[u8],
+        transaction_id: i32,
+        what: &str,
+        tuning: &Trackers,
+    ) -> anyhow::Result<Vec<u8>> {
+        let attempts = tuning.udp_attempts as u32;
         let socket = self.socket.as_ref().context("not connected to the tracker")?;
         let mut request = request.to_vec();
-        for n in 0..UDP_TRACKER_ATTEMPTS {
+        for n in 0..attempts {
             let connection_id = match self.connection {
                 Some((id, at)) if at.elapsed() < UDP_CONNECTION_ID_TTL => id,
                 _ => {
-                    let connection = connect(socket, UDP_TRACKER_ATTEMPTS).await?;
+                    let connection = connect(socket, attempts, tuning.udp_timeout).await?;
                     self.connection = Some(connection);
                     connection.0
                 }
             };
             request[..8].copy_from_slice(&connection_id.to_be_bytes());
-            if let Some(reply) = exchange(socket, &request, transaction_id, retransmit_wait(n)).await? {
+            let wait = retransmit_wait(n, tuning.udp_timeout);
+            if let Some(reply) = exchange(socket, &request, transaction_id, wait).await? {
                 return Ok(reply);
             }
         }
-        bail!("tracker didn't answer the {what} after {UDP_TRACKER_ATTEMPTS} tries")
+        bail!("tracker didn't answer the {what} after {attempts} tries")
     }
 }
 
@@ -186,14 +197,14 @@ async fn resolve<I: Iterator<Item = SocketAddr>>(
 }
 
 /// Resolves the tracker and connects to the first address that answers, IPv4 first.
-async fn open(url: &Url, net: &Net) -> anyhow::Result<(UdpSocket, Connection)> {
+async fn open(url: &Url, net: &Net, tuning: &Trackers) -> anyhow::Result<(UdpSocket, Connection)> {
     net.udp_tracker_allowed()?;
     net.require_up()?;
     let port = url.port().context("tracker URL has no port")?;
     let mut addresses: Vec<SocketAddr> = match url.host().context("tracker URL has no host")? {
         Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
         Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-        Host::Domain(domain) => resolve(domain, lookup_host((domain, port)), DNS_TIMEOUT).await?,
+        Host::Domain(domain) => resolve(domain, lookup_host((domain, port)), tuning.dns_timeout).await?,
     };
     addresses.sort_by_key(SocketAddr::is_ipv6);
     addresses.dedup();
@@ -204,11 +215,11 @@ async fn open(url: &Url, net: &Net) -> anyhow::Result<(UdpSocket, Connection)> {
         // only the last candidate gets the whole retransmit schedule, so a dead address
         // ahead of it costs one timeout rather than all of them
         let attempts = if i + 1 == addresses.len() {
-            UDP_TRACKER_ATTEMPTS
+            tuning.udp_attempts as u32
         } else {
             1
         };
-        match open_at(address, attempts, net).await {
+        match open_at(address, attempts, tuning.udp_timeout, net).await {
             Ok(opened) => {
                 info!("Tracker [{url}] connected on {address}");
                 return Ok(opened);
@@ -222,7 +233,12 @@ async fn open(url: &Url, net: &Net) -> anyhow::Result<(UdpSocket, Connection)> {
     Err(last_error.unwrap_or_else(|| anyhow!("tracker did not resolve to any address")))
 }
 
-async fn open_at(address: SocketAddr, attempts: u32, net: &Net) -> anyhow::Result<(UdpSocket, Connection)> {
+async fn open_at(
+    address: SocketAddr,
+    attempts: u32,
+    timeout: Duration,
+    net: &Net,
+) -> anyhow::Result<(UdpSocket, Connection)> {
     let ours: SocketAddr = match address {
         SocketAddr::V4(_) => SocketAddrV4::new(crate::defs::BIND_V4, 0).into(),
         SocketAddr::V6(_) => SocketAddrV6::new(crate::defs::BIND_V6, 0, 0, 0).into(),
@@ -231,7 +247,7 @@ async fn open_at(address: SocketAddr, attempts: u32, net: &Net) -> anyhow::Resul
         .udp(ours)
         .with_context(|| format!("binding a UDP socket on {ours}"))?;
     socket.connect(address).await.context("connecting the UDP socket")?;
-    let connection = connect(&socket, attempts).await?;
+    let connection = connect(&socket, attempts, timeout).await?;
     Ok((socket, connection))
 }
 
@@ -254,9 +270,10 @@ fn options(url: &Url) -> Vec<u8> {
     options
 }
 
-/// How long to wait for an answer to the `n`th try (from 0) of a request.
-fn retransmit_wait(n: u32) -> Duration {
-    UDP_TRACKER_TIMEOUT * 2u32.pow(n)
+/// How long to wait for an answer to the `n`th try (from 0) of a request, the first try
+/// getting `timeout`.
+fn retransmit_wait(n: u32, timeout: Duration) -> Duration {
+    timeout * 2u32.pow(n)
 }
 
 /// Sends `request` once and waits up to `wait` for the datagram answering it, matched on the
@@ -290,7 +307,7 @@ async fn exchange(
 }
 
 /// The connect exchange: a connection ID, and when it arrived.
-async fn connect(socket: &UdpSocket, attempts: u32) -> anyhow::Result<Connection> {
+async fn connect(socket: &UdpSocket, attempts: u32, timeout: Duration) -> anyhow::Result<Connection> {
     #[derive(FromBytes, IntoBytes, Immutable)]
     #[repr(C)]
     struct Request {
@@ -314,7 +331,8 @@ async fn connect(socket: &UdpSocket, attempts: u32) -> anyhow::Result<Connection
         transaction_id: transaction_id.into(),
     };
     for n in 0..attempts {
-        let Some(reply) = exchange(socket, request.as_bytes(), transaction_id, retransmit_wait(n)).await? else {
+        let wait = retransmit_wait(n, timeout);
+        let Some(reply) = exchange(socket, request.as_bytes(), transaction_id, wait).await? else {
             continue;
         };
         let Ok((response, _)) = Response::ref_from_prefix(&reply) else {
@@ -336,7 +354,7 @@ fn count(n: I32) -> Option<u32> {
 /// An announce response. BEP 15 only ever defined 6-byte peer entries; common tracker
 /// software sends 18-byte (IPv6) ones when the announce came over IPv6, so `is_v6` is which
 /// family we reached the tracker over, not anything in the response.
-fn parse_announce(reply: &[u8], is_v6: bool) -> anyhow::Result<Announced> {
+fn parse_announce(reply: &[u8], is_v6: bool, tuning: &Trackers) -> anyhow::Result<Announced> {
     #[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
     #[repr(C)]
     struct Header {
@@ -359,7 +377,7 @@ fn parse_announce(reply: &[u8], is_v6: bool) -> anyhow::Result<Announced> {
     }
     Ok(Announced {
         peers: compact_peers(peers, peer_size).collect(),
-        interval: announce_interval(header.interval_secs.get().into(), None),
+        interval: announce_interval(header.interval_secs.get().into(), None, tuning),
         min_interval: None,
         counts: SwarmCounts {
             seeders: count(header.seeders),
@@ -397,7 +415,7 @@ fn parse_scrape(reply: &[u8]) -> anyhow::Result<SwarmCounts> {
 mod test {
     use super::super::test::{announcer, row};
     use super::*;
-    use crate::settings::ANNOUNCE_INTERVAL_MIN;
+    const ANNOUNCE_INTERVAL_MIN: Duration = Duration::from_secs(60);
     use tokio::sync::mpsc;
 
     fn ints(ns: &[i32]) -> Vec<u8> {
@@ -416,16 +434,19 @@ mod test {
     fn announce_response_parsing() {
         let mut reply = ints(&[1, 7, -30, 4, 12]);
         reply.extend_from_slice(&[10, 0, 0, 1, 0x1a, 0xe1]);
-        let announced = parse_announce(&reply, false).unwrap();
+        let announced = parse_announce(&reply, false, &Trackers::default()).unwrap();
         assert_eq!(announced.peers, ["10.0.0.1:6881".parse::<SocketAddr>().unwrap()]);
         assert_eq!(announced.interval, ANNOUNCE_INTERVAL_MIN);
         assert_eq!(
             (announced.counts.leechers, announced.counts.seeders),
             (Some(4), Some(12))
         );
-        assert!(parse_announce(&reply, true).is_err(), "6 bytes is no IPv6 peer");
-        assert!(parse_announce(&ints(&[2, 7, 60, 4, 12]), false).is_err());
-        assert!(parse_announce(&reply[..10], false).is_err());
+        assert!(
+            parse_announce(&reply, true, &Trackers::default()).is_err(),
+            "6 bytes is no IPv6 peer"
+        );
+        assert!(parse_announce(&ints(&[2, 7, 60, 4, 12]), false, &Trackers::default()).is_err());
+        assert!(parse_announce(&reply[..10], false, &Trackers::default()).is_err());
     }
 
     #[test]

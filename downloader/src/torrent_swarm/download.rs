@@ -6,7 +6,6 @@ use crate::layers::Received;
 use crate::wire::{BtMessage, Hashes, Piece};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tracing::{info, warn};
 
@@ -31,7 +30,8 @@ impl TorrentSwarm {
                 .binary_search_by_key(&addr, |p| p.remote_addr)
                 .is_ok_and(|i| peers[i].v2 && torrent.pieces_of_file(file).any(|piece| peers[i].they_have(piece)))
         };
-        let requests = self.layers.assign(torrent, &addrs, has, Instant::now());
+        let patience = self.tuning.requests.layer_timeout;
+        let requests = self.layers.assign(torrent, &addrs, has, Instant::now(), patience);
         for (addr, req) in requests {
             if let Some(idx) = self.peer_index(addr)
                 && self.peers[idx].send(BtMessage::HashRequest(req)).is_err()
@@ -62,7 +62,7 @@ impl TorrentSwarm {
     pub(super) fn block_arrived(&mut self, idx: usize, block: Piece) {
         let peer = &mut self.peers[idx];
         let from = peer.remote_addr;
-        if peer.block_received(&block).is_none() {
+        if peer.block_received(&block, &self.tuning.requests).is_none() {
             tracing::debug!("{from} sent a block we weren't waiting for, ignoring");
             self.wasted(from, block.len(), "unexpected");
             return;
@@ -91,7 +91,7 @@ impl TorrentSwarm {
         };
         let stored = self.in_flight.store(from, &block).expect("in flight");
         if matches!(stored, Stored::Added { .. }) {
-            self.disk.unwritten.fetch_add(block.data.len(), Ordering::Relaxed);
+            self.disk.unwritten.add(block.data.len());
         }
         match stored {
             Stored::Padding => {}
@@ -111,7 +111,7 @@ impl TorrentSwarm {
                 self.piece_assembled(piece, in_flight);
             }
             Stored::Added { .. } => {
-                if let Some((writes, runs)) = self.in_flight.take_unwritten(piece, self.write_behind) {
+                if let Some((writes, runs)) = self.in_flight.take_unwritten(piece, self.tuning.memory.write_behind) {
                     self.disk.write(piece, &writes, runs);
                 }
                 if raced {
@@ -245,7 +245,7 @@ impl TorrentSwarm {
             for (piece, mut f) in self.in_flight.take_all() {
                 // what it held in memory goes with it
                 let dropped: usize = f.take_unwritten().iter().map(Run::len).sum();
-                self.disk.unwritten.fetch_sub(dropped, Ordering::Relaxed);
+                self.disk.unwritten.sub(dropped);
                 for addr in f.claimants() {
                     if let Some(idx) = self.peer_index(addr) {
                         self.peers[idx].forget_piece(piece);
@@ -523,7 +523,7 @@ mod test {
     #[tokio::test]
     async fn blocks_are_written_as_they_arrive_and_the_piece_checked_from_disk() {
         let (mut swarm, handle, path) = swarm("write-first");
-        swarm.write_behind = 1;
+        swarm.tuning.memory.write_behind = 1;
         let mut stats = handle.stats();
         tokio::spawn(swarm.work_loop());
 
@@ -616,7 +616,7 @@ mod test {
     #[tokio::test]
     async fn what_a_given_up_piece_left_on_disk_doesnt_convict_the_next_peer() {
         let (mut swarm, handle, path) = swarm("stale-block");
-        swarm.write_behind = 1;
+        swarm.tuning.memory.write_behind = 1;
         let mut stats = handle.stats();
         tokio::spawn(swarm.work_loop());
 
@@ -648,7 +648,7 @@ mod test {
     #[tokio::test]
     async fn a_piece_that_failed_its_hash_is_written_over() {
         let (mut swarm, handle, path) = swarm("rewritten");
-        swarm.write_behind = 1;
+        swarm.tuning.memory.write_behind = 1;
         let mut stats = handle.stats();
         tokio::spawn(swarm.work_loop());
 

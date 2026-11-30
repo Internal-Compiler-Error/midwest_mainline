@@ -43,6 +43,10 @@ put in place before any of the page's scripts run. `open(state)` loads the page 
 the page sent; `trouble()` is what went wrong, including any command the fake doesn't know,
 which means it has fallen behind the app: add the command to `handlers`.
 
+`tunables.json` is what the app answers `tunables` with, copied from the library, since the
+Advanced settings are drawn from it. A test in `src-tauri` fails when the copy is behind, and
+says how to write it again.
+
 The fake answers with the shapes in `src/lib/api.ts`, so a field the Rust side renames is
 caught by the type checker here only if `api.ts` was updated with it. The end-to-end tests are
 what notice when it wasn't.

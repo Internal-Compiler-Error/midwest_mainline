@@ -255,6 +255,13 @@ fn client_ids() -> downloader::ClientIds {
     downloader::ClientIds::known()
 }
 
+/// Every tunable under the settings' `tuning`: what it is, its unit, default and range, and
+/// when a change to it applies. The Advanced settings are drawn from this.
+#[tauri::command]
+fn tunables() -> Vec<downloader::tuning::Tunable> {
+    downloader::Tuning::schema()
+}
+
 #[tauri::command(async)]
 fn settings(app: State<App>) -> Settings {
     app.control.settings()
@@ -420,6 +427,7 @@ fn main() {
             shell::update_shell_settings,
             interfaces,
             client_ids,
+            tunables,
             shown_at_start,
             update_settings,
         ])
@@ -502,4 +510,24 @@ fn main() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod test {
+    /// The page tests draw the Advanced settings from a copy of what `tunables` answers, kept
+    /// beside them: a page test has no session to ask. This is what notices the copy falling
+    /// behind the library.
+    #[test]
+    fn the_page_tests_copy_of_the_tunables_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui-tests/tunables.json");
+        let current = serde_json::to_string_pretty(&downloader::Tuning::schema()).unwrap() + "\n";
+        if std::env::var_os("UPDATE_FIXTURES").is_some() {
+            std::fs::write(path, &current).unwrap();
+        }
+        assert!(
+            std::fs::read_to_string(path).is_ok_and(|kept| kept == current),
+            "{path} isn't what the library describes; write it again with \
+             `UPDATE_FIXTURES=1 cargo test -p baikor the_page_tests_copy`"
+        );
+    }
 }

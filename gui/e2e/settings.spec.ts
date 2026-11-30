@@ -8,6 +8,7 @@ type Settings = {
   proxy: null | { kind: string; host: string; port: number; trackers: boolean; peers: boolean }
   encryption: { outgoing: string; incoming: string; stream: string }
   client: null | { peer_id_prefix: string; peer_id_fill: string; name: string; user_agent: string }
+  tuning: Record<string, Record<string, number>>
 }
 
 describe('the settings dialog', () => {
@@ -93,6 +94,33 @@ describe('the settings dialog', () => {
     await $('button=Save').click()
     await expect($(DIALOG)).toHaveText(expect.stringContaining('the client name is 1 to 64'))
     expect((await invoke<Settings>('settings')).client?.name).toBe('Transmission 4.1.4')
+  })
+
+  it('saves the advanced figures as the session keeps them, and shows why it refuses a pair the wrong way round', async () => {
+    expect(original.tuning.connections.half_open).toBe(256)
+    await $('button=Show').click()
+    await $('#tuning-connections-half_open').waitForExist()
+    for (const size of SIZES) {
+      await resize(size)
+      expect(await layoutProblems(DIALOG, { overlay: true })).toEqual([])
+    }
+
+    // each is within its own range, so only the session can say the two don't go together
+    await $('#tuning-connections-half_open').setValue('64')
+    await $('#tuning-requests-min_window').setValue('200')
+    await $('button=Save').click()
+    await expect($(DIALOG)).toHaveText(expect.stringContaining('tuning.requests.min_window is 200, more than'))
+    expect((await invoke<Settings>('settings')).tuning).toEqual(original.tuning)
+
+    await $('#tuning-requests-min_window').setValue('8')
+    await $('#tuning-peers-bad_peer_ban').setValue('1.5')
+    await $('button=Save').click()
+    await $(DIALOG).waitForExist({ reverse: true })
+    const { tuning } = await invoke<Settings>('settings')
+    expect(tuning.connections.half_open).toBe(64)
+    expect(tuning.requests.min_window).toBe(8)
+    expect(tuning.peers.bad_peer_ban).toBe(5400)
+    expect(tuning.memory).toEqual(original.tuning.memory)
   })
 
   it("won't save a proxy with no host", async () => {

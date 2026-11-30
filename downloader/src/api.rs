@@ -101,6 +101,7 @@ pub fn router(control: Arc<Control>, token: &Token) -> Router {
             axum::routing::put(define_category).delete(remove_category),
         )
         .route("/settings", get(settings).put(replace_settings).patch(patch_settings))
+        .route("/tunables", get(tunables))
         .route("/interfaces", get(interfaces))
         .route("/clients", get(clients))
         .route("/logs", get(logs).delete(clear_logs));
@@ -640,6 +641,10 @@ async fn settings(control: Ctl) -> Reply<Response> {
     Ok(ok(with(control, Control::settings).await?))
 }
 
+async fn tunables() -> Response {
+    ok(crate::tuning::Tuning::schema())
+}
+
 #[derive(Serialize)]
 struct Updated {
     restart_needed: bool,
@@ -657,6 +662,29 @@ async fn replace_settings(control: Ctl, body: Bytes) -> Reply<Response> {
     with(control, move |c| apply_settings(c, settings)).await?
 }
 
+/// The tunables given take the place of the current ones; the rest stay, in the groups named
+/// as in the others. `patch` is `{group: {tunable: value}}`.
+fn patch_tuning(tuning: &mut serde_json::Value, patch: serde_json::Value) -> Reply<()> {
+    let serde_json::Value::Object(groups) = patch else {
+        return Err(ApiError::bad_request("tuning: groups of tunables, by name"));
+    };
+    for (group, values) in groups {
+        let Some(current) = tuning.get_mut(&group).and_then(|group| group.as_object_mut()) else {
+            return Err(ApiError::bad_request(format!("no setting tuning.{group}")));
+        };
+        let serde_json::Value::Object(values) = values else {
+            return Err(ApiError::bad_request(format!("tuning.{group}: tunables, by name")));
+        };
+        for (name, value) in values {
+            if !current.contains_key(&name) {
+                return Err(ApiError::bad_request(format!("no setting tuning.{group}.{name}")));
+            }
+            current.insert(name, value);
+        }
+    }
+    Ok(())
+}
+
 /// The fields given take the place of the current ones; the rest stay.
 async fn patch_settings(control: Ctl, body: Bytes) -> Reply<Response> {
     let patch: serde_json::Map<String, serde_json::Value> = json(&body)?;
@@ -667,10 +695,13 @@ async fn patch_settings(control: Ctl, body: Bytes) -> Reply<Response> {
             unreachable!("settings serialize as an object")
         };
         for (key, value) in patch {
-            if !current.contains_key(&key) {
+            let Some(setting) = current.get_mut(&key) else {
                 return Err(ApiError::bad_request(format!("no setting {key}")));
+            };
+            match key.as_str() {
+                "tuning" => patch_tuning(setting, value)?,
+                _ => *setting = value,
             }
-            current.insert(key, value);
         }
         let settings: Settings = serde_json::from_value(serde_json::Value::Object(current))
             .map_err(|e| ApiError::bad_request(format!("settings: {e}")))?;

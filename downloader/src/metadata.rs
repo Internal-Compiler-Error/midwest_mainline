@@ -17,7 +17,7 @@ use crate::defs::Identity;
 use crate::dht::DhtWatch;
 use crate::events::{Event, EventBus};
 use crate::magnet::MagnetLink;
-use crate::settings::METADATA_PIECE_SIZE;
+use crate::protocol::METADATA_PIECE_SIZE;
 use crate::stream::DialHints;
 use crate::torrent::{Torrent, parse_torrent};
 use crate::torrent_swarm::{SwarmEvent, TorrentSwarmStats};
@@ -35,7 +35,6 @@ use sha2::Sha256;
 use std::collections::{BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -47,32 +46,6 @@ use tracing::{debug, info};
 /// The ut_metadata message id we advertise for peers to send *us* ut_metadata messages on.
 /// Our own choice, same as `peer::UT_METADATA_ID`; only the remote's id is negotiated.
 const UT_METADATA_ID: u8 = 1;
-/// Largest metadata we'll fetch. An info dict is mostly piece hashes, and 8 MiB is ~400k
-/// pieces, more than torrent makers produce; a peer claiming more is lying or broken.
-const MAX_METADATA_SIZE: usize = 8 * 1024 * 1024;
-
-/// How long a single peer gets to complete the whole exchange (handshake and every metadata
-/// piece) once connected, before we give up on it and let another peer try. Connecting itself
-/// is bounded separately by `CONNECT_TIMEOUT`.
-const PER_PEER_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How long to keep going with no new peer turning up. Measured from the last peer discovery
-/// rather than from the start: the DHT can take a while to come up and finish its first
-/// lookup, and a fresh batch of peers deserves the full wait.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The most a fetch may take in total, however many fresh addresses keep arriving: a tracker
-/// handing out a rotating list of dead peers must not keep it alive forever.
-const OVERALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-
-/// How many peers to have metadata fetches in flight against at once. Metadata is tiny and any
-/// one peer can serve all of it; what this has to absorb is that most tracker-supplied
-/// addresses are unreachable and each costs a `CONNECT_TIMEOUT` to find out.
-const MAX_CONCURRENT_FETCHES: usize = 32;
-
-/// The most peers a fetch keeps track of. It needs one that answers, and one tracker's answer
-/// alone may name hundreds of thousands.
-const MAX_PEERS: usize = 10_000;
 
 /// Resolves a magnet link into a full `Torrent` by fetching its metadata from peers.
 #[tracing::instrument(
@@ -121,9 +94,14 @@ pub async fn fetch(
         goodbye: goodbye.clone(),
     });
 
+    // the limits of `tuning::Metadata`, as they are when the fetch starts. The idle one is
+    // measured from the last peer discovery rather than from the start: the DHT can take a
+    // while to come up and finish its first lookup, and a fresh batch of peers deserves the
+    // full wait.
+    let tuning = identity.tuning().metadata;
     let started = Instant::now();
-    let give_up = started + OVERALL_TIMEOUT;
-    let mut idle_deadline = started + IDLE_TIMEOUT;
+    let give_up = started + tuning.overall_timeout;
+    let mut idle_deadline = started + tuning.idle_timeout;
     // dropped with this frame, which aborts what's still running: connections the swarm
     // will want to make itself, or that nobody wants after a cancel
     let mut fetches = JoinSet::new();
@@ -138,10 +116,15 @@ pub async fn fetch(
         let blocklist = blocklist.clone();
         peers.into_iter().filter(move |p| !blocklist.blocks(p.ip()))
     };
-    queue_new(unblocked(magnet.peers.clone()), &mut tried, &mut pending);
+    queue_new(
+        unblocked(magnet.peers.clone()),
+        &mut tried,
+        &mut pending,
+        tuning.max_peers,
+    );
 
     let (from, raw_info) = loop {
-        while fetches.len() < MAX_CONCURRENT_FETCHES
+        while fetches.len() < tuning.concurrent_fetches
             && let Some(peer) = pending.pop_front()
         {
             fetches.spawn(fetch_from(peer, magnet, identity.clone(), utp.borrow().clone()));
@@ -162,8 +145,8 @@ pub async fn fetch(
                 let SwarmEvent::PeersDiscovered(peers, _) = event else {
                     continue;
                 };
-                if queue_new(unblocked(peers), &mut tried, &mut pending) {
-                    idle_deadline = Instant::now() + IDLE_TIMEOUT;
+                if queue_new(unblocked(peers), &mut tried, &mut pending, tuning.max_peers) {
+                    idle_deadline = Instant::now() + tuning.idle_timeout;
                 }
             }
 
@@ -207,16 +190,17 @@ pub async fn fetch(
     })
 }
 
-/// Queues the `peers` not heard of before, up to MAX_PEERS heard of in all; whether any were
+/// Queues the `peers` not heard of before, up to `most` heard of in all; whether any were
 /// new.
 fn queue_new(
     peers: impl IntoIterator<Item = SocketAddr>,
     heard_of: &mut BTreeSet<SocketAddr>,
     pending: &mut VecDeque<SocketAddr>,
+    most: usize,
 ) -> bool {
     let before = pending.len();
     for peer in peers {
-        if heard_of.len() >= MAX_PEERS {
+        if heard_of.len() >= most {
             break;
         }
         if heard_of.insert(peer) {
@@ -243,7 +227,7 @@ fn placeholder_stats() -> TorrentSwarmStats {
     }
 }
 
-/// Fetches the metadata from `peer` within PER_PEER_TIMEOUT.
+/// Fetches the metadata from `peer` within the time a peer gets.
 fn fetch_from(
     peer: SocketAddr,
     magnet: &MagnetLink,
@@ -255,7 +239,8 @@ fn fetch_from(
     let span =
         tracing::info_span!("metadata.peer", info_hash = %info_hash, peer = %peer, outcome = tracing::field::Empty);
     async move {
-        let result = tokio::time::timeout(PER_PEER_TIMEOUT, fetch_from_peer(peer, info_hash, v2, identity, utp))
+        let patience = identity.tuning().metadata.peer_timeout;
+        let result = tokio::time::timeout(patience, fetch_from_peer(peer, info_hash, v2, identity, utp))
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out")));
         let outcome = match &result {
@@ -318,7 +303,7 @@ async fn fetch_from_peer(
     };
 
     ensure!(
-        metadata_size <= MAX_METADATA_SIZE,
+        metadata_size <= identity.tuning().metadata.max_size,
         "{addr} advertised an implausible metadata size of {metadata_size} bytes"
     );
     let mut metadata = Assembly::new(metadata_size);
@@ -520,10 +505,12 @@ mod test {
             client: crate::config::ClientId::ours(),
             net: crate::net::Net::any(),
             blocklist: Default::default(),
+            settings: crate::bt_client::default_settings(),
         }
     }
 
     use super::*;
+    use std::time::Duration;
     use tokio_util::codec::{FramedRead, FramedWrite};
 
     fn bencode_str(bytes: &[u8]) -> Vec<u8> {
@@ -884,21 +871,27 @@ mod test {
         assert_eq!(goodbye.unwrap().unwrap(), "stopped");
     }
 
-    /// However many peers the trackers and the DHT name, a fetch keeps MAX_PEERS of them.
+    /// However many peers the trackers and the DHT name, a fetch keeps so many of them.
     #[test]
     fn the_peers_a_fetch_keeps_are_capped() {
+        const MOST: usize = 10_000;
         let (mut heard_of, mut pending) = (BTreeSet::new(), VecDeque::new());
         let peer = |n: u32| SocketAddr::from((std::net::Ipv4Addr::from(n), 6881));
-        assert!(queue_new([peer(1), peer(1), peer(2)], &mut heard_of, &mut pending));
+        assert!(queue_new(
+            [peer(1), peer(1), peer(2)],
+            &mut heard_of,
+            &mut pending,
+            MOST
+        ));
         assert_eq!(pending, [peer(1), peer(2)]);
-        assert!(!queue_new([peer(2)], &mut heard_of, &mut pending), "nothing new");
-        assert!(queue_new((0..1_000_000).map(peer), &mut heard_of, &mut pending));
-        assert_eq!((heard_of.len(), pending.len()), (MAX_PEERS, MAX_PEERS));
-        assert!(!queue_new([peer(u32::MAX)], &mut heard_of, &mut pending));
+        assert!(!queue_new([peer(2)], &mut heard_of, &mut pending, MOST), "nothing new");
+        assert!(queue_new((0..1_000_000).map(peer), &mut heard_of, &mut pending, MOST));
+        assert_eq!((heard_of.len(), pending.len()), (MOST, MOST));
+        assert!(!queue_new([peer(u32::MAX)], &mut heard_of, &mut pending, MOST));
     }
 
     /// A fetch that ends takes its peer connections with it, rather than leaving them to run
-    /// out PER_PEER_TIMEOUT against peers the swarm is about to dial, or after a cancel.
+    /// out its time against peers the swarm is about to dial, or after a cancel.
     #[tokio::test]
     async fn an_ended_fetch_hangs_up_on_its_peers() {
         use tokio::io::AsyncReadExt;
@@ -938,7 +931,7 @@ mod test {
         assert!(hung_up.is_ok(), "the connection outlived the fetch");
     }
 
-    /// More peers than MAX_CONCURRENT_FETCHES from one announce, every one before the last a
+    /// More peers than are fetched from at once, from one announce, every one before the last a
     /// closed port: the overflow must be queued and dialled as slots free up, not dropped
     /// until the tracker's next announce, which is far past any timeout.
     #[tokio::test]
@@ -948,7 +941,7 @@ mod test {
         let raw_info = sample_info_dict();
         // bind then immediately drop, so the addresses are real but refuse connections
         let mut peers = Vec::new();
-        for _ in 0..MAX_CONCURRENT_FETCHES + 4 {
+        for _ in 0..crate::tuning::Metadata::default().concurrent_fetches + 4 {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             peers.push(listener.local_addr().unwrap());
         }

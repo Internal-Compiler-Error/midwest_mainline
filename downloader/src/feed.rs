@@ -18,13 +18,6 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-/// Between polls of a key whose item was found
-pub const POLL: Duration = Duration::from_secs(60 * 60);
-/// The first retry after a poll that found nothing; doubled each time, up to `POLL`
-pub const RETRY: Duration = Duration::from_secs(5 * 60);
-/// How long adding a key-only magnet keeps looking for its item before giving up
-const RESOLVE_PATIENCE: Duration = Duration::from_secs(10 * 60);
-
 /// What a BEP 46 magnet names: the key, and the salt that picks one of its items
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedKey {
@@ -242,12 +235,13 @@ pub(crate) async fn clients(mut dht: DhtWatch) -> anyhow::Result<Vec<DhtClient>>
 }
 
 /// What a key-only magnet (or one whose `xt` may be stale) currently names: the DHT's newest
-/// item, looked for with growing pauses for up to `RESOLVE_PATIENCE`. With `fallback` (the
+/// item, looked for with growing pauses for up to `patience`. With `fallback` (the
 /// magnet's own `xt`) one round that finds nothing settles on that instead.
 pub(crate) async fn resolve(
     dht: DhtWatch,
     key: &FeedKey,
     fallback: Option<Version>,
+    patience: Duration,
     cancel: CancellationToken,
 ) -> anyhow::Result<(Option<Found>, Version)> {
     let clients = tokio::select! {
@@ -275,7 +269,7 @@ pub(crate) async fn resolve(
             );
             return Ok((None, fallback));
         }
-        if started.elapsed() + pause > RESOLVE_PATIENCE {
+        if started.elapsed() + pause > patience {
             bail!("no DHT node has an item for key {} (BEP 46)", key.public_hex());
         }
         tracing::info!(
@@ -310,11 +304,15 @@ pub(crate) struct Schedule {
 impl Schedule {
     /// A torrent just resolved from the DHT polls an interval later; one picked up from a
     /// resume file has been away for who knows how long, so soon.
-    pub fn standard(just_resolved: bool) -> Self {
+    pub fn standard(just_resolved: bool, tuning: &crate::tuning::Feeds) -> Self {
         Self {
-            first: if just_resolved { POLL } else { Duration::from_secs(30) },
-            poll: POLL,
-            retry: RETRY,
+            first: if just_resolved {
+                tuning.poll
+            } else {
+                Duration::from_secs(30)
+            },
+            poll: tuning.poll,
+            retry: tuning.retry,
         }
     }
 }
@@ -402,7 +400,7 @@ mod test {
 
     #[test]
     fn polls_back_off_after_failures() {
-        let (poll, retry) = (POLL, RETRY);
+        let (poll, retry) = (Duration::from_secs(60 * 60), Duration::from_secs(5 * 60));
         assert_eq!(next_poll(0, poll, retry), poll);
         assert_eq!(next_poll(1, poll, retry), retry);
         assert_eq!(next_poll(2, poll, retry), retry * 2);
@@ -487,6 +485,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_published_version_is_resolved_and_an_update_followed() {
+        const PATIENCE: Duration = Duration::from_secs(10 * 60);
         let dir = scratch("follow");
         let (_stores, publisher, follower) = network(&dir).await;
         let signing = SigningKey::from_bytes(&[3; 32]);
@@ -505,14 +504,20 @@ mod test {
         );
 
         let (dht_tx, dht) = watch::channel(Some(DhtHandle::of(follower.session.clone())));
-        let (found, version) = resolve(dht.clone(), &key, None, CancellationToken::new())
+        let (found, version) = resolve(dht.clone(), &key, None, PATIENCE, CancellationToken::new())
             .await
             .unwrap();
         assert_eq!((found.unwrap().seq, version), (1, first));
         let other_salt = FeedKey::of(&signing, b"other");
-        let (none, fallback) = resolve(dht.clone(), &other_salt, Some(second), CancellationToken::new())
-            .await
-            .unwrap();
+        let (none, fallback) = resolve(
+            dht.clone(),
+            &other_salt,
+            Some(second),
+            PATIENCE,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             (none, fallback),
             (None, second),
