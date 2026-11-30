@@ -4808,12 +4808,8 @@ mod test {
             category: Some("Films".to_string()),
             tags: ["new", "to watch"].map(String::from).into(),
         };
-        let path = std::fs::read_dir(dir.join("resume"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        let torrent = crate::parse_torrent(&std::fs::read(&torrent_file).unwrap()).unwrap();
+        let path = dir.join("resume").join(ResumeData::file_name(&torrent.info_hash));
         labels_saved(&path, &labels);
         assert_eq!(session.labels(id), Some(labels.clone()));
 
