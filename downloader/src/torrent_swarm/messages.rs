@@ -188,7 +188,7 @@ impl TorrentSwarm {
         }
         peer.request_rejected();
         let addr = peer.remote_addr;
-        match self.in_flight.rejected(addr, req) {
+        match self.in_flight.rejected(addr, req, self.tuning.requests.max_rejects) {
             Rejected::Retry => tracing::debug!("{addr} rejected {req:?}, asking again later"),
             Rejected::GiveUp => {
                 tracing::debug!("{addr} rejected {req:?} too often, giving up piece {} there", req.index);

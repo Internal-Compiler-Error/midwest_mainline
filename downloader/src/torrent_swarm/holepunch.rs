@@ -104,7 +104,7 @@ impl TorrentSwarm {
 
 #[cfg(test)]
 mod test {
-    use super::super::connect::MAX_PENDING_DIALS;
+    const MAX_PENDING_DIALS: usize = 1024;
     use super::super::test_support::*;
     use super::*;
 

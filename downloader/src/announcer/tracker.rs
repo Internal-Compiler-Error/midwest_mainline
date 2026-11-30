@@ -12,20 +12,6 @@ use tokio::time::{Instant, sleep_until};
 use tracing::{Instrument, debug, info, warn};
 use url::Url;
 
-/// Peers asked of a tracker per announce. Left out, some trackers (Ubuntu's among them) hand
-/// out a single peer. libtorrent asks for 200; this is ten times that, and a tracker
-/// gives what it will: the scheduler finds the good peers among many, so the more known the
-/// better. 2000 compact IPv6 peers are 36 kB, well inside `TRACKER_RESPONSE_MAX` and one
-/// UDP datagram.
-pub(super) const NUMWANT: u32 = 2000;
-
-/// The least time between scrapes of one tracker for one torrent; they only run when an
-/// announce left the swarm's counts unsaid, and the completed count changes slowly.
-pub(super) const SCRAPE_INTERVAL: Duration = Duration::from_secs(30 * 60);
-
-/// How long the courtesy event=stopped may take on the way out.
-const STOPPED_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// What a successful announce brings back.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Announced {
@@ -189,7 +175,8 @@ pub(super) async fn run(mut tracker: Tracker, mut client: Client) {
     }
     // best effort: we're on our way out regardless
     if announced_once && !tracker.gave_up && client.connected() && tracker.announcer.goodbye.wanted() {
-        let _ = tokio::time::timeout(STOPPED_TIMEOUT, client.announce(&tracker, AnnounceEvent::Stopped)).await;
+        let patience = tracker.announcer.identity.tuning().trackers.stopped_timeout;
+        let _ = tokio::time::timeout(patience, client.announce(&tracker, AnnounceEvent::Stopped)).await;
     }
 }
 
@@ -307,7 +294,8 @@ impl Tracker {
     fn wants_scrape(&self) -> bool {
         let swarm = self.announced_counts;
         let missing = swarm.downloaded.is_none() || swarm.seeders.is_none();
-        self.failures == 0 && missing && self.last_scrape.is_none_or(|at| at.elapsed() >= SCRAPE_INTERVAL)
+        let interval = self.announcer.identity.tuning().trackers.scrape_interval;
+        self.failures == 0 && missing && self.last_scrape.is_none_or(|at| at.elapsed() >= interval)
     }
 
     fn record_scrape(&mut self, scraped: anyhow::Result<SwarmCounts>) {
@@ -627,7 +615,7 @@ mod test {
     }
 
     /// A tracker whose announces never say how many have completed (every UDP tracker) is
-    /// scraped again every SCRAPE_INTERVAL, not just once: the count a scrape filled in must not
+    /// scraped again every scrape interval, not just once: the count a scrape filled in must not
     /// pass for the announce having said it.
     #[tokio::test]
     async fn scrapes_again_while_announces_leave_counts_out() {
@@ -651,7 +639,7 @@ mod test {
             downloaded: Some(50),
         }));
         assert!(!tracker.wants_scrape(), "just scraped");
-        tracker.last_scrape = Instant::now().checked_sub(SCRAPE_INTERVAL);
+        tracker.last_scrape = Instant::now().checked_sub(Trackers::default().scrape_interval);
         tracker.settle(AnnounceEvent::Regular, Ok(announced())).await;
         assert!(tracker.wants_scrape(), "the completed count would go stale");
         tracker.settle(AnnounceEvent::Regular, Err(anyhow!("down"))).await;

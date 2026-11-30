@@ -12,7 +12,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::{TorrentSwarm, in_flight::InFlight};
 
@@ -55,9 +55,6 @@ pub(super) struct Picker {
     #[cfg(test)]
     pub(super) passes: usize,
 }
-
-/// The least time between two passes of `schedule` that `schedule_soon` asks for.
-const MIN_PASS_GAP: Duration = Duration::from_millis(50);
 
 impl Picker {
     /// With `missing` of a torrent's `pieces` still to get.
@@ -128,13 +125,13 @@ impl TorrentSwarm {
         }
     }
 
-    /// `schedule` now, or once MIN_PASS_GAP has passed since the last one: for what a peer
+    /// `schedule` now, or once `requests.pass_gap` of the tuning has passed since the last one: for what a peer
     /// can repeat at will, like flipping its choke.
     pub(super) fn schedule_soon(&mut self) {
         if self.picker.pass_due.is_some() {
             return;
         }
-        let due = self.picker.last_pass + MIN_PASS_GAP;
+        let due = self.picker.last_pass + self.tuning.requests.pass_gap;
         if due <= Instant::now() {
             self.schedule();
         } else {

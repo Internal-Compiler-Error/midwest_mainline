@@ -4,7 +4,6 @@
 //! 32), both DHTs are looked up at once and their peers merged. Now and then a lookup also
 //! collects BEP 33's scrape filters, for an estimate of the swarm's size.
 
-use super::tracker::SCRAPE_INTERVAL;
 use super::{Announcer, Row, SwarmCounts, TrackerState};
 use crate::dht::{DhtHandle, DhtWatch};
 use crate::events::{Event as BusEvent, PeerSource};
@@ -38,7 +37,8 @@ pub(super) async fn announce(announcer: Announcer, dht: DhtWatch, row: Row) {
 
     loop {
         let started = Instant::now();
-        let scrape = last_scrape.is_none_or(|at: Instant| at.elapsed() >= SCRAPE_INTERVAL / 2);
+        let scrape_interval = identity.tuning().trackers.scrape_interval;
+        let scrape = last_scrape.is_none_or(|at: Instant| at.elapsed() >= scrape_interval / 2);
         if scrape {
             last_scrape = Some(started);
         }

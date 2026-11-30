@@ -31,7 +31,8 @@ impl TorrentSwarm {
                 .binary_search_by_key(&addr, |p| p.remote_addr)
                 .is_ok_and(|i| peers[i].v2 && torrent.pieces_of_file(file).any(|piece| peers[i].they_have(piece)))
         };
-        let requests = self.layers.assign(torrent, &addrs, has, Instant::now());
+        let patience = self.tuning.requests.layer_timeout;
+        let requests = self.layers.assign(torrent, &addrs, has, Instant::now(), patience);
         for (addr, req) in requests {
             if let Some(idx) = self.peer_index(addr)
                 && self.peers[idx].send(BtMessage::HashRequest(req)).is_err()

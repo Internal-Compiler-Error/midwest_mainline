@@ -118,7 +118,7 @@ impl BtClient {
                 peer: id.serving.port(),
                 dht: id.dht.then(|| id.dht_port()),
             };
-            portmap::start(ports, shutdown.clone(), events.clone())
+            portmap::start(ports, shutdown.clone(), events.clone(), id.tuning().port_mapping)
         } else {
             portmap::none()
         };

@@ -8,6 +8,7 @@
 //! else in the client knows whether a mapping exists.
 
 use crate::events::{Event, EventBus};
+use crate::tuning::PortMapping as Tuning;
 use crab_nat::{GatewayAddress, InternetProtocol, PortMapping, PortMappingOptions};
 use igd_next::aio::tokio::{Tokio, search_gateway};
 use igd_next::{AddPortError, PortMappingProtocol};
@@ -19,17 +20,12 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-/// asked of the gateway; it may grant less, and renewals follow what it granted
-const LEASE: Duration = Duration::from_secs(2 * 3600);
 /// UPnP's lease of 0: the mapping stands until it's removed or the router restarts. Some
 /// gateways (IGD v1 ones especially) take nothing else, answering error 725.
 const PERMANENT: Duration = Duration::ZERO;
 /// floor on a granted lease when scheduling renewals: a gateway granting 0 or 1 seconds
 /// would otherwise have us renewing in a busy loop
 const MIN_LEASE: Duration = Duration::from_secs(120);
-/// how often to look again when there was no gateway to map on
-const RETRY: Duration = Duration::from_secs(10 * 60);
-const UPNP_SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
 const DESCRIPTION: &str = "downloader";
 
 /// Where the mapping stands, for a status line.
@@ -44,7 +40,7 @@ pub enum MappingState {
         /// what a UPnP gateway says it is; NAT-PMP doesn't say
         external_ip: Option<IpAddr>,
     },
-    /// no gateway, or one that refuses; tried again every `RETRY`
+    /// no gateway, or one that refuses; tried again every `port_mapping.retry` of the tuning
     Unavailable,
 }
 
@@ -101,8 +97,9 @@ impl std::fmt::Display for Protocol {
     }
 }
 
-/// Keeps the mappings up on the current runtime until `shutdown`, then removes them.
-pub(crate) fn start(ports: Ports, shutdown: CancellationToken, bus: EventBus) -> MappingWatch {
+/// Keeps the mappings up on the current runtime until `shutdown`, then removes them. The
+/// lease asked for and the waits are `tuning`'s for as long as that is.
+pub(crate) fn start(ports: Ports, shutdown: CancellationToken, bus: EventBus, tuning: Tuning) -> MappingWatch {
     // port 0 means the OS picked one, which nobody outside can be told about; tests use it
     if ports.peer == 0 {
         return none();
@@ -117,7 +114,7 @@ pub(crate) fn start(ports: Ports, shutdown: CancellationToken, bus: EventBus) ->
             state(MappingState::Searching);
             let mapper = match gateway() {
                 Some((gateway, local_ip)) => {
-                    let mapper = Mapper::open(gateway, local_ip, ports).await;
+                    let mapper = Mapper::open(gateway, local_ip, ports, &tuning).await;
                     if mapper.is_none() {
                         info!("no port mapping: the gateway at {gateway} answers neither NAT-PMP nor UPnP");
                     }
@@ -133,13 +130,13 @@ pub(crate) fn start(ports: Ports, shutdown: CancellationToken, bus: EventBus) ->
                     state(MappingState::Mapped {
                         external_ip: mapper.external_ip().await,
                     });
-                    let stopped = mapper.keep_alive(&shutdown).await;
+                    let stopped = mapper.keep_alive(&shutdown, tuning.lease).await;
                     mapper.close().await;
                     stopped
                 }
                 None => {
                     state(MappingState::Unavailable);
-                    stopped_waiting(RETRY, &shutdown).await
+                    stopped_waiting(tuning.retry, &shutdown).await
                 }
             };
             if stopped {
@@ -187,14 +184,14 @@ enum Mapper {
 }
 
 impl Mapper {
-    async fn open(gateway_ip: IpAddr, local_ip: IpAddr, ports: Ports) -> Option<Mapper> {
-        if let Some(mapper) = Self::open_pmp(gateway_ip, local_ip, ports).await {
+    async fn open(gateway_ip: IpAddr, local_ip: IpAddr, ports: Ports, tuning: &Tuning) -> Option<Mapper> {
+        if let Some(mapper) = Self::open_pmp(gateway_ip, local_ip, ports, tuning.lease).await {
             return Some(mapper);
         }
-        Self::open_upnp(local_ip, ports).await
+        Self::open_upnp(local_ip, ports, tuning).await
     }
 
-    async fn open_pmp(gateway_ip: IpAddr, local_ip: IpAddr, ports: Ports) -> Option<Mapper> {
+    async fn open_pmp(gateway_ip: IpAddr, local_ip: IpAddr, ports: Ports, lease: Duration) -> Option<Mapper> {
         let gateway = match gateway_ip {
             IpAddr::V4(ip) => GatewayAddress::IpV4(ip),
             IpAddr::V6(ip) => GatewayAddress::IpV6(ip, None),
@@ -203,7 +200,7 @@ impl Mapper {
         for (protocol, port) in ports.wanted() {
             let options = PortMappingOptions {
                 external_port: NonZeroU16::new(port),
-                lifetime_seconds: Some(LEASE.as_secs() as u32),
+                lifetime_seconds: Some(lease.as_secs() as u32),
                 timeout_config: None,
             };
             let Some(internal_port) = NonZeroU16::new(port) else {
@@ -235,12 +232,12 @@ impl Mapper {
         Some(Mapper::Pmp(mappings))
     }
 
-    async fn open_upnp(local_ip: IpAddr, ports: Ports) -> Option<Mapper> {
+    async fn open_upnp(local_ip: IpAddr, ports: Ports, tuning: &Tuning) -> Option<Mapper> {
         let options = igd_next::SearchOptions {
             // from the LAN address, so the discovery multicast leaves on that link and not
             // through whatever holds the default route (a VPN tunnel, say)
             bind_addr: SocketAddr::new(local_ip, 0),
-            timeout: Some(UPNP_SEARCH_TIMEOUT),
+            timeout: Some(tuning.search_timeout),
             ..Default::default()
         };
         let gateway = match search_gateway(options).await {
@@ -254,7 +251,7 @@ impl Mapper {
             gateway,
             local_ip,
             ports,
-            lease: LEASE,
+            lease: tuning.lease,
         };
         if !mapper.add_upnp().await {
             return None;
@@ -320,17 +317,18 @@ impl Mapper {
     }
 
     /// Renews at half the lease until shutdown (true) or until no renewal takes (false).
-    async fn keep_alive(&mut self, shutdown: &CancellationToken) -> bool {
+    /// `asked` is the lease that was asked for, gone by where none is known to be granted.
+    async fn keep_alive(&mut self, shutdown: &CancellationToken, asked: Duration) -> bool {
         loop {
             let lease = match self {
                 Mapper::Pmp(mappings) => mappings
                     .iter()
                     .map(|m| Duration::from_secs(m.lifetime() as u64))
                     .min()
-                    .unwrap_or(LEASE),
+                    .unwrap_or(asked),
                 // a permanent mapping is still added again now and then: a router that
                 // restarted has forgotten it
-                Mapper::Upnp { lease, .. } if *lease == PERMANENT => LEASE,
+                Mapper::Upnp { lease, .. } if *lease == PERMANENT => asked,
                 Mapper::Upnp { lease, .. } => *lease,
             };
             if stopped_waiting(lease.max(MIN_LEASE) / 2, shutdown).await {
@@ -379,6 +377,8 @@ impl Mapper {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    const LEASE: Duration = Duration::from_secs(2 * 3600);
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

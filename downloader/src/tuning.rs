@@ -302,6 +302,15 @@ tunables! {
         /// Peers that may hold the same piece at once among the last pieces in flight. With
         /// two racers that are both slow the final seconds drag.
         endgame_last_racers: Count = 4.0, 1.0 => 16.0, Live;
+        /// Rejects of one piece's requests after which a peer gives the piece up: the first few
+        /// are usually a full request queue, not a refusal.
+        max_rejects: Count = 3.0, 1.0 => 255.0, Live;
+        /// BEP 52: a peer that hasn't sent a whole layer of piece hashes by then loses it to
+        /// another.
+        layer_timeout: Secs = 30.0, 1.0 => 10.0 * MINUTE, Live;
+        /// The least time between two passes over who is asked for what, for the passes a
+        /// peer can set off at will, like flipping its choke.
+        pass_gap: Secs = 0.05, 0.001 => 5.0, Live;
     }
 
     /// Who gets upload.
@@ -318,6 +327,9 @@ tunables! {
         /// (BEP 10) and enforced, since each one is a disk read and a block of memory until
         /// it's sent.
         queued_requests: Count = 500.0, 1.0 => 10_000.0, NewConnections;
+        /// BEP 52: hash requests answered from data on disk at once, a torrent; more are
+        /// rejected.
+        hash_reads: Count = 4.0, 0.0 => 1024.0, Live;
     }
 
     /// Connections to peers: how many are opened at once, and how long each step may take.
@@ -329,6 +341,10 @@ tunables! {
         /// Inbound connections in their opening exchange at once (an MSE handshake costs a
         /// 768-bit modular exponentiation); past this, new ones are closed straight away.
         inbound_handshakes: Count = 256.0, 1.0 => 65_536.0, Live;
+        /// Dials queued or under way, a torrent, past which more addresses are passed over: a
+        /// peer can gossip or introduce addresses as fast as it can send, and each one
+        /// waiting for a `half_open` place is a task.
+        pending_dials: Count = 1024.0, 1.0 => 1_000_000.0, Live;
         /// How long to wait for a peer's TCP connection to come up. Most addresses a tracker
         /// hands out are behind NAT or gone, and the system's own patience (over a minute)
         /// would hold a dial slot that long for each of them.
@@ -437,6 +453,16 @@ tunables! {
         /// Tries of a UDP tracker request before the announce counts as failed and `retry`
         /// takes over. The BEP goes on to nine, over an hour.
         udp_attempts: Count = 3.0, 1.0 => 9.0, Live;
+        /// Peers asked of a tracker in one announce. libtorrent asks for 200; a tracker gives
+        /// what it will, and the more peers are known the better the good ones are found.
+        numwant: Count = 2000.0, 1.0 => 10_000.0, Live;
+        /// The least time between scrapes of one tracker for one torrent; they only run when
+        /// an announce left the swarm's counts unsaid.
+        scrape_interval: Secs = 30.0 * MINUTE, MINUTE => DAY, Live;
+        /// How long the courtesy `stopped` announce may take on the way out.
+        stopped_timeout: Secs = 5.0, 0.0 => MINUTE, Live;
+        /// How long looking up a UDP tracker's name may take.
+        dns_timeout: Secs = 15.0, 1.0 => 2.0 * MINUTE, Live;
     }
 
     /// BEP 19: HTTP mirrors of a torrent's files.
@@ -462,6 +488,60 @@ tunables! {
         read_timeout: Secs = 30.0, 1.0 => 10.0 * MINUTE, NextStart;
     }
 
+    /// BEP 9: fetching a magnet's metadata from peers.
+    metadata: Metadata {
+        /// Largest metadata fetched. An info dict is mostly piece hashes, and 8 MiB is about
+        /// 400k pieces, more than torrent makers produce; a peer claiming more is lying or
+        /// broken.
+        max_size: Bytes = 8.0 * MIB, 64.0 * KIB => GIB, NewTorrents;
+        /// How long a single peer gets to complete the whole exchange once connected, before
+        /// another peer gets to try.
+        peer_timeout: Secs = 30.0, 1.0 => 10.0 * MINUTE, NewTorrents;
+        /// How long a fetch keeps going with no new peer turning up.
+        idle_timeout: Secs = 2.0 * MINUTE, 5.0 => DAY, NewTorrents;
+        /// The most a fetch may take in total, however many fresh addresses keep arriving.
+        overall_timeout: Secs = 10.0 * MINUTE, 10.0 => 7.0 * DAY, NewTorrents;
+        /// Peers the metadata is asked of at once. Any one can serve all of it; what this
+        /// absorbs is that most addresses a tracker hands out are unreachable.
+        concurrent_fetches: Count = 32.0, 1.0 => 1024.0, NewTorrents;
+        /// The most peers a fetch keeps track of. It needs one that answers, and one
+        /// tracker's answer alone may name hundreds of thousands.
+        max_peers: Count = 10_000.0, 1.0 => 1_000_000.0, NewTorrents;
+    }
+
+    /// BEP 46: torrents that follow a key in the DHT for updates.
+    feeds: Feeds {
+        /// Between polls of a key whose item was found.
+        poll: Secs = HOUR, MINUTE => 30.0 * DAY, NewTorrents;
+        /// The first retry after a poll that found nothing; doubled each time, up to `poll`.
+        retry: Secs = 5.0 * MINUTE, 10.0 => DAY, NewTorrents;
+        /// How long adding a magnet that only names a key keeps looking for its item before
+        /// giving up.
+        resolve_patience: Secs = 10.0 * MINUTE, 10.0 => DAY, NewTorrents;
+    }
+
+    /// Asking the router to forward our ports.
+    port_mapping: PortMapping {
+        /// How long a mapping is asked for; the router may grant less, and renewals follow
+        /// what it granted.
+        lease: Secs = 2.0 * HOUR, 2.0 * MINUTE => 7.0 * DAY, NextStart;
+        /// How often to look again when there was no router to map on.
+        retry: Secs = 10.0 * MINUTE, 10.0 => DAY, NextStart;
+        /// How long the search for a UPnP router may take.
+        search_timeout: Secs = 5.0, 1.0 => MINUTE, NextStart;
+    }
+
+    /// Keeping what was downloaded across pauses and restarts.
+    saving: Saving {
+        /// How long shutting down waits for the torrents' last resume files to be written.
+        shutdown_saves: Secs = 10.0, 0.0 => 10.0 * MINUTE, Live;
+        /// How long shutting down then waits for the trackers to be told we're leaving.
+        shutdown_goodbyes: Secs = 2.0, 0.0 => MINUTE, Live;
+        /// How soon a paused torrent's resume file is written again after a write that
+        /// failed.
+        resave: Secs = 30.0, 1.0 => HOUR, Live;
+    }
+
     @ordered {
         requests.min_window <= requests.max_window;
         connections.keepalive <= connections.peer_timeout;
@@ -469,6 +549,7 @@ tunables! {
         discovery.dht_retry <= discovery.dht_announce_interval;
         trackers.retry <= trackers.retry_max;
         trackers.interval_min <= trackers.interval_max;
+        feeds.retry <= feeds.poll;
         web_seeds.backoff <= web_seeds.backoff_max;
     }
 }

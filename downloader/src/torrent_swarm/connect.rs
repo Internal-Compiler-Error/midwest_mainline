@@ -13,12 +13,6 @@ use tracing::info;
 
 use super::{ConnectedPeer, SwarmEvent, TorrentSwarm, canonical};
 
-/// Dials queued or under way per swarm, past which more addresses are passed over: a peer can
-/// gossip (PEX) or introduce (holepunch) addresses as fast as it can send, and each one waiting
-/// for a `HALF_OPEN` slot is a task and an entry in `dialing`. Far more than can be dialled at
-/// once anyway.
-pub(super) const MAX_PENDING_DIALS: usize = 1024;
-
 impl TorrentSwarm {
     /// Our address as peers see it, for BEP 40: the agreed public IP and our listening port.
     pub(super) fn our_address(&self) -> Option<SocketAddr> {
@@ -257,9 +251,11 @@ impl TorrentSwarm {
         }
     }
 
-    /// Whether another dial fits under the connection cap and `MAX_PENDING_DIALS`.
+    /// Whether another dial fits under the connection cap and `connections.pending_dials` of
+    /// the tuning.
     pub(super) fn room_to_dial(&self, cap: usize) -> bool {
-        self.peers.len() + self.directory.dialing.len() < cap && self.directory.dialing.len() < MAX_PENDING_DIALS
+        self.peers.len() + self.directory.dialing.len() < cap
+            && self.directory.dialing.len() < self.tuning.connections.pending_dials
     }
 
     /// Not connected or being dialled, not banned or backing off, and with a port: trackers

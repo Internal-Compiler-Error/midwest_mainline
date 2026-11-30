@@ -2,8 +2,7 @@
 //! 24's `external ip`) and BEP 48 scrapes.
 
 use super::tracker::{
-    AnnounceEvent, Announced, NUMWANT, Progress, Refusal, RetryIn, Tracker, announce_interval, asked_min_interval,
-    preview,
+    AnnounceEvent, Announced, Progress, Refusal, RetryIn, Tracker, announce_interval, asked_min_interval, preview,
 };
 use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::net::{Http, Net};
@@ -38,6 +37,7 @@ impl AnnounceEvent {
 /// One announce: the peers, and the interval until the next.
 pub(super) async fn announce(tracker: &Tracker, event: AnnounceEvent) -> anyhow::Result<Announced> {
     let identity = &tracker.announcer.identity;
+    let tuning = identity.tuning().trackers;
     let url = announce_url(
         &tracker.url,
         &tracker.announcer.info_hash,
@@ -46,9 +46,9 @@ pub(super) async fn announce(tracker: &Tracker, event: AnnounceEvent) -> anyhow:
         tracker_key(),
         tracker.progress(),
         event,
+        tuning.numwant,
     )?;
     debug!("Announcing to {url}");
-    let tuning = identity.tuning().trackers;
     let (status, body) = get(url, "the announce", &identity.net, &tuning).await?;
     debug!("Tracker [{}] responded {status}: {}", tracker.url, preview(&body));
 
@@ -132,7 +132,9 @@ pub(crate) fn percent_encode(bytes: &[u8]) -> String {
 }
 
 /// The URL of one announce. Private trackers' announce URLs carry a passkey in their own
-/// query, which our parameters join rather than replace.
+/// query, which our parameters join rather than replace. `numwant` is how many peers are asked
+/// for: left out, some trackers (Ubuntu's among them) hand out a single one.
+#[allow(clippy::too_many_arguments)]
 fn announce_url(
     tracker: &Url,
     info_hash: &InfoHash,
@@ -141,6 +143,7 @@ fn announce_url(
     key: u32,
     progress: Progress,
     event: AnnounceEvent,
+    numwant: usize,
 ) -> anyhow::Result<Url> {
     let mut base = tracker.clone();
     base.set_fragment(None);
@@ -155,7 +158,7 @@ fn announce_url(
         left,
     } = progress;
     let url = format!(
-        "{base}{separator}info_hash={}&peer_id={}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&compact=1&numwant={NUMWANT}&key={key:08X}{}",
+        "{base}{separator}info_hash={}&peer_id={}&port={port}&uploaded={uploaded}&downloaded={downloaded}&left={left}&compact=1&numwant={numwant}&key={key:08X}{}",
         percent_encode(&info_hash.0),
         percent_encode(peer_id),
         event.http_str().map(|e| format!("&event={e}")).unwrap_or_default(),
@@ -329,6 +332,7 @@ mod test {
             0xc0ffee,
             progress,
             event,
+            2000,
         )
         .unwrap()
         .to_string()

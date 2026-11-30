@@ -2,7 +2,7 @@
 //! choking algorithm, ut_metadata pieces and BEP 52 hash requests.
 
 use crate::events::Event;
-use crate::layers::{self, Answer, MAX_HASH_READS};
+use crate::layers::{self, Answer};
 use crate::peer::parse_ut_metadata_request;
 use crate::protocol::{MAX_SERVED_BLOCK, METADATA_PIECE_SIZE};
 use crate::wire::{BlockRef, BtMessage, HashRequest, Hashes, Piece};
@@ -27,7 +27,7 @@ pub(super) struct Uploads {
     /// blocks read off disk that the upload limit didn't allow out yet, oldest first;
     /// housekeeping sends what the limit allows
     pub(super) held: VecDeque<(SocketAddr, Piece)>,
-    /// hash requests being answered from data on disk, at most `MAX_HASH_READS`
+    /// hash requests being answered from data on disk, at most `sharing.hash_reads` of the tuning
     pub(super) hash_reads: usize,
     pub(super) hash_trees: layers::HashTrees,
 }
@@ -65,7 +65,7 @@ impl TorrentSwarm {
             _ if !self.torrent.v2_consistent() => BtMessage::HashReject(req),
             Some(pieces) => {
                 let had = pieces.clone().all(|p| self.stat.verified[p as usize]);
-                if had && self.uploads.hash_reads < MAX_HASH_READS {
+                if had && self.uploads.hash_reads < self.tuning.sharing.hash_reads {
                     self.answer_from_data(self.peers[idx].remote_addr, req, pieces);
                     return;
                 }

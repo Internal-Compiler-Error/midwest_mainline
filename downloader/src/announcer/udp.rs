@@ -2,7 +2,7 @@
 //! every announce and scrape carries; requests are retransmitted on a doubling timeout.
 //! Announces carry the URL's path (BEP 41).
 
-use super::tracker::{AnnounceEvent, Announced, NUMWANT, Tracker, announce_interval, preview};
+use super::tracker::{AnnounceEvent, Announced, Tracker, announce_interval, preview};
 use super::{SwarmCounts, compact_peers, tracker_key};
 use crate::net::Net;
 use crate::protocol::UDP_CONNECTION_ID_TTL;
@@ -20,8 +20,6 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 /// Room for the largest UDP datagram, so a long peer list is never silently truncated.
 const MAX_DATAGRAM: usize = 64 * 1024;
-
-const DNS_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[repr(i32)]
 enum Action {
@@ -112,7 +110,7 @@ impl UdpClient {
             event: event.udp_code().into(),
             ip: 0.into(),
             key: tracker_key().into(),
-            num_want: (NUMWANT as i32).into(),
+            num_want: (tuning.numwant as i32).into(),
             port: tracker.announcer.identity.serving.port().into(),
         };
         let mut request = request.as_bytes().to_vec();
@@ -206,7 +204,7 @@ async fn open(url: &Url, net: &Net, tuning: &Trackers) -> anyhow::Result<(UdpSoc
     let mut addresses: Vec<SocketAddr> = match url.host().context("tracker URL has no host")? {
         Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
         Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-        Host::Domain(domain) => resolve(domain, lookup_host((domain, port)), DNS_TIMEOUT).await?,
+        Host::Domain(domain) => resolve(domain, lookup_host((domain, port)), tuning.dns_timeout).await?,
     };
     addresses.sort_by_key(SocketAddr::is_ipv6);
     addresses.dedup();

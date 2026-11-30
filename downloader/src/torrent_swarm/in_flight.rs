@@ -49,10 +49,6 @@ impl Claim {
     }
 }
 
-/// Rejects of one piece's requests after which a claimant gives the piece up: the first few
-/// are usually a full request queue, not a refusal.
-const MAX_REJECTS: u8 = 3;
-
 /// What becomes of a claim when its claimant rejects one of its requests.
 #[derive(Debug, PartialEq)]
 pub(super) enum Rejected {
@@ -224,13 +220,15 @@ impl InFlight {
         retries + ahead.iter().filter(|r| r.is_none()).count()
     }
 
-    /// `claimant` rejected its request for the block at `begin`.
-    fn rejected(&mut self, claimant: SocketAddr, begin: u32) -> Rejected {
+    /// `claimant` rejected its request for the block at `begin`. After `most` rejects of this
+    /// piece's requests it gives the piece up: the first few are usually a full request queue,
+    /// not a refusal.
+    fn rejected(&mut self, claimant: SocketAddr, begin: u32, most: usize) -> Rejected {
         let Some(claim) = self.claims.get_mut(&claimant) else {
             return Rejected::GiveUp;
         };
-        claim.rejects += 1;
-        if claim.rejects >= MAX_REJECTS {
+        claim.rejects = claim.rejects.saturating_add(1);
+        if claim.rejects as usize >= most {
             return Rejected::GiveUp;
         }
         let block = begin as usize / BLOCK_SIZE;
@@ -482,12 +480,12 @@ impl InFlightPieces {
 
     /// `claimant` rejected `request`: the block is asked for again later, unless it has
     /// rejected this piece too often, when the claim should be released.
-    pub(super) fn rejected(&mut self, claimant: SocketAddr, request: BlockRef) -> Rejected {
+    pub(super) fn rejected(&mut self, claimant: SocketAddr, request: BlockRef, most: usize) -> Rejected {
         let Some(f) = self.pieces.get_mut(&request.index) else {
             return Rejected::GiveUp;
         };
         let was = f.unrequested_blocks(claimant);
-        let rejected = f.rejected(claimant, request.begin);
+        let rejected = f.rejected(claimant, request.begin, most);
         if let Some(holding) = self.holdings.get_mut(&claimant) {
             holding.unrequested += f.unrequested_blocks(claimant) - was;
         }
@@ -687,7 +685,7 @@ mod test {
                     }
                     2 => {
                         if let Some(&(from, req)) = asked.choose(&mut rng) {
-                            pieces.rejected(from, req);
+                            pieces.rejected(from, req, 3);
                         }
                     }
                     3 => {
