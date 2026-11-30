@@ -345,7 +345,18 @@ impl TorrentSwarm {
             .collect();
         interested.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.total_cmp(&a.2)));
 
-        let room = self.shared.unsent.load(Ordering::Relaxed) < self.tuning.memory.unsent_total / 2;
+        let unsent = self.shared.unsent.load(Ordering::Relaxed);
+        let room = unsent < self.tuning.memory.unsent_total / 2;
+        // `RUST_LOG=downloader::choke=debug` shows how the slot count follows the upload
+        tracing::debug!(
+            target: "downloader::choke",
+            "{} interested, {} of them unchoked took {} KiB/s, {} slots were allowed, {} KiB wait to be sent",
+            interested.len(),
+            taken.unchoked,
+            taken.rate as usize / 1024,
+            self.uploads.slots,
+            unsent / 1024
+        );
         let slots = next_slots(self.uploads.slots, taken, interested.len(), room, &self.tuning.sharing);
         self.uploads.slots = slots;
         let mut to_unchoke: Vec<SocketAddr> = interested.iter().take(slots).map(|p| p.0).collect();
