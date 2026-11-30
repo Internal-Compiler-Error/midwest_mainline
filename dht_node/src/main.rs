@@ -227,19 +227,25 @@ async fn bootstrap_nodes(configured: Option<String>) -> Vec<SocketAddr> {
         .collect()
 }
 
-/// Resolves on SIGINT or SIGTERM
-async fn stop_signal() {
+/// Resolves on SIGINT or SIGTERM. The signals are listened for from the call, not from the
+/// first poll: until something listens, a SIGTERM ends the process where it stands.
+fn stop_signal() -> impl Future<Output = ()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate()).expect("SIGTERM can be listened for");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
+        let mut int = signal(SignalKind::interrupt()).expect("SIGINT can be listened for");
+        async move {
+            tokio::select! {
+                _ = int.recv() => {}
+                _ = term.recv() => {}
+            }
         }
     }
     #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
+    async {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// IPv6-only, so it can share the port number with the IPv4 socket
@@ -356,8 +362,9 @@ async fn main() -> anyhow::Result<()> {
     // a stop saves what the routing tables learnt in their last second, which a kill loses
     tokio::spawn({
         let nodes = nodes.clone();
+        let stop = stop_signal();
         async move {
-            stop_signal().await;
+            stop.await;
             info!("stopping");
             let _ = tokio::task::spawn_blocking(move || nodes.iter().for_each(|node| node.flush())).await;
             info!("routing tables saved");
