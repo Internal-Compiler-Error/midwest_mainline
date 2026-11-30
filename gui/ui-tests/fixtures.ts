@@ -90,7 +90,7 @@ export function peer(addr: string, over: Partial<Peer> = {}): Peer {
     interested_us: false,
     interested_them: true,
     encrypted: true,
-    utp: false,
+    transport: 'tcp',
     ...over,
   }
 }

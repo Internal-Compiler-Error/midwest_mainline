@@ -17,7 +17,7 @@ use crate::events::{Event, EventBus, Events};
 use crate::feed::{Feed, FeedKey, Found};
 use crate::labels::{Category, CategoryInfo, Labels};
 use crate::net::{InterfaceStatus, Net};
-use crate::peer::PeerSnapshot;
+use crate::peer::{PeerSnapshot, PeerTransport};
 use crate::portmap::MappingState;
 use crate::resume::{
     Modes, ResumeData, ResumeInputs, ResumeSummary, keep_saving, list_resume_files, scan_resume_files,
@@ -315,6 +315,8 @@ pub struct PeerInfo {
     pub interested_us: bool,
     pub interested_them: bool,
     pub encrypted: bool,
+    pub transport: PeerTransport,
+    /// `transport` is uTP: what said so before `transport` did, kept for clients that read it
     pub utp: bool,
 }
 
@@ -3045,7 +3047,8 @@ impl Entry {
                     interested_us: p.interested_us,
                     interested_them: p.interested_them,
                     encrypted: p.encrypted,
-                    utp: p.utp,
+                    transport: p.transport,
+                    utp: p.transport == PeerTransport::Utp,
                 }
             })
             .collect()

@@ -88,6 +88,12 @@ Progress is `info_hash`, `name`, `root`, `files` (each `path`, `size`, `selected
 `feed`. `peers` and `trackers` are empty while paused. Files with `pad` true are BEP 47 padding:
 they are never on disk; leave them out of what you show, but keep them in `selected` lists.
 
+Each of `peers` is `addr`, `client`, `progress` (the share of the torrent it has, 0 to 1),
+`downloaded`, `uploaded`, `download_bps`, `upload_bps`, `choked_us`, `choked_them`,
+`interested_us`, `interested_them`, `encrypted` and `transport`: `tcp`, `utp`, or `http` for a
+web seed, whose `addr` is its URL. `utp` is true when `transport` is `utp`, for clients written
+before there was a `transport`.
+
 Every torrent, whatever its `kind`, also has `category` (a name, or null) and `tags` (names,
 in order, each once): see [Categories and tags](#categories-and-tags).
 

@@ -151,7 +151,7 @@ describe('the peer table', () => {
   it('puts each flag in a place of its own down the table, and says what it means', async () => {
     const peers = [
       peer('1.1.1.1:1001'), // downloading from it, encrypted
-      peer('2.2.2.2:2002', { interested_them: false, interested_us: true, choked_them: false, utp: true }), // it from us, encrypted, uTP
+      peer('2.2.2.2:2002', { interested_them: false, interested_us: true, choked_them: false }), // it from us, encrypted
       peer('3.3.3.3:3003', { choked_us: true, encrypted: false }), // we would, and it won't let us
     ]
     await open(state({ torrents: [downloading(1, 'a.iso', { peers })] }))
@@ -165,12 +165,28 @@ describe('the peer table', () => {
         }
       })
     }, PANEL)
-    expect(flags.map((f) => f.places.map(([letter]) => letter).join(','))).toEqual(['D,,E,', ',U,E,T', 'd,,,'])
+    expect(flags.map((f) => f.places.map(([letter]) => letter).join(','))).toEqual(['D,,E', ',U,E', 'd,,'])
     // the same flag is at the same place in every row
-    for (let place = 0; place < 4; place++) expect(new Set(flags.map((f) => f.places[place][1])).size).toBe(1)
+    for (let place = 0; place < 3; place++) expect(new Set(flags.map((f) => f.places[place][1])).size).toBe(1)
     expect(flags[0].places[0][2]).toBe("D: we're downloading from it")
     expect(flags[2].places[0][2]).toContain("it isn't letting us")
-    expect(flags[1].all).toEqual(["U: it's downloading from us", 'E: the connection is encrypted', 'T: connected over uTP rather than TCP'])
+    expect(flags[1].all).toEqual(["U: it's downloading from us", 'E: the connection is encrypted'])
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
+  it('says what carries each connection', async () => {
+    const peers = [peer('1.1.1.1:1001'), peer('2.2.2.2:2002', { transport: 'utp' }), peer('https://seed.example.org/a.iso', { transport: 'http' })]
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers })] }))
+    await $$(ADDRESSES)[0].waitForDisplayed()
+    const said = await browser.execute((panel) => {
+      const at = [...document.querySelectorAll(`${panel} thead th`)].findIndex((th) => th.textContent?.trim() === 'Connection')
+      return [...document.querySelectorAll(`${panel} tbody tr`)].map((row) => row.children[at].textContent?.trim())
+    }, PANEL)
+    expect(said).toEqual(['TCP', 'uTP', 'HTTP'])
+    for (const size of SIZES) {
+      await viewport(size)
+      expect(await layoutProblems(PANEL)).toEqual([])
+    }
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
@@ -185,8 +201,8 @@ describe('the peer table', () => {
       .$('./ancestor::section')
       .$$('tbody tr')
       .map((row) => row.$$('td').map((cell) => cell.getText()))
-    expect(rows[0].slice(0, 3)).toEqual(['1.2.3.4:6881', 'qBittorrent 5.1.2', '42%'])
-    expect(rows[1]).toEqual(['5.6.7.8:51413', '', '', '', '', ''])
+    expect(rows[0].slice(0, 4)).toEqual(['1.2.3.4:6881', 'qBittorrent 5.1.2', 'TCP', '42%'])
+    expect(rows[1]).toEqual(['5.6.7.8:51413', '', '', '', '', '', ''])
     // no tabs: a paused torrent announces to nobody
     await expect($('[role="tablist"]')).not.toBeExisting()
 

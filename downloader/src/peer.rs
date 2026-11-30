@@ -348,6 +348,16 @@ pub(crate) struct Peer {
     pub peer_id: [u8; 20],
 }
 
+/// What carries a peer's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerTransport {
+    Tcp,
+    Utp,
+    /// a BEP 19 web seed, which is asked over HTTP or HTTPS
+    Http,
+}
+
 /// One peer as a front end shows it, taken by the swarm once a second.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerSnapshot {
@@ -366,7 +376,7 @@ pub struct PeerSnapshot {
     /// blocks requested from the peer and not yet delivered
     pub outstanding: usize,
     pub encrypted: bool,
-    pub utp: bool,
+    pub transport: PeerTransport,
     /// the URL, when this is a BEP 19 web seed rather than a peer (`addr` is then a stand-in)
     pub web_seed: Option<String>,
 }
@@ -387,7 +397,7 @@ impl PeerSnapshot {
             interested_them: false,
             outstanding: 0,
             encrypted: false,
-            utp: false,
+            transport: PeerTransport::Tcp,
             web_seed: None,
         }
     }
@@ -627,7 +637,11 @@ impl Peer {
             interested_them: self.interested_them,
             outstanding: self.requested.len(),
             encrypted: self.encrypted,
-            utp: self.utp,
+            transport: if self.utp {
+                PeerTransport::Utp
+            } else {
+                PeerTransport::Tcp
+            },
             web_seed: None,
         }
     }

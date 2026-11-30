@@ -2,7 +2,7 @@
   // The connected peers, in a sortable, resizable table (see DataTable). `stopped` is for the
   // peers a paused torrent had: the same table, faint, since nobody in it is connected now.
   import type { Peer } from './api'
-  import { peerFlagPlaces, peerFlags } from './api'
+  import { TRANSPORTS, peerFlagPlaces, peerFlags } from './api'
   import { countries } from './countries.svelte'
   import DataTable, { type Column } from './DataTable.svelte'
   import { humanBytes, percent } from './format'
@@ -20,6 +20,7 @@
     { key: 'addr', label: 'Address', width: 200, class: 'truncate font-mono select-text', value: (p) => p.addr },
     ...(countries.on ? [country] : []),
     { key: 'client', label: 'Client', width: 150, class: 'truncate', value: (p) => p.client },
+    { key: 'transport', label: 'Connection', width: 84, title: 'What carries the connection to each peer', value: (p) => TRANSPORTS[p.transport].name },
     { key: 'has', label: 'Has', width: 56, right: true, value: (p) => p.progress },
     { key: 'down', label: 'Down', width: 145, right: true, value: (p) => p.download_bps },
     { key: 'up', label: 'Up', width: 145, right: true, value: (p) => p.upload_bps },
@@ -68,6 +69,8 @@
       <span title={peer.client}>{peer.client}</span>
     {:else if stopped && !peer.client}
       <!-- one from an earlier run: its address is all that was kept -->
+    {:else if col.key === 'transport'}
+      <span title={TRANSPORTS[peer.transport].meaning}>{TRANSPORTS[peer.transport].name}</span>
     {:else if col.key === 'has'}
       <Num value={peer.progress * 100} format={percent} />
     {:else if col.key === 'down'}

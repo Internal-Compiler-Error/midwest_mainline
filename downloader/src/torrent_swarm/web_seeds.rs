@@ -32,7 +32,7 @@ impl TorrentSwarm {
                 interested_them: true,
                 outstanding: w.outstanding_blocks(piece_size),
                 encrypted: w.url.starts_with("https:"),
-                utp: false,
+                transport: crate::peer::PeerTransport::Http,
                 web_seed: Some(w.url.clone()),
             })
     }

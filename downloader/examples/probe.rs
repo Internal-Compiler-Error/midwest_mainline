@@ -32,7 +32,7 @@ fn main() {
                 if peer.downloaded > before {
                     active += 1;
                 }
-                if peer.utp {
+                if peer.transport == downloader::PeerTransport::Utp {
                     utp_n += 1;
                     utp_bps += peer.download_bps;
                     best_utp = best_utp.max(peer.download_bps);

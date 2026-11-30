@@ -131,17 +131,24 @@ export interface Peer {
   interested_us: boolean
   interested_them: boolean
   encrypted: boolean
-  utp: boolean
+  /** what carries the connection; `http` is a web seed */
+  transport: 'tcp' | 'utp' | 'http'
 }
 
+/** What a peer's `transport` is called. */
+export const TRANSPORTS = {
+  tcp: { name: 'TCP', meaning: 'Connected over TCP' },
+  utp: { name: 'uTP', meaning: 'Connected over uTP, which runs on UDP and gives way to other traffic' },
+  http: { name: 'HTTP', meaning: 'A web seed: a server that is asked for the files over HTTP' },
+} as const
+
 /** The usual client shorthand: `D`/`d` we download from it (`d`: want to, but choked),
- * `U`/`u` it downloads from us (`u`: wants to, but we choke it), `E` encrypted, `T` uTP. */
+ * `U`/`u` it downloads from us (`u`: wants to, but we choke it), `E` encrypted. */
 export function peerFlags(p: Peer): string {
   let flags = ''
   if (p.interested_them) flags += p.choked_us ? 'd' : 'D'
   if (p.interested_us) flags += p.choked_them ? 'u' : 'U'
   if (p.encrypted) flags += 'E'
-  if (p.utp) flags += 'T'
   return flags
 }
 
@@ -163,7 +170,6 @@ export function peerFlagPlaces(p: Peer): { letter: string; meaning: string }[] {
         ? place('u', "u: it would download from us, but we aren't letting it (we're choking it)")
         : place('U', "U: it's downloading from us"),
     p.encrypted ? place('E', 'E: the connection is encrypted') : none,
-    p.utp ? place('T', 'T: connected over uTP rather than TCP') : none,
   ]
 }
 
