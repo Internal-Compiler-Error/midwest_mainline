@@ -18,7 +18,8 @@
   import MiddleTruncate from './MiddleTruncate.svelte'
   import { MODES, THEMES, theme } from './theme.svelte'
   import ThemePicker from './ThemePicker.svelte'
-  import type { ClientId, ClientIds, NetworkInterface, Proxy, Settings, ShellSettings, Status } from './api'
+  import Tuning from './Tuning.svelte'
+  import type { ClientId, ClientIds, NetworkInterface, Proxy, Settings, ShellSettings, Status, Tunable } from './api'
 
   type Obfuscation = Settings['encryption']
   const OUTGOING: Record<Obfuscation['outgoing'], string> = {
@@ -92,6 +93,7 @@
   const usesMse = $derived(!!draft && (draft.encryption.outgoing !== 'plaintext' || draft.encryption.incoming !== 'plaintext'))
   const warnings = $derived(draft ? consequences(draft.encryption) : [])
   let clients = $state<ClientIds | null>(null)
+  let tunables = $state<Tunable[]>([])
   // which identity the fields amount to: this app's own, a client copied exactly, or neither
   const identity = $derived.by(() => {
     const client = draft?.client
@@ -164,6 +166,7 @@
       notice = ''
       api.interfaces().then((found) => (interfaces = found))
       api.clientIds().then((known) => (clients = known))
+      api.tunables().then((described) => (tunables = described))
       api.shellSettings().then((s) => (shell = s))
       api.settings().then((s) => {
         draft = s
@@ -685,6 +688,11 @@
             {/if}
           </span>
         </div>
+
+        <!-- last, and shut until asked for: eighty-odd figures most people never need -->
+        {#if tunables.length}
+          <Tuning bind:tuning={draft.tuning} described={tunables} />
+        {/if}
       </div>
       {#if error}<p class="text-destructive">{error}</p>{/if}
       {#if notice}<p class="text-muted-foreground">{notice}</p>{/if}

@@ -349,7 +349,26 @@ export interface Settings {
   blocked_addresses: string[]
   /** the categories with something said about them, by name; changed with `defineCategory` and `removeCategory` */
   categories: Record<string, { dir: string | null }>
+  /** how much memory, how many connections, how long to wait: by group, then by name, each
+   * described by one of `tunables()` */
+  tuning: Record<string, Record<string, number>>
 }
+
+/** One value under the settings' `tuning`, at `tuning[group][name]`. The figures are in
+ * `unit`: a count or bytes as a whole number, seconds with a fraction if need be. */
+export interface Tunable {
+  group: string
+  name: string
+  about: string
+  unit: 'count' | 'bytes' | 'secs'
+  default: number
+  min: number
+  max: number
+  /** when a change is felt: by what's running, by connections or torrents begun after it, or
+   * after a restart */
+  applies: 'live' | 'new_connections' | 'new_torrents' | 'next_start'
+}
+export const tunables = () => invoke<Tunable[]>('tunables')
 
 /** A proxy to send traffic through. With `peers` on, whatever would reveal our own address is off:
  * the DHT, uTP, inbound connections, port mapping and local discovery. */
