@@ -214,7 +214,9 @@
 
 <!-- How much of a row is here, after its size where every row's lines up: the figure over a
      bar of its own that fills behind it, so a column of them reads at a glance. Rounded down:
-     100% is every byte. -->
+     100% is every byte. The bar moves to a new share on the curve everything settles on
+     (see motion.ts), which never passes where it's going: a bar mustn't say more is here
+     than is, even for a moment. -->
 {#snippet had(name: string, indexes: number[])}
   {#if progress}
     {@const share = done(indexes)}
@@ -227,7 +229,7 @@
       aria-valuenow={Math.floor(share * 100)}
       data-had
     >
-      <span class={['absolute inset-y-0 left-0', share === 1 ? 'bg-success/25' : 'bg-primary/25']} style="width: {(share * 100).toFixed(1)}%"></span>
+      <span class={['absolute inset-y-0 left-0 transition-[width] duration-[280ms] ease-settle motion-reduce:transition-none', share === 1 ? 'bg-success/25' : 'bg-primary/25']} style="width: {(share * 100).toFixed(1)}%"></span>
       <span class={['relative px-1', share === 1 ? 'text-foreground' : 'text-muted-foreground']}>{Math.floor(share * 100)}%</span>
     </span>
   {/if}
