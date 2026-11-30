@@ -169,16 +169,25 @@ first, and prints the seed's choking rounds, then the machine's state every 5 s:
 R=$PWD/target/local-swarm; mkdir -p $R/seed-data $R/seed-download
 echo "{\"listen_port\": 51001, \"download_dir\": \"$R/seed-download\"}" > $R/seed-data/settings.json
 DOWNLOADER_DATA_DIR=$R/seed-data timeout -s INT 240 target/release/downloader "$ARCH" $R/seed-download
-# <tag> <leechers> <seed upload limit, bytes/s, 0 for none> <leecher download limit> <seconds>
-.claude/skills/run-midwest-mainline/local-swarm.sh narrow 40 262144 0 150
-# 04:44:57 80 interested, 19 of them unchoked took 264 KiB/s, 19 slots were allowed, 1344 KiB wait to be sent
+# <tag> <leechers> <seed upload limit, bytes/s, 0 for none> <leecher download limit> <seconds> [leecher peer limit]
+.claude/skills/run-midwest-mainline/local-swarm.sh narrow 40 262144 0 130 1
+# 05:11:17 40 interested, 19 of them unchoked took 251 KiB/s, 19 slots were allowed, 6336 KiB wait to be sent
+.claude/skills/run-midwest-mainline/local-swarm.sh wide 40 0 524288 70 1     # every leecher at 512 KiB/s within a minute
+SEED_TUNING='{"sharing": {"slot_rate": 65536}}' .claude/skills/run-midwest-mainline/local-swarm.sh slow 40 0 20480 100 1
 ```
 
-Each run keeps its leechers' files in `target/local-swarm/swarm-<tag>` (1 to 3 GB for 40
-leechers over two minutes); use a new tag for a fresh start and delete the old ones. A limit
-under 16 KiB/s passes nothing (see `downloader/notes.md`). Everything is under `target/` and
-the monitor syncs its file, because the machine once froze during such a run and `/tmp` came
-back empty; it didn't freeze again in four runs after.
+Give the leechers a peer limit of 1: without it they find each other through the seed's PEX
+and trade, each ends up with two connections to the seed, and what they take of it swings
+too much to read. `SEED_TUNING` is the seed's `tuning` setting. A limit under 16 KiB/s passes
+nothing (see `downloader/notes.md`).
+
+A run keeps its leechers' files in `target/local-swarm/swarm-<tag>` (58 MB to 1 GB for the
+runs above) and wants a tag that isn't there yet. Forty whole copies of the ISO are 60 GB,
+and a run with no limit on either side once filled the disk, so the script doesn't start one
+that could write more than `MAX_GB` (8) and stops every downloader when less than
+`MIN_FREE_GB` (15) is free. Delete the `swarm-*` folders when done. Everything is under
+`target/` and the monitor syncs its file, because the machine once froze during such a run
+and `/tmp` came back empty; it hasn't frozen in the runs since.
 
 **Logs of a GUI the user is running**: start the GUI with
 `DOWNLOADER_LOG_ADDR=127.0.0.1:9999` and run `driver.sh logs` to tail its console from a
