@@ -789,6 +789,10 @@ mod test {
         assert!(!to.join("data").exists(), "the partial copy is gone");
         assert_eq!(std::fs::read(from.join("data/f0.bin")).unwrap(), original);
 
+        if !crate::test_support::file_modes_bind_us() {
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
         let unreadable = from.join("data/f1.bin");
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
