@@ -200,8 +200,9 @@ impl Control {
         self.session().define_category(name, dir)
     }
 
-    /// See `Session::remove_category`.
-    pub fn remove_category(&self, name: &str) -> anyhow::Result<()> {
+    /// See `Session::remove_category`: the future is done once no torrent is in the
+    /// category. The session isn't held while it's waited on.
+    pub fn remove_category(&self, name: &str) -> anyhow::Result<impl Future<Output = ()> + Send + 'static + use<>> {
         self.session().remove_category(name)
     }
 

@@ -186,10 +186,13 @@ fn define_category(app: State<App>, name: String, dir: Option<String>) -> Result
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Deletes a category; the torrents in it are in none afterwards, their files where they were.
+/// Deletes a category; the torrents in it are in none by the time this answers, their files
+/// where they were. The session's lock is let go before the wait.
 #[tauri::command(async)]
-fn remove_category(app: State<App>, name: String) -> Result<(), String> {
-    app.control.remove_category(&name).map_err(|e| format!("{e:#}"))
+async fn remove_category(app: State<'_, App>, name: String) -> Result<(), String> {
+    let removed = app.control.remove_category(&name).map_err(|e| format!("{e:#}"))?;
+    removed.await;
+    Ok(())
 }
 
 #[tauri::command(async)]
