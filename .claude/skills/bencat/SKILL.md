@@ -145,4 +145,6 @@ bencat -r .peers some.resume | xxd -c 6     # one peer a line: 4 bytes of addres
 bencat -r .verified some.resume | xxd -b | head
 ```
 
-`settings.json` and `gui.json` in the data directory are JSON, not bencode: those are for `jq`.
+`settings.json` and `gui.json` are JSON, not bencode: those are for `jq`. They are in the
+config directory (`~/.config/baikor` on Linux), or in `$DOWNLOADER_DATA_DIR` when that is set;
+`docs/api.md` has the table of what is where.

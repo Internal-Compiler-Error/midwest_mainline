@@ -54,7 +54,7 @@ pub use events::{Event, EventBus, Events, PeerSource, Stamped};
 pub use labels::{Category, CategoryInfo, Labels};
 pub use logs::LogBuffer;
 pub use magnet::{MagnetLink, is_magnet_uri, parse_magnet};
-pub use paths::{data_dir, default_download_dir};
+pub use paths::{Dirs, default_download_dir};
 pub use peer::PeerTransport;
 pub use portmap::MappingState;
 pub use resume::{ResumeData, ResumeSummary, list_resume_files};

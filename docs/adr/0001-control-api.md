@@ -35,7 +35,7 @@ Errors are a status code and `{"error": "..."}`. The JSON of a torrent is `Torre
 serialisation, so the API shows what the app shows and grows with it.
 
 **A bearer token on every request.** `Authorization: Bearer <token>`. The token is
-`$DOWNLOADER_API_TOKEN` if set, else `<data dir>/api-token`, which the first run fills with 32
+`$DOWNLOADER_API_TOKEN` if set, else `api-token` in the state directory, which the first run fills with 32
 random bytes in hex and makes readable by its owner only. A given token has to be at least 16
 printable characters. The check runs before routing and before the body is read, on every
 path, unknown ones included; the given and expected tokens are compared as SHA-256 digests

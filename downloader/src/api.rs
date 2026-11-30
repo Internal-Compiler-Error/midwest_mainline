@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
-/// Where the generated token is kept, in the data directory.
+/// Where the generated token is kept, in the state directory (`Dirs::state`).
 pub const TOKEN_FILE: &str = "api-token";
 /// A token given in the environment takes the place of the file's.
 pub const TOKEN_VAR: &str = "DOWNLOADER_API_TOKEN";
@@ -52,19 +52,19 @@ impl Token {
         })
     }
 
-    /// `$DOWNLOADER_API_TOKEN`, else the one in `<data dir>/api-token`, made there (readable by
+    /// `$DOWNLOADER_API_TOKEN`, else the one in `<state dir>/api-token`, made there (readable by
     /// this user alone) the first time.
-    pub fn load_or_create(data_dir: &std::path::Path) -> anyhow::Result<Self> {
+    pub fn load_or_create(state_dir: &std::path::Path) -> anyhow::Result<Self> {
         if let Ok(secret) = std::env::var(TOKEN_VAR) {
             return Self::new(secret, format!("${TOKEN_VAR}"));
         }
-        let path = data_dir.join(TOKEN_FILE);
+        let path = state_dir.join(TOKEN_FILE);
         let origin = path.display().to_string();
         match std::fs::read_to_string(&path) {
             Ok(text) => Self::new(text.trim(), origin).with_context(|| format!("in {}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let secret = hex::encode(rand::random::<[u8; 32]>());
-                std::fs::create_dir_all(data_dir)?;
+                std::fs::create_dir_all(state_dir)?;
                 let mut options = std::fs::OpenOptions::new();
                 options.write(true).create_new(true);
                 #[cfg(unix)]

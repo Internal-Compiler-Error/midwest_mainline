@@ -25,8 +25,8 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn load(data_dir: &Path) -> Self {
-        let path = data_dir.join("gui.json");
+    pub fn load(config_dir: &Path) -> Self {
+        let path = config_dir.join("gui.json");
         let settings = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
                 tracing::error!("{}: {e}; closing the window hides it", path.display());
