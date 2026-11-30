@@ -262,6 +262,9 @@ tunables! {
         /// holds the download back instead of the blocks piling up. A piece in flight costs no
         /// memory of its own, its blocks being written as they come.
         unwritten: Bytes = 128.0 * MIB, MIB => 64.0 * GIB, Live;
+        /// How much may wait in memory to be written across every torrent. Past it no torrent
+        /// hands out a new piece, whatever room its own `unwritten` has left.
+        unwritten_total: Bytes = GIB, MIB => 1024.0 * GIB, Live;
         /// Blocks of a piece that have arrived and wait in memory to be written together:
         /// enough that a fast peer's piece goes to disk in a few writes rather than one per
         /// block, few enough that what waits is small beside what's on the wire.

@@ -6,7 +6,6 @@ use crate::layers::Received;
 use crate::wire::{BtMessage, Hashes, Piece};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tracing::{info, warn};
 
@@ -92,7 +91,7 @@ impl TorrentSwarm {
         };
         let stored = self.in_flight.store(from, &block).expect("in flight");
         if matches!(stored, Stored::Added { .. }) {
-            self.disk.unwritten.fetch_add(block.data.len(), Ordering::Relaxed);
+            self.disk.unwritten.add(block.data.len());
         }
         match stored {
             Stored::Padding => {}
@@ -246,7 +245,7 @@ impl TorrentSwarm {
             for (piece, mut f) in self.in_flight.take_all() {
                 // what it held in memory goes with it
                 let dropped: usize = f.take_unwritten().iter().map(Run::len).sum();
-                self.disk.unwritten.fetch_sub(dropped, Ordering::Relaxed);
+                self.disk.unwritten.sub(dropped);
                 for addr in f.claimants() {
                     if let Some(idx) = self.peer_index(addr) {
                         self.peers[idx].forget_piece(piece);

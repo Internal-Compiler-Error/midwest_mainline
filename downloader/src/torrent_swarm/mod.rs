@@ -241,6 +241,8 @@ pub(crate) struct Shared {
     pub settings: SettingsWatch,
     pub limiter: Arc<RateLimiter>,
     pub external: ExternalAddress,
+    /// bytes waiting in memory to be written, of every torrent of the client
+    pub unwritten: Arc<AtomicUsize>,
     /// the client's: its announcers say goodbye when this goes, not only when the swarm does
     pub shutdown: CancellationToken,
 }
@@ -452,7 +454,7 @@ impl TorrentSwarm {
         let disk = disk::Disk {
             storage: storage.clone(),
             events: events_tx.clone(),
-            unwritten: Arc::new(AtomicUsize::new(0)),
+            unwritten: Arc::new(disk::Unwritten::new(shared.unwritten.clone())),
         };
         let swarm = TorrentSwarm {
             peers: vec![],
@@ -712,7 +714,7 @@ impl TorrentSwarm {
             "{} pieces in flight, {} being checked, {} KiB waiting to be written",
             self.in_flight.len(),
             self.hashing.len(),
-            self.disk.unwritten.load(std::sync::atomic::Ordering::Relaxed) / 1024
+            self.disk.unwritten.own() / 1024
         );
         self.drop_blocked_peers();
         self.time_out_peers();

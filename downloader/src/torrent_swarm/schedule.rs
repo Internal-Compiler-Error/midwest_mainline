@@ -11,7 +11,6 @@ use rand::seq::IndexedRandom;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::{TorrentSwarm, in_flight::InFlight};
@@ -203,7 +202,9 @@ impl TorrentSwarm {
         loop {
             let mut assigned = false;
             for &(source, _) in &order {
-                if self.disk.unwritten.load(Ordering::Relaxed) >= self.tuning.memory.unwritten {
+                let memory = &self.tuning.memory;
+                if self.disk.unwritten.own() >= memory.unwritten || self.disk.unwritten.all() >= memory.unwritten_total
+                {
                     return;
                 }
                 let idx = match source {
@@ -499,7 +500,7 @@ mod test {
         swarm.picker.exploring.insert(swarm.peers[0].remote_addr);
 
         let waiting = 2 * swarm.tuning.memory.unwritten;
-        swarm.disk.unwritten.store(waiting, Ordering::Relaxed);
+        swarm.disk.unwritten.add(waiting);
         assert!(swarm.retune().is_none(), "nothing was changed yet");
         swarm.assign_pieces(None);
         assert_eq!(swarm.in_flight.len(), 0);
@@ -522,17 +523,34 @@ mod test {
         swarm.peers[0].choked_us = false;
         swarm.picker.exploring.insert(swarm.peers[0].remote_addr);
 
-        swarm
-            .disk
-            .unwritten
-            .store(swarm.tuning.memory.unwritten, Ordering::Relaxed);
+        swarm.disk.unwritten.add(swarm.tuning.memory.unwritten);
         swarm.assign_pieces(None);
         assert_eq!(swarm.in_flight.len(), 0);
 
-        swarm
-            .disk
-            .unwritten
-            .store(swarm.tuning.memory.unwritten - 1, Ordering::Relaxed);
+        swarm.disk.unwritten.sub(1);
+        swarm.assign_pieces(None);
+        assert!(swarm.in_flight.len() > 0);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// What every torrent of the client has waiting counts too: one torrent's backlog holds
+    /// the others back, and its going away gives the room back.
+    #[tokio::test]
+    async fn nothing_is_handed_out_while_the_client_has_too_much_waiting() {
+        let (mut swarm, _handle, path) = swarm("held-back-by-others");
+        let (connected, _theirs) = fake_connection("10.0.0.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.on_peer_message(0, BtMessage::HaveAll(crate::wire::HaveAll));
+        swarm.peers[0].choked_us = false;
+        swarm.picker.exploring.insert(swarm.peers[0].remote_addr);
+
+        let another = super::super::disk::Unwritten::new(swarm.shared.unwritten.clone());
+        another.add(swarm.tuning.memory.unwritten_total);
+        swarm.assign_pieces(None);
+        assert_eq!(swarm.in_flight.len(), 0);
+        assert_eq!(swarm.disk.unwritten.own(), 0, "none of it is this torrent's");
+
+        drop(another);
         swarm.assign_pieces(None);
         assert!(swarm.in_flight.len() > 0);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
