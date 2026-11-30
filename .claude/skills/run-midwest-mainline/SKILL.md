@@ -1,10 +1,10 @@
 ---
 name: run-midwest-mainline
-description: Build, run, test, and drive this workspace's subsystems - the `downloader` CLI, the Tauri GUI, the DHT node (`dht_node`, standalone or as a long-term index), and OpenTelemetry traces in Jaeger. Use when asked to start or run the downloader, the GUI, or the DHT node, run their tests, build them, take a screenshot of the GUI, watch logs or traces, profile or measure throughput, query or announce to the DHT, or check a download against a real swarm.
+description: Build, run, test, and drive this workspace's subsystems - the `downloader` CLI, the Tauri GUI (Baikor, the `baikor` crate), the DHT node (`dht_node`, standalone or as a long-term index), and OpenTelemetry traces in Jaeger. Use when asked to start or run the downloader, the GUI, or the DHT node, run their tests, build them, take a screenshot of the GUI, watch logs or traces, profile or measure throughput, query or announce to the DHT, or check a download against a real swarm.
 ---
 
-A Rust workspace: `downloader/` (the BitTorrent library plus a CLI), `gui/` (a Tauri 2 +
-Svelte 5 desktop app over the same library), `dht/` (the `midwest_mainline` DHT crate they
+A Rust workspace: `downloader/` (the BitTorrent library plus a CLI), `gui/` (Baikor, a Tauri 2 +
+Svelte 5 desktop app over the same library; its crate and binary are `baikor`), `dht/` (the `midwest_mainline` DHT crate they
 use), and `dht_node/` (a standalone DHT node with a JSON-RPC front, optionally a
 long-term index of announced peers). Drive all of it with
 `.claude/skills/run-midwest-mainline/driver.sh`, which runs each binary against a scratch
@@ -234,8 +234,8 @@ binary) and no DHT, so they run offline.
   loads `build.devUrl` (http://localhost:5173) from `gui/src-tauri/tauri.conf.json`, not the
   embedded bundle. The driver starts `pnpm dev` when nothing listens there and stops it
   afterwards. Vite binds `[::1]` only, so probe it as `localhost`, not `127.0.0.1`.
-- **The window server calls the app `baikor`**, the binary name, not the product
-  name `downloader` in the title bar. `windowid.swift` looks it up by that owner name to
+- **The window server calls the app `baikor`**, the binary name in lower case, not the
+  product name `Baikor` in the title bar. `windowid.swift` looks it up by that owner name to
   feed `screencapture -l`, which captures just the window and needs no accessibility
   permission (Screen Recording permission for the terminal is enough).
 - **Port 6881 is usually busy** because the user keeps a GUI open. Both binaries then log

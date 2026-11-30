@@ -1,7 +1,7 @@
 # midwest_mainline
 
 A BitTorrent client in async Rust, built around its own DHT: the library that started the
-repo, the client that grew on top of it, and a desktop app for the client.
+repo, the client that grew on top of it, and Baikor, a desktop app for the client.
 
 | Directory | Crate | What it is |
 |---|---|---|
@@ -27,6 +27,9 @@ each night (or on demand, from the Actions tab) and replaces the
   packages are `baikor` (the app, and the default), `downloader` and `dht_node`. It pins a
   hash of the front end's packages; when `gui/pnpm-lock.yaml` changes, the build fails and
   prints the hash to put in `flake.nix`.
+
+`baikor` on crates.io is version 0.0.0, which only holds the name and contains no client, so
+`cargo install baikor` does not install the app yet.
 
 The app's version is `workspace.package.version` in the root `Cargo.toml`; a nightly appends
 `-nightly.<date>`.
