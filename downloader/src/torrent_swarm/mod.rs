@@ -554,7 +554,12 @@ impl TorrentSwarm {
         let mut housekeeping_ticker = interval(Duration::from_secs(1));
         let mut keepalive_ticker = interval(self.tuning.connections.keepalive);
         keepalive_ticker.tick().await; // the first tick fires immediately; skip it
-        let mut choking_ticker = interval(self.tuning.sharing.choking_round);
+        // A round ranks peers by what they took since the one before, so the first comes a
+        // full round after the start, with that long to measure. Until then a peer that asks
+        // gets a free slot as it asks (`unchoke_if_slot_free`).
+        let round = self.tuning.sharing.choking_round;
+        let mut choking_ticker = tokio::time::interval_at(tokio::time::Instant::now() + round, round);
+        self.uploads.measured = Some(Instant::now());
         let mut choking_round: u64 = 0;
         let mut pex_ticker = interval(self.tuning.discovery.pex_interval);
         let mut tex_ticker = interval(self.tuning.discovery.tex_interval);
