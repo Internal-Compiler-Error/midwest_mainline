@@ -159,6 +159,27 @@ DOWNLOADER_DATA_DIR=/tmp/midwest-mainline-run/data timeout -s INT 60 target/rele
 process mid-run (release builds keep line tables): `sample $(pgrep -x downloader) 6 -file
 /tmp/midwest-mainline-run/sample.txt`, then read the "Sort by top of stack" section.
 
+**Uploading to many leechers** - a public swarm doesn't exercise it (the ISO swarms are all
+seeds, and nobody outside reaches us), so `local-swarm.sh` runs our seed and N release
+leechers on loopback that know only the seed (magnet `x.pe`, DHT off). The seed's upload
+limit stands in for the line. It needs the Arch ISO complete under `target/local-swarm`
+first, and prints the seed's choking rounds, then the machine's state every 5 s:
+
+```bash
+R=$PWD/target/local-swarm; mkdir -p $R/seed-data $R/seed-download
+echo "{\"listen_port\": 51001, \"download_dir\": \"$R/seed-download\"}" > $R/seed-data/settings.json
+DOWNLOADER_DATA_DIR=$R/seed-data timeout -s INT 240 target/release/downloader "$ARCH" $R/seed-download
+# <tag> <leechers> <seed upload limit, bytes/s, 0 for none> <leecher download limit> <seconds>
+.claude/skills/run-midwest-mainline/local-swarm.sh narrow 40 262144 0 150
+# 04:44:57 80 interested, 19 of them unchoked took 264 KiB/s, 19 slots were allowed, 1344 KiB wait to be sent
+```
+
+Each run keeps its leechers' files in `target/local-swarm/swarm-<tag>` (1 to 3 GB for 40
+leechers over two minutes); use a new tag for a fresh start and delete the old ones. A limit
+under 16 KiB/s passes nothing (see `downloader/notes.md`). Everything is under `target/` and
+the monitor syncs its file, because the machine once froze during such a run and `/tmp` came
+back empty; it didn't freeze again in four runs after.
+
 **Logs of a GUI the user is running**: start the GUI with
 `DOWNLOADER_LOG_ADDR=127.0.0.1:9999` and run `driver.sh logs` to tail its console from a
 terminal.
