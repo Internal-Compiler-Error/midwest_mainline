@@ -268,10 +268,10 @@ pub(crate) enum SwarmEvent {
     SuperSeed(bool),
     /// a socket finished its handshake and is ours to own
     PeerConnected(ConnectedPeer),
-    /// a block a peer asked for has been read off disk (or couldn't be), see `serve_request`
-    BlockRead {
+    /// the blocks a peer asked for have been read off disk (or couldn't be), see `read_for`
+    BlocksRead {
         to: SocketAddr,
-        block: Result<Piece, BlockRef>,
+        blocks: Vec<Result<Piece, BlockRef>>,
     },
     /// A completed piece, all written, was read back and hashed (see `disk`).
     PieceDone {
@@ -641,7 +641,7 @@ impl TorrentSwarm {
             SwarmEvent::EdgesFirst(on) => self.set_edges_first(on),
             SwarmEvent::SuperSeed(on) => self.set_super_seed(on),
             SwarmEvent::PeerConnected(connected) => self.add_peer(connected),
-            SwarmEvent::BlockRead { to, block } => self.send_block(to, block),
+            SwarmEvent::BlocksRead { to, blocks } => self.send_blocks(to, blocks),
             SwarmEvent::PieceDone {
                 piece,
                 senders,

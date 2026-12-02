@@ -5,10 +5,11 @@ use crate::events::Event;
 use crate::layers::{self, Answer};
 use crate::peer::parse_ut_metadata_request;
 use crate::protocol::{MAX_SERVED_BLOCK, METADATA_PIECE_SIZE};
+use crate::storage::TorrentStorage;
 use crate::tuning::Sharing;
 use crate::wire::{BlockRef, BtMessage, HashRequest, Hashes, Piece};
 use rand::seq::IndexedRandom;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -24,12 +25,62 @@ pub(super) fn max_upload_backlog(queued_limit: usize) -> usize {
     queued_limit * crate::protocol::BLOCK_SIZE
 }
 
+/// The blocks `requests` are for, in their order. Requests that follow one another in the
+/// torrent (a peer asks for a piece's blocks in order, and for the next piece after it) are
+/// one read, however many they are, and their blocks are parts of what it read: a call to the
+/// system and an allocation a run, where a read a block was most of what an upload cost.
+fn read_runs(storage: &TorrentStorage, requests: &[BlockRef]) -> Vec<anyhow::Result<Piece>> {
+    let mut blocks = Vec::with_capacity(requests.len());
+    let mut ranges = requests
+        .iter()
+        .map(|r| storage.block_range(r.index, r.begin, r.length))
+        .peekable();
+    while let Some(first) = ranges.next() {
+        let mut run = match first {
+            Ok(range) => range,
+            Err(e) => {
+                blocks.push(Err(e));
+                continue;
+            }
+        };
+        let from = blocks.len();
+        let mut ends = vec![run.end];
+        while let Some(next) = ranges.next_if(|next| next.as_ref().is_ok_and(|next| next.start == run.end)) {
+            run.end = next.expect("checked").end;
+            ends.push(run.end);
+        }
+        match storage.read_range(run.clone()) {
+            Ok(data) => {
+                let data = bytes::Bytes::from(data);
+                let mut start = run.start;
+                for (request, end) in requests[from..].iter().zip(ends) {
+                    blocks.push(Ok(Piece {
+                        index: request.index,
+                        begin: request.begin,
+                        data: data.slice((start - run.start) as usize..(end - run.start) as usize),
+                    }));
+                    start = end;
+                }
+            }
+            Err(e) => {
+                let e = format!("{e:#}");
+                blocks.extend(ends.iter().map(|_| Err(anyhow::anyhow!("{e}"))));
+            }
+        }
+    }
+    blocks
+}
+
 /// What serving peers keeps besides each peer's own queue.
 #[derive(Default)]
 pub(super) struct Uploads {
     /// blocks read off disk that the upload limit didn't allow out yet, oldest first;
     /// housekeeping sends what the limit allows
     pub(super) held: VecDeque<(SocketAddr, Piece)>,
+    /// Requests accepted from each peer that aren't being read yet, in the order they came.
+    /// A peer in here has a read under way, which takes these when it's back: one read at a
+    /// time a peer, each of everything the peer asked for during the last.
+    pub(super) to_read: HashMap<SocketAddr, Vec<BlockRef>>,
     /// hash requests being answered from data on disk, at most `sharing.hash_reads` of the tuning
     pub(super) hash_reads: usize,
     pub(super) hash_trees: layers::HashTrees,
@@ -301,26 +352,35 @@ impl TorrentSwarm {
             tracing::debug!(parent: &peer.span, ?request, "serving an allowed fast piece to a choked peer");
             peer.spend_allowed_fast(&request);
         }
-        // The disk read happens off this loop, so a slow disk doesn't hold up every other
-        // peer; the block comes back as an event and is written to the socket then. Only
-        // the requested bytes are read, not the whole piece.
+        let to = peer.remote_addr;
+        match self.uploads.to_read.get_mut(&to) {
+            Some(waiting) => waiting.push(request),
+            None => self.read_for(to, vec![request]),
+        }
+    }
+
+    /// Reads `requests` for the peer at `to`, off this loop, so a slow disk doesn't hold up
+    /// every other peer; the blocks come back as one event and go to the socket then. Until
+    /// they do, what else the peer asks for waits (`Uploads::to_read`) and is the next read. A
+    /// peer keeps hundreds of requests with us and they come many to a packet, so a read is
+    /// mostly of many blocks, and blocks that follow one another are read as one (`read_runs`).
+    fn read_for(&mut self, to: SocketAddr, requests: Vec<BlockRef>) {
+        self.uploads.to_read.insert(to, vec![]);
         let storage = self.storage.clone();
         let events = self.events_tx.clone();
-        let to = peer.remote_addr;
         self.shared.disk.spawn(move || {
-            let block = storage
-                .read_block(request.index, request.begin, request.length)
-                .map(|data| Piece {
-                    index: request.index,
-                    begin: request.begin,
-                    data: data.into(),
+            let blocks = read_runs(&storage, &requests)
+                .into_iter()
+                .zip(&requests)
+                .map(|(block, &request)| {
+                    block.map_err(|e| {
+                        warn!("couldn't read {request:?} for {to}: {e:#}");
+                        request
+                    })
                 })
-                .map_err(|e| {
-                    warn!("couldn't read {request:?} for {to}: {e:#}");
-                    request
-                });
+                .collect();
             if let Some(events) = events.upgrade() {
-                let _ = events.blocking_send(SwarmEvent::BlockRead { to, block });
+                let _ = events.blocking_send(SwarmEvent::BlocksRead { to, blocks });
             }
         });
     }
@@ -369,9 +429,25 @@ impl TorrentSwarm {
         }
     }
 
+    /// A read for the peer at `to` is back: its blocks are sent, and what the peer asked for
+    /// meanwhile and still wants is read next.
+    pub(super) fn send_blocks(&mut self, to: SocketAddr, blocks: Vec<Result<Piece, BlockRef>>) {
+        for block in blocks {
+            self.send_block(to, block);
+        }
+        let mut waiting = self.uploads.to_read.remove(&to).unwrap_or_default();
+        let Some(idx) = self.peer_index(to) else {
+            return;
+        };
+        waiting.retain(|request| self.peers[idx].wants_upload(request));
+        if !waiting.is_empty() {
+            self.read_for(to, waiting);
+        }
+    }
+
     /// Second half of `serve_request`: the bytes are in hand (or the read failed, in which
     /// case the request is declined). The peer may have been choked or dropped meanwhile.
-    pub(super) fn send_block(&mut self, to: SocketAddr, block: Result<Piece, BlockRef>) {
+    fn send_block(&mut self, to: SocketAddr, block: Result<Piece, BlockRef>) {
         let Some(idx) = self.peer_index(to) else {
             return;
         };
@@ -490,7 +566,7 @@ impl TorrentSwarm {
 #[cfg(test)]
 mod test {
     use super::super::test_support::*;
-    use super::{Slots, max_upload_backlog};
+    use super::{Slots, max_upload_backlog, read_runs};
     use crate::tuning::Sharing;
     use std::net::SocketAddr;
 
@@ -649,6 +725,84 @@ mod test {
         };
         swarm.uploads.held.push_back((swarm.peers[0].remote_addr, held));
         assert_eq!(round(&mut swarm).len(), 4);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Blocks read together are each the bytes asked for, in the order asked: ones that follow
+    /// one another (into the next piece too) as one read, one after a gap as another, and a
+    /// request for what isn't there fails alone.
+    #[tokio::test]
+    async fn blocks_read_together_are_the_blocks_asked_for() {
+        let (swarm, _handle, path) = swarm_with("read-runs", true);
+        let at = |index: u32, begin: u32, length: u32| BlockRef { index, begin, length };
+        let requests = [
+            at(0, 0, 16_384),
+            at(0, 16_384, 16_384),
+            at(0, 32_768, 7_232),
+            at(1, 0, 16_384),
+            at(2, 16_384, 3_616),
+            at(2, 16_384, 5_000),
+            at(0, 100, 50),
+        ];
+        let blocks = read_runs(&swarm.storage, &requests);
+        assert_eq!(blocks.len(), requests.len());
+        for (request, block) in requests.iter().zip(&blocks) {
+            let start = request.index as usize * PIECE + request.begin as usize;
+            match block {
+                Ok(block) => {
+                    assert_eq!((block.index, block.begin), (request.index, request.begin));
+                    assert_eq!(block.data[..], content()[start..start + request.length as usize]);
+                }
+                Err(_) => assert_eq!(*request, at(2, 16_384, 5_000), "it runs past the end of the torrent"),
+            }
+        }
+        assert_eq!(blocks.iter().filter(|block| block.is_err()).count(), 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A peer's requests that come while a read for it is under way are the next read, all of
+    /// them, and every block the peer asked for is sent to it.
+    #[tokio::test]
+    async fn requests_that_come_during_a_read_are_read_together_next() {
+        let (mut swarm, _handle, path) = swarm_with("read-next", true);
+        let (connected, _wire) = fake_connection("10.0.1.1:6881", true).await;
+        swarm.add_peer(connected);
+        swarm.peers[0].choked_them = false;
+        let to = swarm.peers[0].remote_addr;
+        let requests: Vec<_> = (0..4u32)
+            .map(|n| BlockRef {
+                index: n / 2,
+                begin: n % 2 * 16_384,
+                length: 16_384,
+            })
+            .collect();
+        for &request in &requests {
+            swarm.serve_request(0, request);
+        }
+        assert_eq!(
+            swarm.uploads.to_read[&to],
+            requests[1..],
+            "the first is being read, the rest wait"
+        );
+
+        let mut read = vec![];
+        while read.len() < requests.len() {
+            let Some(SwarmEvent::BlocksRead { to, blocks }) = swarm.events_rx.recv().await else {
+                panic!("expected blocks");
+            };
+            read.push(blocks.len());
+            swarm.send_blocks(to, blocks);
+            if read.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(read, [1, 3]);
+        assert!(
+            !swarm.uploads.to_read.contains_key(&to),
+            "nothing waits and nothing is being read"
+        );
+        assert_eq!(swarm.peers[0].queued_uploads(), 0, "every block went to the peer");
+        assert_eq!(swarm.stat.uploaded, 4 * 16_384);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
