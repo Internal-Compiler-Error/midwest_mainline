@@ -248,8 +248,29 @@ impl TorrentStorage {
 
     /// The bytes of `range` of the torrent, which mustn't run past its end.
     pub fn read_range(&self, range: Range<u64>) -> anyhow::Result<Box<[u8]>> {
-        let mut buf = vec![0u8; (range.end - range.start) as usize];
-        self.read_into(range.start, &mut buf)?;
+        let mut buf = Vec::with_capacity((range.end - range.start) as usize);
+        for (file, within) in self.torrent.file_segments(range) {
+            let end = buf.len() + (within.end - within.start) as usize;
+            let Some(file) = self.files.get(&self.torrent, file)? else {
+                buf.resize(end, 0);
+                continue;
+            };
+            while buf.len() < end {
+                let at = within.end - (end - buf.len()) as u64;
+                match rustix::io::pread(&*file, rustix::buffer::spare_capacity(&mut buf), at) {
+                    Ok(0) => anyhow::bail!(
+                        "the file ends before {} bytes at {}",
+                        within.end - within.start,
+                        within.start
+                    ),
+                    Ok(_) => {}
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            // a file longer than the torrent has it gave more than was asked of it
+            buf.truncate(end);
+        }
         Ok(buf.into_boxed_slice())
     }
 
@@ -569,6 +590,25 @@ mod test {
         // the last piece is 2 bytes
         assert_eq!(&*storage.read_block(3, 0, 2).unwrap(), &[48, 49]);
         assert_eq!(&*storage.read_piece(3).unwrap(), &[48, 49]);
+    }
+
+    /// A file on disk that isn't the length the torrent has it: longer, a read takes none of
+    /// what's past its end as the next file's bytes; shorter, the read fails.
+    #[test]
+    fn reads_no_more_of_a_file_than_the_torrent_has_of_it() {
+        let storage = storage("lengths");
+        let first = storage.torrent.files[0].path.clone();
+        let mut longer = std::fs::read(&first).unwrap();
+        longer.extend([0xEE; 40]);
+        std::fs::write(&first, &longer).unwrap();
+        assert_eq!(
+            &*storage.read_block(0, 0, 16).unwrap(),
+            &(0..16).collect::<Vec<u8>>()[..]
+        );
+
+        std::fs::write(&first, &longer[..4]).unwrap();
+        assert!(storage.read_block(0, 0, 16).is_err());
+        assert_eq!(&*storage.read_block(1, 0, 4).unwrap(), &[16, 17, 18, 19]);
     }
 
     #[test]
