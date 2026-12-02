@@ -24,7 +24,7 @@
     <Table.Body>
       {#each entries as entry (entry.path)}
         <Table.Row>
-          <Table.Cell class="w-full max-w-0 truncate" title={entry.root}>{entry.name}</Table.Cell>
+          <Table.Cell class="w-full max-w-0" title={entry.root}><div class="truncate">{entry.name}</div></Table.Cell>
           <Table.Cell class="w-44 min-w-44">
             <ProgressBar fraction={fraction(entry.verified_pieces, entry.total_pieces)} />
           </Table.Cell>

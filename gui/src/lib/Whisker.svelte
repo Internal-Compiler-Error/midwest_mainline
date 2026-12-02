@@ -33,13 +33,13 @@
   {#if ranged}
     <span class="text-xs text-muted-foreground" data-end="soonest">{parts.soonest}</span>
     <span class="inline-flex items-center align-middle text-muted-foreground" data-reach="soonest">
-      {@render cap()}<span class="inline-block h-px bg-current" style="width: {before.toFixed(1)}px"></span>
+      {@render cap()}<span class="inline-block h-px w-(--reach) bg-current" style:--reach="{before.toFixed(1)}px"></span>
     </span>
   {/if}
   <span data-end="likely">{parts.likely}</span>
   {#if ranged}
     <span class="inline-flex items-center align-middle text-muted-foreground" data-reach="latest">
-      <span class="inline-block h-px bg-current" style="width: {after.toFixed(1)}px"></span>{#if parts.latest !== null}{@render cap()}{/if}
+      <span class="inline-block h-px w-(--reach) bg-current" style:--reach="{after.toFixed(1)}px"></span>{#if parts.latest !== null}{@render cap()}{/if}
     </span>
     {#if parts.latest !== null}<span class="text-xs text-muted-foreground" data-end="latest">{parts.latest}</span>{/if}
   {/if}

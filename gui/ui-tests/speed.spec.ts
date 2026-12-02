@@ -1,11 +1,12 @@
 // The speed figure in the details: a rate said steadily, with the minute's line beside it.
+import type { TorrentRow } from '../src/lib/api'
 import { open } from './backend'
 import { downloading, state } from './fixtures'
 
 const MIB = 1024 ** 2
 const set = (bps: number) =>
   browser.execute((bps) => {
-    ;(window as any).__backend.state.torrents[0].download_bps = bps
+    ;(window.__backend.state.torrents as Extract<TorrentRow, { kind: 'downloading' }>[])[0].download_bps = bps
   }, bps)
 /// the figure as it reads, once no digit is on its way in or out
 const said = () =>

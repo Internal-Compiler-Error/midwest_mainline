@@ -12,6 +12,7 @@ export const KEPT = 60
 
 export type Series = { seconds: number[]; sums: number[]; polls: number[] }
 
+// eslint-disable-next-line svelte/prefer-svelte-reactivity -- see below: what's drawn reads it through a count of its changes
 const all = new Map<string, Series>()
 
 /** Takes in what the rate named `key` is now. */

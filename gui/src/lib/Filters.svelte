@@ -28,6 +28,7 @@
   type Chip = { value: string; label: string; count: number }
 
   function counted(values: string[]): Map<string, number> {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- filled and handed back here, before anything can watch it
     const counts = new Map<string, number>()
     for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
     return counts

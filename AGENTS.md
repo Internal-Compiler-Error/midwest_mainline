@@ -18,7 +18,7 @@ What's implemented, in progress, and next (in order) is in `docs/beps.md`. Keep 
 
 ### GUI lint
 
-After a change under `gui/`, run `pnpm lint` there and fix every error. ESLint checks the code, and `@shadcn/lint` checks that classes and styles keep to the design system; the rules, and the reason for each one that departs from a default, are in `gui/eslint.config.js`. `gui/eslint-suppressions.json` lists the findings that were there when the linter was added. Do not add to it: fix the code, or change a rule for a reason that holds everywhere. When you fix a listed finding, run `pnpm exec eslint . --prune-suppressions`.
+After a change under `gui/`, run `pnpm lint` there and fix every error. ESLint checks the code, and `@shadcn/lint` checks that classes and styles keep to the design system. `gui/eslint.config.js` keeps every rule at its default, and there is no list of accepted findings, so fix the code and leave the rules alone. A look that a caller wants from a component in `gui/src/lib/components/ui` goes into that component as a size, a variant or an option. A value computed from data reaches a class through a CSS custom property (`style:--share="{x}%"` with `w-(--share)`). Where neither is possible, disable the rule on that line and give the reason.
 
 ## Branches and commit messages
 

@@ -30,6 +30,7 @@
   // Where the torrent is downloading (`progress`), each row says how much of it is here: a
   // file's own bytes, a folder's as the sum of what's under it. Where its files can be
   // renamed (`onrename`), a row's menu offers to, and asks for the name.
+  import { SvelteSet } from 'svelte/reactivity'
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
   import ChevronsDown from '@lucide/svelte/icons/chevrons-down'
   import ChevronsUp from '@lucide/svelte/icons/chevrons-up'
@@ -142,11 +143,9 @@
   }
 
   /// folders folded away, by path
-  let folded = $state(new Set<string>())
+  const folded = new SvelteSet<string>()
   function fold(folder: Folder) {
-    const next = new Set(folded)
-    if (!next.delete(folder.path)) next.add(folder.path)
-    folded = next
+    if (!folded.delete(folder.path)) folded.add(folder.path)
   }
 
   /// the share of some files that's here, of their bytes together; a file of no bytes is all here
@@ -276,7 +275,7 @@
       aria-valuenow={Math.floor(share * 100)}
       data-had
     >
-      <span class={['absolute inset-y-0 left-0 transition-[width] duration-280 ease-settle motion-reduce:transition-none', share === 1 ? 'bg-success/25' : 'bg-primary/25']} style="width: {(share * 100).toFixed(1)}%"></span>
+      <span class={['absolute inset-y-0 left-0 w-(--share) transition-width duration-280 ease-settle motion-reduce:transition-none', share === 1 ? 'bg-success/25' : 'bg-primary/25']} style:--share="{(share * 100).toFixed(1)}%"></span>
       <span class={['relative px-1', share === 1 ? 'text-foreground' : 'text-muted-foreground']}>{Math.floor(share * 100)}%</span>
     </span>
   {/if}
@@ -290,7 +289,7 @@
     {@const some = wanted(sub)}
     {@const open = !folded.has(sub.path)}
     <li>
-      <div class="flex items-center hover:bg-muted/50" style="padding-left: {0.25 + depth * INDENT}rem" data-at={sub.full}>
+      <div class="flex items-center pl-(--indent) hover:bg-muted/50" style:--indent="{0.25 + depth * INDENT}rem" data-at={sub.full}>
         <button
           type="button"
           class="flex size-5 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
@@ -326,8 +325,8 @@
   {#each folder.files as file (file.index)}
     <li class="flex items-center hover:bg-muted/50" data-at={files[file.index].path}>
       <label
-        class="flex min-w-0 flex-1 items-center gap-2 py-0.5"
-        style="padding-left: {(tree.folders.length ? 0.25 : 0.5) + (depth + (tree.folders.length ? 1 : 0)) * INDENT}rem"
+        class="flex min-w-0 flex-1 items-center gap-2 py-0.5 pl-(--indent)"
+        style:--indent="{(tree.folders.length ? 0.25 : 0.5) + (depth + (tree.folders.length ? 1 : 0)) * INDENT}rem"
       >
         <input
           type="checkbox"

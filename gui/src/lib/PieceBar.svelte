@@ -80,8 +80,8 @@
   {#each pops as pop (pop.id)}
     <span
       data-pop
-      class="pop pointer-events-none absolute inset-y-0 w-1 -translate-x-1/2 rounded-full bg-primary"
-      style="left: {pop.at * 100}%"
+      class="pop pointer-events-none absolute inset-y-0 left-(--at) w-1 -translate-x-1/2 rounded-full bg-primary"
+      style:--at="{pop.at * 100}%"
       onanimationend={() => (pops = pops.filter((p) => p.id !== pop.id))}
     ></span>
   {/each}

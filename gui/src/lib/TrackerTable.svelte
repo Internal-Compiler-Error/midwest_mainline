@@ -10,7 +10,7 @@
   import { Button } from '$lib/components/ui/button'
   import { Input } from '$lib/components/ui/input'
   import type { Tracker } from './api'
-  import DataTable, { type Column } from './DataTable.svelte'
+  import { DataTable, type Column } from '$lib/components/ui/data-table'
   import { wait } from './format'
   import { tuck } from './motion'
 
@@ -122,7 +122,9 @@
       <form class="flex min-w-48 flex-1 items-center gap-2" onsubmit={add}>
         <Input
           bind:value={url}
-          class="h-7 flex-1 font-mono text-xs md:text-xs"
+          data-mono
+          data-compact
+          class="h-7 flex-1"
           placeholder="a tracker to add: udp://… or https://…"
           aria-label="tracker to add"
           autocomplete="off"
@@ -144,7 +146,7 @@
     <p class={['text-xs select-text', note.refused ? 'text-destructive' : 'text-muted-foreground']} role="status" transition:tuck>{note.text}</p>
   {/if}
 
-  <DataTable name="trackers" {of} rows={trackers} rowKey={(t) => t.url} {columns} class="text-xs" actionsWidth={60}>
+  <DataTable name="trackers" {of} rows={trackers} rowKey={(t) => t.url} {columns} small actionsWidth={60}>
     {#snippet cell(tracker, col)}
       {#if col.key === 'url'}
         <span title={tracker.url}>{tracker.url}</span>
@@ -184,11 +186,10 @@
             <Button
               variant="ghost"
               size="icon-xs"
-              class={tracker.reannounce.kind === 'after' ? 'text-muted-foreground' : undefined}
               title={tracker.reannounce.kind === 'after'
                 ? `announced to a moment ago; it can be asked again in ${wait(tracker.reannounce.secs)}`
                 : 'ask this tracker for peers now'}
-              onclick={() => announce(listed)}><RefreshCw /></Button
+              onclick={() => announce(listed)}><RefreshCw class={tracker.reannounce.kind === 'after' ? 'text-muted-foreground group-hover/button:text-foreground' : undefined} /></Button
             >
           {/if}
           {#if !tracker.from_peers}

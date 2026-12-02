@@ -98,7 +98,7 @@
   >
     {#if torrent}
       <Dialog.Header class="min-w-0">
-        <Dialog.Title class="truncate pr-8 select-text" title={torrent.name}>{torrent.name}</Dialog.Title>
+        <Dialog.Title class="mr-8 select-text" title={torrent.name}><span class="block truncate">{torrent.name}</span></Dialog.Title>
         <Dialog.Description>
           {humanBytes(torrent.total_size)} in {listed.length}
           {listed.length === 1 ? 'file' : 'files'}. Nothing is downloaded until you press Download.
@@ -129,9 +129,9 @@
 
       <div class="flex min-h-0 flex-col gap-2">
         {#if listed.length > 1}
-        <!-- padded like the rows below (theirs, plus the list's border, and on the right the
+        <!-- padded like the rows below (theirs, within a border as wide as the list's, and on the right the
              room of their priorities), so its checkbox and figures line up with theirs -->
-        <div class="flex items-center gap-2 pr-[calc(1.5rem+1px)] pl-[calc(0.5rem+1px)]">
+        <div class="flex items-center gap-2 border-x border-transparent pr-6 pl-2">
           <input
             id="add-all"
             type="checkbox"

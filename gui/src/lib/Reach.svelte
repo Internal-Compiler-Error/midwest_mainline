@@ -44,21 +44,24 @@
 
 {#if reach.trying + failed > 0}
   <Popover.Root>
-    <Popover.Trigger
-      data-reach
-      title="what became of the peers it tried; click for why"
-      class="min-w-0 cursor-pointer truncate rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground"
-      onpointerdown={(e: PointerEvent) => e.stopPropagation()}
-    >
-      {#if reach.trying > 0}<Num value={reach.trying} format={count} /> trying{/if}{#if reach.trying > 0 && failed > 0}{' · '}{/if}{#if failed > 0}<Num value={failed} format={count} /> didn’t connect{/if}
+    <Popover.Trigger data-reach title="what became of the peers it tried; click for why" onpointerdown={(e: PointerEvent) => e.stopPropagation()}>
+      {#snippet child({ props })}
+        <button
+          {...props}
+          class="min-w-0 cursor-pointer truncate rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground"
+        >
+          {#if reach.trying > 0}<Num value={reach.trying} format={count} /> trying{/if}{reach.trying > 0 && failed > 0 ? ' · ' : ''}{#if failed > 0}<Num value={failed} format={count} /> didn’t connect{/if}
+        </button>
+      {/snippet}
     </Popover.Trigger>
-    <Popover.Content align="start" class="text-xs">
+    <Popover.Content align="start">
+      <div class="text-xs">
       <div class="mb-2 text-muted-foreground">Of <Num value={total} format={count} /> peers so far</div>
       <!-- connected, being tried, and the rest: how much of a swarm answers, at a glance -->
       <div class="mb-3 flex h-1.5 gap-px overflow-hidden rounded-full bg-muted" aria-hidden="true">
-        <div class="bg-primary transition-[flex-grow] duration-500" style:flex-grow={reach.connected}></div>
-        <div class="bg-primary/40 transition-[flex-grow] duration-500" style:flex-grow={reach.trying}></div>
-        <div class="bg-muted-foreground/40 transition-[flex-grow] duration-500" style:flex-grow={failed}></div>
+        <div class="grow-(--n) bg-primary transition-grow duration-500" style:--n={reach.connected}></div>
+        <div class="grow-(--n) bg-primary/40 transition-grow duration-500" style:--n={reach.trying}></div>
+        <div class="grow-(--n) bg-muted-foreground/40 transition-grow duration-500" style:--n={failed}></div>
       </div>
       <dl class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 tabular-nums">
         {@render row('Connected', reach.connected, 'Connected now.')}
@@ -68,6 +71,7 @@
         {#each reasons as r (r.key)}{@render row(r.label, r.n, r.means, true)}{/each}
       </dl>
       {#if hint}<p class="mt-3 border-t pt-2 text-muted-foreground">{hint}</p>{/if}
+      </div>
     </Popover.Content>
   </Popover.Root>
 {/if}

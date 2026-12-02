@@ -2,6 +2,7 @@
 // board's does, for as long as there are of them, and is still the text it shows to
 // whatever reads it.
 import { SIZES, layoutProblems } from '../e2e/app'
+import type { TorrentRow } from '../src/lib/api'
 import { open, trouble, viewport } from './backend'
 import { downloading, peer, state } from './fixtures'
 
@@ -16,7 +17,7 @@ const changed = (progress: number, reads: string) =>
       let done!: (said: unknown) => void
       const said = new Promise<unknown>((resolve) => (done = resolve))
       const figure = [...document.querySelectorAll<HTMLElement>(`${panel} tbody tr:first-child [role="img"]`)].find((el) => el.getAttribute('aria-label')?.endsWith('%'))!
-      ;(window.__backend.state.torrents as any[])[0].peers[0].progress = progress
+      ;(window.__backend.state.torrents as Extract<TorrentRow, { kind: 'downloading' }>[])[0].peers[0].progress = progress
       const rolls = new Map<Element, [number, number, number]>()
       const line = (transform: string) => Math.round(Number(/-?[\d.]+/.exec(transform)?.[0] ?? 0) / -5)
       const started = performance.now()

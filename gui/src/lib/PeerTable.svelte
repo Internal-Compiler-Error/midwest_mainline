@@ -4,7 +4,7 @@
   import type { Peer } from './api'
   import { TRANSPORTS, peerFlagPlaces, peerFlags } from './api'
   import { countries } from './countries.svelte'
-  import DataTable, { type Column } from './DataTable.svelte'
+  import { DataTable, type Column } from '$lib/components/ui/data-table'
   import { humanBytes, percent } from './format'
   import Num from './Num.svelte'
   import Rate from './Rate.svelte'
@@ -43,7 +43,8 @@
   rows={peers}
   rowKey={(p) => p.addr}
   {columns}
-  class={stopped ? 'text-xs text-muted-foreground' : 'text-xs'}
+  small
+  muted={stopped}
 >
   {#snippet cell(peer, col)}
     {#if col.key === 'addr'}

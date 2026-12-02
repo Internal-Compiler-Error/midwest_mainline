@@ -33,7 +33,7 @@
   import { fade } from 'svelte/transition'
   import * as ContextMenu from '$lib/components/ui/context-menu'
   import * as Table from '$lib/components/ui/table'
-  import { clock } from './clock.svelte'
+  import { clock } from '$lib/clock.svelte'
 
   let {
     rows,
@@ -50,7 +50,8 @@
     menu,
     name,
     of,
-    class: className = '',
+    small = false,
+    muted = false,
   }: {
     /** Whose rows these are, for a table that goes on to show another's (a torrent's peers,
      * then another torrent's): when it changes the rows are simply the new ones, in order
@@ -77,12 +78,15 @@
      * sort by, drag or hide */
     actions?: Snippet<[T]>
     /** something drawn along the foot of each row, across all its columns and under its
-     * cells, which the table's owner leaves room for (padding at the foot of the cells) */
+     * cells, which leave room for it */
     foot?: Snippet<[T]>
     actionsWidth?: number
     /** the items of the menu a right click on a row opens, for a table whose rows have one */
     menu?: Snippet<[T, T[]]>
-    class?: string
+    /** a size smaller, for a table that is one of several in a pane */
+    small?: boolean
+    /** for rows that say what was, not what is: of a torrent that has stopped */
+    muted?: boolean
   } = $props()
 
   /// the narrowest a column is drawn, in pixels on screen
@@ -683,13 +687,13 @@
           style="{sized(drawn(col))}; {placed(col)}">{@render cell(row, col)}</Table.Cell
         >
       {/each}
-      {#if actions}<Table.Cell data-actions class="pr-1 text-right whitespace-nowrap" style={sized(actionsWidth)}>{@render actions(row)}</Table.Cell>{/if}
+      {#if actions}<Table.Cell data-actions class="w-(--actions) max-w-(--actions) min-w-(--actions) pr-1 text-right whitespace-nowrap" style="--actions: {actionsWidth}px">{@render actions(row)}</Table.Cell>{/if}
       {#if foot}
         <!-- A cell of no width at the row's end, for the sake of what's placed against it: as
              wide as the table and reaching back over the row. Anything put on the row itself,
              however it's positioned, a browser lays out as a cell among the others. -->
-        <td class="relative" style="{sized(0)}; padding: 0">
-          <div class="pointer-events-none absolute right-0 bottom-0" style="width: {drawnWidth}px">{@render foot(row)}</div>
+        <td class="relative w-0 max-w-0 min-w-0 p-0">
+          <div class="pointer-events-none absolute right-0 bottom-0 w-(--w)" style:--w="{drawnWidth}px">{@render foot(row)}</div>
         </td>
       {/if}
     </tr>
@@ -702,7 +706,7 @@
      the page changes around it (scroll anchoring): scrolled to, it's about to be replaced by
      rows, and a browser keeping it in view would chase it to the end of the table. -->
 {#snippet spacer(count: number)}
-<tr data-spacer aria-hidden="true" style="height: {count * rowHeight}px; border: 0; overflow-anchor: none"><td colspan={columns.length + (actions ? 1 : 0) + (foot ? 1 : 0)} style="padding: 0"></td></tr>
+<tr data-spacer aria-hidden="true" class="h-(--h) border-0! [overflow-anchor:none]" style:--h="{count * rowHeight}px"><td colspan={columns.length + (actions ? 1 : 0) + (foot ? 1 : 0)} class="p-0"></td></tr>
 {/snippet}
 
 <!-- The room there is, measured on something of no height: the table's own box grows and
@@ -712,9 +716,10 @@
 <!-- fixed layout with explicit widths: values coming and going never shift the rest of the row -->
 <!-- Room under the last row, in the box that scrolls the table sideways: where scrollbars are
      drawn over the page, that one lies along the foot of the box, and was over the last row. -->
+<!-- eslint-disable-next-line shadcn/no-inline-styles -- custom properties only: how far each column is shifted -->
 <div style={carried} class="[&_[data-slot=table-container]]:pb-3">
   <ContextMenu.Root>
-    <Table.Root class={['table-fixed', className]} style="width: {drawnWidth}px">
+    <Table.Root class={['w-(--w) table-fixed', small && 'text-xs', muted && 'text-muted-foreground', foot && '[&_tbody_td]:pb-5']} style="--w: {drawnWidth}px">
       <!-- a right click on the headers offers the columns back as they came -->
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -722,8 +727,8 @@
             <Table.Row>
               {#each columns as col (col.key)}
                 <Table.Head
-                  class={['relative select-none', col.right && 'text-right', moving === col.key && 'bg-muted/60 *:opacity-30']}
-                  style="width: {drawn(col)}px; {placed(col)}"
+                  class={['relative w-(--w) select-none', col.right && 'text-right', moving === col.key && 'bg-muted/60 *:opacity-30']}
+                  style="--w: {drawn(col)}px; {placed(col)}"
                   title={col.title}
                   aria-sort={sorts[col.key]}
                   onpointerdown={(e: PointerEvent) => grab(e, col)}
@@ -758,8 +763,8 @@
                   ></span>
                 </Table.Head>
               {/each}
-              {#if actions}<Table.Head style="width: {actionsWidth}px" aria-hidden="true"></Table.Head>{/if}
-              {#if foot}<th style="width: 0; padding: 0" aria-hidden="true"></th>{/if}
+              {#if actions}<Table.Head class="w-(--w)" style="--w: {actionsWidth}px" aria-hidden="true"></Table.Head>{/if}
+              {#if foot}<th class="w-0 p-0" aria-hidden="true"></th>{/if}
             </Table.Row>
           </Table.Header>
         {/snippet}

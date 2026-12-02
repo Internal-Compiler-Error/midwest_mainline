@@ -1,6 +1,7 @@
 <script lang="ts">
   // Layout and state only: what's shown comes from `torrents()` every 250 ms, and every
   // user action is one command to the Tauri side (see lib/api.ts).
+  import { SvelteSet } from 'svelte/reactivity'
   import { listen } from '@tauri-apps/api/event'
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
@@ -203,7 +204,9 @@
       localStorage.setItem('pane', pane)
       localStorage.setItem('details', detailsClosed ? 'closed' : 'open')
       localStorage.setItem('details-share', String(detailsShare))
-    } catch {}
+    } catch {
+      // storage that's full or switched off costs these their memory, nothing else
+    }
   })
   const insights = new Insights()
   const logs = new Logs()
@@ -213,6 +216,7 @@
   let status = $state<Status | null>(null)
 
   /// ids seen complete already, so finishing is announced once
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a note of what was said, which nothing is drawn from
   let announced = new Set<TorrentId>()
   let notifyReady = false
 
@@ -354,7 +358,7 @@
 
   type Choosing = Extract<TorrentSummary, { kind: 'choosing' }>
   /// answered in the dialog, though the next poll may still show them waiting
-  let answered = $state(new Set<TorrentId>())
+  const answered = new SvelteSet<TorrentId>()
   /// the torrent the add dialog is asking about
   let choosing = $derived(torrents.find((t): t is Choosing => t.kind === 'choosing' && !answered.has(t.id)))
 
@@ -364,7 +368,7 @@
   })
 
   async function start(torrent: Choosing, root: string, files: boolean[], priorities: api.FilePriority[], labels: api.Labels) {
-    answered = new Set(answered).add(torrent.id)
+    answered.add(torrent.id)
     // a category's own folder is where that category goes, not where the next torrent does
     if (root !== categories.find((c) => c.name === labels.category)?.dir) downloadDir = root
     show(torrent.id)
@@ -375,7 +379,7 @@
   }
 
   function turnDown(torrent: Choosing) {
-    answered = new Set(answered).add(torrent.id)
+    answered.add(torrent.id)
     remove(torrent.id, false)
   }
 
@@ -499,7 +503,8 @@
                 type="search"
                 placeholder="Filter torrents"
                 aria-label="filter torrents"
-                class="h-8 pl-7"
+                data-leading
+                class="h-8"
                 onkeydown={(e: KeyboardEvent) => {
                   if (e.key === 'Escape' && filter) {
                     e.stopPropagation()
@@ -515,8 +520,7 @@
           </div>
           {#if listed.length === 0}
             <p class="py-8 text-center text-muted-foreground">
-              {#if filter.trim()}No torrent's name or state has “{filter.trim()}”{:else}No torrent is all of that{/if}{#if filter.trim() && (picked.state ?? picked.category ?? picked.tag) !== null}
-                {' '}among the ones picked{/if}.
+              {#if filter.trim()}No torrent's name or state has “{filter.trim()}”{:else}No torrent is all of that{/if}{filter.trim() && (picked.state ?? picked.category ?? picked.tag) !== null ? ' among the ones picked' : ''}.
             </p>
           {/if}
           <TorrentList
@@ -551,7 +555,7 @@
         <!-- The details and the divider at their head are one sheet, which rises from the foot
              of the window and sinks back the same way; the divider is its top edge and goes
              with it, where on its own it stood at the top waiting for the rest to arrive. -->
-        <div class="flex min-h-24 shrink-0 flex-col bg-background" style="height: {detailsShare * 100}%" transition:rise>
+        <div class="flex h-(--share) min-h-24 shrink-0 flex-col bg-background" style:--share="{detailsShare * 100}%" transition:rise>
           <!-- taller than the line it draws, so it's easy to take hold of; the arrow keys move
                it too. A focusable separator is a widget (ARIA's window splitter), which
                Svelte's checks don't know -->
