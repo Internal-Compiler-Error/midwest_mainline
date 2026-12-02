@@ -115,6 +115,7 @@ impl Layout {
         let offset = self.files.last().map_or(0, |last| last.offset.saturating_add(last.len));
         self.files.push(TorrentFile {
             len,
+            own_path: path.clone(),
             path,
             raw_path,
             attr,
@@ -392,20 +393,9 @@ fn parse_info<'a>(mut info: Dict<'a>) -> anyhow::Result<Info<'a>> {
 
 /// Renames files whose path an earlier file already has on disk (`a.txt` becomes `a.1.txt`), as
 /// libtorrent does: two entries writing one file would overwrite each other's verified pieces.
-/// On macOS's and Windows' case-insensitive disks, paths differing only in case are the same,
-/// and on macOS's also ones differing only in Unicode normalization (NFC and NFD).
+/// Which paths are one file is the disk's to say (`rename::disk_key`).
 fn give_each_file_its_own_path(files: &mut [TorrentFile]) {
-    use unicode_normalization::UnicodeNormalization;
-    let key = |path: &Path| {
-        let path = path.to_string_lossy();
-        if cfg!(target_os = "macos") {
-            path.to_lowercase().nfd().collect()
-        } else if cfg!(target_os = "windows") {
-            path.to_lowercase()
-        } else {
-            path.into_owned()
-        }
-    };
+    let key = super::rename::disk_key;
     let mut taken = std::collections::HashSet::new();
     for file in files.iter_mut().filter(|f| !f.attr.pad) {
         if taken.insert(key(&file.path)) {
@@ -422,6 +412,7 @@ fn give_each_file_its_own_path(files: &mut [TorrentFile]) {
             .find(|path| !taken.contains(&key(path)))
             .expect("some number is free");
         taken.insert(key(&renamed));
+        file.own_path = renamed.clone();
         file.path = renamed;
     }
 }

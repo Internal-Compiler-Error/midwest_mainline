@@ -382,6 +382,42 @@ async fn a_torrent_is_added_watched_to_completion_and_removed() {
     assert!(daemon.downloads().join("api.bin").exists());
     std::fs::remove_dir_all(&elsewhere).unwrap();
 
+    // its file gets another name on disk and the torrent carries on with it; a name that
+    // can't be says why and changes nothing
+    let renaming = format!("/torrents/{id}/rename");
+    for (refused, status) in [
+        (json!({"path": "api.bin", "name": "sub/api.bin"}), StatusCode::CONFLICT),
+        (json!({"path": "no such file", "name": "x"}), StatusCode::CONFLICT),
+        (json!({"path": "api.bin"}), StatusCode::BAD_REQUEST),
+    ] {
+        let response = daemon.call(Method::POST, &renaming, Some(refused.clone())).await;
+        assert_eq!(response.status(), status, "{refused}");
+    }
+    let renamed = daemon
+        .call(
+            Method::POST,
+            &renaming,
+            Some(json!({"path": "api.bin", "name": "renamed.bin"})),
+        )
+        .await;
+    assert_eq!(renamed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        daemon.get(&format!("/torrents/{id}")).await["files"][0]["path"],
+        "renamed.bin"
+    );
+    assert!(daemon.downloads().join("renamed.bin").exists());
+    assert!(!daemon.downloads().join("api.bin").exists());
+    // and back, for what follows
+    let back = daemon
+        .call(
+            Method::POST,
+            &renaming,
+            Some(json!({"path": "renamed.bin", "name": "api.bin"})),
+        )
+        .await;
+    assert_eq!(back.status(), StatusCode::NO_CONTENT);
+    assert!(daemon.downloads().join("api.bin").exists());
+
     let typo = daemon
         .call(
             Method::PATCH,

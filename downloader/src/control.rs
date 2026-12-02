@@ -156,6 +156,18 @@ impl Control {
         self.session().move_to(id, to)
     }
 
+    /// Renames the file or folder of a torrent at `from` (relative to the folder the torrent
+    /// is in, as it's named now) to `name`; the future says how it went, an error being a
+    /// sentence for the user. The session isn't held while it's waited on.
+    pub fn rename(
+        &self,
+        id: TorrentId,
+        from: PathBuf,
+        name: String,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        self.session().rename(id, from, name)
+    }
+
     pub fn add_tracker(&self, id: TorrentId, url: &str) -> Result<(), TrackerRefusal> {
         self.session().add_tracker(id, url)
     }

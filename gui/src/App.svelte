@@ -578,6 +578,7 @@
                 onclose={closeDetails}
                 onreveal={() => reveal(shown.id)}
                 onmove={() => move(shown.id)}
+                onrename={(path, name) => api.renameFile(shown.id, path, name).then(() => loadDetail(shown.id))}
                 moveError={moveErrors[shown.id] ?? null}
                 ondismissmoveerror={() => delete moveErrors[shown.id]}
                 onselectfiles={(files) => api.selectFiles(shown.id, files)}

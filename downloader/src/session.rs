@@ -489,13 +489,20 @@ enum Action {
         to: PathBuf,
         reply: MoveReply,
     },
+    /// the file or folder at `from`, relative to its root, to `name`; `reply` told how that went
+    Rename {
+        from: PathBuf,
+        name: String,
+        reply: MoveReply,
+    },
     Remove {
         delete_files: bool,
     },
     Shutdown,
 }
 
-/// The answer to `Session::move_to`: how it went, in words to show the user if it didn't.
+/// The answer to `Session::move_to` or `Session::rename`: how it went, in words to show the
+/// user if it didn't.
 type MoveReply = tokio::sync::oneshot::Sender<Result<(), String>>;
 
 /// Turns down a move the torrent can't make in the state it's in.
@@ -895,6 +902,9 @@ impl TorrentTask {
                     Command::Act(Action::Move { reply, .. }) => {
                         refuse_move(reply, "It can be moved once its files are known.")
                     }
+                    Command::Act(Action::Rename { reply, .. }) => {
+                        refuse_move(reply, "Its files can be renamed once they are known.")
+                    }
                     // there's nothing on disk to check yet, nor any ratio
                     // nor, before it's known, anything to start
                     Command::Act(Action::Recheck | Action::RatioReached | Action::Requeue | Action::Start { .. }) => {}
@@ -940,6 +950,9 @@ impl TorrentTask {
                     }
                     Command::Act(Action::Move { reply, .. }) => {
                         refuse_move(reply, "Nothing is on disk yet; where it goes is chosen as it starts.")
+                    }
+                    Command::Act(Action::Rename { reply, .. }) => {
+                        refuse_move(reply, "Its files can be renamed once it has started.")
                     }
                     Command::Mark(reached) => {
                         let _ = reached.send(());
@@ -1032,7 +1045,7 @@ impl TorrentTask {
             added,
             feed,
         } = resolved;
-        let torrent = Arc::new(torrent);
+        let mut torrent = Arc::new(torrent);
         self.feed.send_replace(feed);
         let mut _follower = self.follow(&torrent, &root, resumed);
         self.persisted = match resumed {
@@ -1120,6 +1133,13 @@ impl TorrentTask {
                     if root != was {
                         _follower = self.follow(&torrent, &root, false);
                     }
+                }
+                Action::Rename { from, name, reply } => {
+                    let outcome = self.rename(&mut torrent, &root, &verified, paused, &from, &name).await;
+                    if outcome.is_ok() {
+                        _follower = self.follow(&torrent, &root, false);
+                    }
+                    let _ = reply.send(outcome);
                 }
                 // it started long ago
                 Action::Requeue | Action::Start { .. } => {}
@@ -1217,10 +1237,51 @@ impl TorrentTask {
                     Some(Action::Recheck) | None => {}
                     // the hashing is still reading the files where they are
                     Some(Action::Move { reply, .. }) => refuse_move(reply, "It can be moved once its files are checked."),
+                    Some(Action::Rename { reply, .. }) => {
+                        refuse_move(reply, "Its files can be renamed once they are checked.")
+                    }
                     Some(action) => return Err(action),
                 },
             }
         }
+    }
+
+    /// Renames a stopped torrent's file or folder at `from` to `name` (see `Torrent::rename`):
+    /// on disk first, then in the torrent, which from then on reads and writes it there, and
+    /// in its resume file. A rename the disk refuses leaves everything as it was. An error is
+    /// a sentence to show the user.
+    async fn rename(
+        &mut self,
+        torrent: &mut Arc<Torrent>,
+        root: &Path,
+        verified: &BitBox<u8, Msb0>,
+        paused: Option<PauseReason>,
+        from: &Path,
+        name: &str,
+    ) -> Result<(), String> {
+        let mut renamed = Torrent::clone(torrent);
+        let to = renamed.rename(from, name)?;
+        if to == from {
+            return Ok(());
+        }
+        let on_disk = {
+            let (root, from, to) = (root.to_path_buf(), from.to_path_buf(), to.clone());
+            tokio::task::spawn_blocking(move || crate::storage::rename(&root, &from, &to))
+        };
+        let couldnt = |why: String| format!("Couldn't rename {} to {name}: {why}.", from.display());
+        match on_disk.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(couldnt(e.to_string())),
+            Err(e) => return Err(couldnt(e.to_string())),
+        }
+        tracing::info!("{}: {} is {} now", torrent.name, from.display(), to.display());
+        *torrent = Arc::new(renamed);
+        // whoever asked is told once this returns, and looks: what the session shows of the
+        // torrent has the new names by then, before the torrent is running again
+        self.phase.send_modify(|phase| phase.show(torrent));
+        // a save that fails is tried again by whatever the torrent does next, as any is
+        self.save_stopped(torrent, root, verified, paused).await;
+        Ok(())
     }
 
     /// Moves a stopped torrent's files from `root` to `to` off the runtime (see
@@ -1267,6 +1328,9 @@ impl TorrentTask {
                         asked = Some(action);
                     }
                     Some(Action::Move { reply, .. }) => refuse_move(reply, "It's being moved already."),
+                    Some(Action::Rename { reply, .. }) => {
+                        refuse_move(reply, "Its files can be renamed once it has been moved.")
+                    }
                     Some(action @ (Action::Pause | Action::Unpause | Action::Recheck)) => asked = Some(action),
                     Some(Action::RatioReached | Action::Requeue | Action::Start { .. }) | None => {}
                 },
@@ -1396,6 +1460,9 @@ impl TorrentTask {
                     }
                 }
                 Some(Action::Move { reply, .. }) => refuse_move(reply, "It can be moved once it runs again."),
+                Some(Action::Rename { reply, .. }) => {
+                    refuse_move(reply, "Its files can be renamed once it runs again.")
+                }
                 Some(Action::Pause | Action::RatioReached | Action::Requeue | Action::Start { .. }) | None => {}
             }
         }
@@ -1929,6 +1996,19 @@ impl Phase {
                 Some(torrent)
             }
             Phase::Resolving { .. } | Phase::Failed { .. } => None,
+        }
+    }
+
+    /// The torrent is `torrent` from now on, whatever it's doing: its files were renamed.
+    fn show(&mut self, torrent: &Arc<Torrent>) {
+        match self {
+            Phase::Downloading { shown, .. } | Phase::Paused { shown, .. } | Phase::Queued { shown, .. } => {
+                shown.torrent = torrent.clone()
+            }
+            Phase::Checking { torrent: old, .. }
+            | Phase::Choosing { torrent: old, .. }
+            | Phase::Moving { torrent: old, .. } => *old = torrent.clone(),
+            Phase::Resolving { .. } | Phase::Failed { .. } => {}
         }
     }
 }
@@ -2525,6 +2605,33 @@ impl Session {
             answer
                 .await
                 .unwrap_or_else(|_| Err("It was removed before it could be moved.".to_string()))
+        }
+    }
+
+    /// Renames one of a torrent's files, or a folder of them, or its top level: what is at
+    /// `from`, relative to the folder the torrent is in and as it is named now, gets `name`
+    /// and stays in the folder it's in. The torrent stops for the moment that takes and
+    /// carries on with what it had, reading and writing under the new name, which its resume
+    /// file keeps; nothing is rechecked. What the torrent itself calls the file doesn't
+    /// change, so peers and web seeds notice nothing.
+    ///
+    /// Refused when `name` isn't a single name, when another of the torrent's files or
+    /// anything else on disk has it already, or while the torrent's files aren't known,
+    /// checked or where they're going. The returned future says how it went, an error being
+    /// a sentence to show the user. It needs no runtime of its own.
+    pub fn rename<P: Into<PathBuf>>(
+        &mut self,
+        id: TorrentId,
+        from: P,
+        name: String,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<P> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let from = from.into();
+        self.command(id, Command::Act(Action::Rename { from, name, reply }));
+        async move {
+            answer
+                .await
+                .unwrap_or_else(|_| Err("It was removed before it could be renamed.".to_string()))
         }
     }
 
@@ -5539,6 +5646,70 @@ mod test {
             |s| matches!(s, Some(TorrentState::Downloading(p)) if p.completed),
         );
         assert_eq!(checks(&mut events), 0);
+        session.shutdown();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file, a folder and the top level of a seeding torrent are renamed on disk and it goes
+    /// on seeding from them, nothing rechecked, here and after a restart. A name that's
+    /// taken, on disk or by another of its files, is refused and nothing moves.
+    #[test]
+    fn renamed_files_are_seeded_from_their_new_names_without_a_recheck() {
+        let dir = scratch("rename-seeding");
+        let root = dir.join("downloads");
+        let torrent_file = write_folder_torrent(&dir, &root, "data");
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let id = session.add(torrent_file.display().to_string(), &root);
+        let seeding = |s: Option<&TorrentState>| matches!(s, Some(TorrentState::Downloading(p)) if p.completed);
+        wait_for(&mut session, id, seeding);
+        let files = |session: &mut Session| -> Vec<String> {
+            let progress = state_of(session, id).progress().unwrap().clone();
+            progress.files.iter().map(|file| file.path.clone()).collect()
+        };
+        assert_eq!(files(&mut session), ["data/a.bin", "data/b.bin"]);
+
+        let mut events = session.subscribe();
+        let rename = |session: &mut Session, from: &str, name: &str| {
+            futures::executor::block_on(session.rename(id, from, name.to_string()))
+        };
+        assert_eq!(rename(&mut session, "data/b.bin", "second.bin"), Ok(()));
+        assert_eq!(rename(&mut session, "data", "Renamed"), Ok(()));
+        wait_for(&mut session, id, seeding);
+        assert_eq!(files(&mut session), ["Renamed/a.bin", "Renamed/second.bin"]);
+        assert!(!root.join("data").exists());
+        assert_eq!(std::fs::read(root.join("Renamed/second.bin")).unwrap(), [2; 24]);
+
+        // another of its files has the name; then something else on disk does
+        let taken = rename(&mut session, "Renamed/a.bin", "second.bin").unwrap_err();
+        assert!(taken.contains("another of this torrent's files"), "{taken}");
+        std::fs::write(root.join("Renamed/stray.bin"), b"not the torrent's").unwrap();
+        let taken = rename(&mut session, "Renamed/a.bin", "stray.bin").unwrap_err();
+        assert!(taken.contains("is there already"), "{taken}");
+        assert!(rename(&mut session, "Renamed/a.bin", "../a.bin").is_err());
+        wait_for(&mut session, id, seeding);
+        assert_eq!(files(&mut session), ["Renamed/a.bin", "Renamed/second.bin"]);
+        assert_eq!(
+            std::fs::read(root.join("Renamed/stray.bin")).unwrap(),
+            b"not the torrent's"
+        );
+        assert_eq!(checks(&mut events), 0, "nothing was rechecked");
+        session.shutdown();
+
+        let mut session = Session::new(test_config(&dir)).unwrap();
+        let mut events = session.subscribe();
+        let ids = session.resume_all();
+        wait_for(&mut session, ids[0], seeding);
+        let progress = state_of(&mut session, ids[0]).progress().unwrap().clone();
+        let paths: Vec<_> = progress.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["Renamed/a.bin", "Renamed/second.bin"]);
+        assert_eq!(checks(&mut events), 0);
+        // removing it with its files takes the renamed folder, not one of the old name
+        session.remove(ids[0], true);
+        let gone = Instant::now() + Duration::from_secs(5);
+        while root.join("Renamed/a.bin").exists() {
+            assert!(Instant::now() < gone, "the renamed files are still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         session.shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }

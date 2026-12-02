@@ -25,6 +25,8 @@ export interface State {
   countries?: { of: Record<string, string>; load?: 'fails' | number }
   /** why `move_torrent` fails, if it's to */
   moveFails?: string
+  /** why `rename_file` fails, if it's to */
+  renameFails?: string
 }
 
 /** Runs in the page, before any of its scripts: `window.__TAURI_INTERNALS__` as the page's
@@ -89,6 +91,16 @@ export function install(initial: string, opening: string) {
     move_torrent: () => {
       // as Tauri rejects, with the command's error as it is
       if (state.moveFails) throw state.moveFails
+      return null
+    },
+    // as the session does: every file at the path or under it is at the new one from then on
+    rename_file: ({ id, path, name }) => {
+      if (state.renameFails) throw state.renameFails
+      const to = [...path.split('/').slice(0, -1), name].join('/')
+      const torrent = state.torrents.find((t: { id: number }) => t.id === id)
+      for (const file of torrent.files) {
+        if (file.path === path || file.path.startsWith(`${path}/`)) file.path = to + file.path.slice(path.length)
+      }
       return null
     },
     // as the session does: a name is kept without the space around it, and an empty one refused

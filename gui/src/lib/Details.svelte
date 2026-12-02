@@ -48,6 +48,7 @@
     onreannounce,
     onreveal,
     onmove,
+    onrename,
     moveError = null,
     ondismissmoveerror,
     onclose,
@@ -71,6 +72,8 @@
     onreveal: () => void
     /** asks where to, then moves its files there */
     onmove: () => void
+    /** gives one of its files or folders another name; rejects with why it can't */
+    onrename: (path: string, name: string) => Promise<void>
     /** why its last move didn't go as asked, in the library's words */
     moveError?: string | null
     ondismissmoveerror: () => void
@@ -362,6 +365,7 @@
                 priorities={priorities.value}
                 onchange={(next) => files.ask(next, onselectfiles)}
                 onpriorities={(next) => priorities.ask(next, onpriorities)}
+                {onrename}
                 progress
               />
               {/key}

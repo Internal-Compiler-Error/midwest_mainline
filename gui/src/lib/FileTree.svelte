@@ -28,12 +28,17 @@
   // differ). Folders fold away, their contents closing up under them. A heading over the rows
   // sorts what's in each folder by name or by size, its folders still before its files.
   // Where the torrent is downloading (`progress`), each row says how much of it is here: a
-  // file's own bytes, a folder's as the sum of what's under it.
+  // file's own bytes, a folder's as the sum of what's under it. Where its files can be
+  // renamed (`onrename`), a row's menu offers to, and asks for the name.
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
   import ChevronsDown from '@lucide/svelte/icons/chevrons-down'
   import ChevronsUp from '@lucide/svelte/icons/chevrons-up'
   import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down'
   import Minus from '@lucide/svelte/icons/minus'
+  import { Button } from '$lib/components/ui/button'
+  import * as ContextMenu from '$lib/components/ui/context-menu'
+  import * as Dialog from '$lib/components/ui/dialog'
+  import { Input } from '$lib/components/ui/input'
   import type { FilePriority, TorrentFile } from './api'
   import { humanBytes } from './format'
   import MiddleTruncate, { distinct } from './MiddleTruncate.svelte'
@@ -47,6 +52,7 @@
     priorities,
     onchange,
     onpriorities,
+    onrename,
     progress = false,
     class: className = '',
   }: {
@@ -61,26 +67,35 @@
     onchange: (selected: boolean[]) => void
     /** the priorities as a choice leaves them */
     onpriorities: (priorities: FilePriority[]) => void
+    /** Gives the file or folder at `path` (as the files' paths have it) the name `name`;
+     * rejects with why it can't. Without it nothing here can be renamed. */
+    onrename?: (path: string, name: string) => Promise<void>
     /** say how much of each file and folder is here */
     progress?: boolean
     class?: string
   } = $props()
 
   type Leaf = { name: string; index: number; size: number; keep?: [number, number] }
-  type Folder = { name: string; path: string; folders: Folder[]; files: Leaf[]; under: number[]; size: number }
+  /// `path` is where a folder is in the tree, `full` where it is among the files' paths
+  type Folder = { name: string; path: string; full: string; folders: Folder[]; files: Leaf[]; under: number[]; size: number }
+
+  // padding is neither on disk nor a choice
+  let listed = $derived(files.map((f, i) => [f, i] as const).filter(([f]) => !f.pad))
+  /// the torrent's own folder and the slash after it, where every file is in it
+  let prefix = $derived([`${name}/`, `${name}\\`].find((p) => listed.every(([f]) => f.path.startsWith(p))) ?? '')
 
   /// The files under the torrent's own folder, which whatever shows the tree has said already.
   let tree = $derived.by(() => {
-    // padding is neither on disk nor a choice
-    const listed = files.map((f, i) => [f, i] as const).filter(([f]) => !f.pad)
-    const prefix = [`${name}/`, `${name}\\`].find((p) => listed.every(([f]) => f.path.startsWith(p))) ?? ''
-    const root: Folder = { name: '', path: '', folders: [], files: [], under: [], size: 0 }
+    const root: Folder = { name: '', path: '', full: prefix.slice(0, -1), folders: [], files: [], under: [], size: 0 }
     for (const [file, index] of listed) {
       const parts = file.path.slice(prefix.length).split(/[\\/]/)
       let at = root
-      for (const part of parts.slice(0, -1)) {
+      for (const [depth, part] of parts.slice(0, -1).entries()) {
         let next = at.folders.find((f) => f.name === part)
-        if (!next) at.folders.push((next = { name: part, path: `${at.path}${part}/`, folders: [], files: [], under: [], size: 0 }))
+        if (!next) {
+          const full = prefix + parts.slice(0, depth + 1).join('/')
+          at.folders.push((next = { name: part, path: `${at.path}${part}/`, full, folders: [], files: [], under: [], size: 0 }))
+        }
         at = next
       }
       at.files.push({ name: parts.at(-1)!, index, size: file.size })
@@ -89,7 +104,7 @@
       // a folder with nothing in it but one folder is one line with it, as a path
       while (folder !== root && folder.folders.length === 1 && folder.files.length === 0) {
         const only = folder.folders[0]
-        Object.assign(folder, { name: `${folder.name}/${only.name}`, path: only.path, folders: only.folders, files: only.files })
+        Object.assign(folder, { name: `${folder.name}/${only.name}`, path: only.path, full: only.full, folders: only.folders, files: only.files })
       }
       folder.folders.forEach(finish)
       folder.under = [...folder.folders.flatMap((f) => f.under), ...folder.files.map((f) => f.index)]
@@ -171,6 +186,38 @@
   const LABELS: Record<Shown, string> = { high: 'High', normal: 'Normal', low: 'Low', mixed: 'Mixed' }
   const MARKS = { high: ChevronsUp, normal: Minus, low: ChevronsDown, mixed: ChevronsUpDown }
 
+  /// What the menu was opened on: the row under the pointer when it was, as it's marked.
+  let pointed = $state<string | null>(null)
+  function point(e: Event) {
+    pointed = (e.target as Element).closest<HTMLElement>('[data-at]')?.dataset.at ?? null
+  }
+  const lastName = (path: string) => path.split(/[\\/]/).at(-1)!
+
+  /// what's being renamed, and how that's going
+  let renaming = $state<{ path: string; name: string; error: string; busy: boolean } | null>(null)
+  function ask(path: string) {
+    renaming = { path, name: lastName(path), error: '', busy: false }
+  }
+  async function rename(e: Event) {
+    e.preventDefault()
+    if (!renaming || !onrename || renaming.busy) return
+    const asked = renaming
+    asked.busy = true
+    try {
+      await onrename(asked.path, asked.name.trim())
+      if (renaming === asked) renaming = null
+    } catch (why) {
+      asked.error = String(why)
+      asked.busy = false
+    }
+  }
+  /// the name is there to be typed over, but for an extension, which mostly stays
+  function selectStem(field: HTMLInputElement) {
+    const dot = field.value.lastIndexOf('.')
+    field.focus()
+    field.setSelectionRange(0, dot > 0 ? dot : field.value.length)
+  }
+
   /// a level's indent, the width of the arrow a folder has and a file doesn't (a file gets
   /// that much too, to sit under its folder's name, unless the torrent has no folders at all)
   const INDENT = 1.25
@@ -243,7 +290,7 @@
     {@const some = wanted(sub)}
     {@const open = !folded.has(sub.path)}
     <li>
-      <div class="flex items-center hover:bg-muted/50" style="padding-left: {0.25 + depth * INDENT}rem">
+      <div class="flex items-center hover:bg-muted/50" style="padding-left: {0.25 + depth * INDENT}rem" data-at={sub.full}>
         <button
           type="button"
           class="flex size-5 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
@@ -277,7 +324,7 @@
     </li>
   {/each}
   {#each folder.files as file (file.index)}
-    <li class="flex items-center hover:bg-muted/50">
+    <li class="flex items-center hover:bg-muted/50" data-at={files[file.index].path}>
       <label
         class="flex min-w-0 flex-1 items-center gap-2 py-0.5"
         style="padding-left: {(tree.folders.length ? 0.25 : 0.5) + (depth + (tree.folders.length ? 1 : 0)) * INDENT}rem"
@@ -323,7 +370,65 @@
       {#if progress}<span class="w-11 shrink-0 text-right">Done</span>{/if}
     </div>
   {/if}
-  <ul class="py-1">
-    {@render contents(tree, 0)}
-  </ul>
+  {#if onrename}
+    <!-- one menu for the whole tree, which asks the row it was opened on: a menu a row would
+         be a component a row, and there can be thousands -->
+    <ContextMenu.Root>
+      <ContextMenu.Trigger>
+        {#snippet child({ props })}
+          <ul {...props} class="py-1" oncontextmenucapture={point}>
+            {@render contents(tree, 0)}
+          </ul>
+        {/snippet}
+      </ContextMenu.Trigger>
+      <ContextMenu.Content class="max-w-80">
+        {#if pointed}
+          {@const at = pointed}
+          <ContextMenu.Item onclick={() => ask(at)}><span class="truncate">Rename “{lastName(at)}”…</span></ContextMenu.Item>
+        {/if}
+        <!-- the torrent's own folder has no row to open a menu on -->
+        {#if prefix}
+          <ContextMenu.Item onclick={() => ask(tree.full)}><span class="truncate">Rename the folder “{tree.full}”…</span></ContextMenu.Item>
+        {/if}
+        {#if !pointed && !prefix}
+          <ContextMenu.Item disabled>Nothing here to rename</ContextMenu.Item>
+        {/if}
+      </ContextMenu.Content>
+    </ContextMenu.Root>
+
+    <Dialog.Root open={renaming !== null} onOpenChange={(open) => !open && (renaming = null)}>
+      <!-- a long name and a refusal that quotes it twice are taller than a small window: it
+           scrolls inside it then -->
+      <Dialog.Content class="max-h-[calc(100vh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-md">
+        {#if renaming}
+          <Dialog.Header>
+            <Dialog.Title>Rename</Dialog.Title>
+            <Dialog.Description class="min-w-0 [overflow-wrap:anywhere]">
+              {renaming.path} gets a new name on disk and stays where it is. The torrent carries on with it.
+            </Dialog.Description>
+          </Dialog.Header>
+          <form class="flex min-w-0 flex-col gap-3" onsubmit={rename}>
+            <Input
+              bind:value={renaming.name}
+              aria-label="new name"
+              aria-invalid={renaming.error ? true : undefined}
+              autocomplete="off"
+              spellcheck={false}
+              oninput={() => renaming && (renaming.error = '')}
+              {@attach selectStem}
+            />
+            {#if renaming.error}<p role="alert" class="text-sm text-destructive [overflow-wrap:anywhere]">{renaming.error}</p>{/if}
+            <Dialog.Footer>
+              <Button type="button" variant="outline" onclick={() => (renaming = null)}>Cancel</Button>
+              <Button type="submit" disabled={renaming.busy || !renaming.name.trim() || renaming.name.trim() === lastName(renaming.path)}>Rename</Button>
+            </Dialog.Footer>
+          </form>
+        {/if}
+      </Dialog.Content>
+    </Dialog.Root>
+  {:else}
+    <ul class="py-1">
+      {@render contents(tree, 0)}
+    </ul>
+  {/if}
 </div>
