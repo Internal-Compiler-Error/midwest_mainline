@@ -3,7 +3,7 @@
 //! This is the window's business and not the library's: nothing about a download depends on
 //! it. It's off unless the user turns it on, and only then is anything fetched: DB-IP's free
 //! country database (<https://db-ip.com>, CC BY 4.0), a few megabytes, published monthly and
-//! kept in the data directory. Addresses are looked up in that file, on this machine; no
+//! kept in the cache directory. Addresses are looked up in that file, on this machine; no
 //! peer's address is sent anywhere.
 
 use flate2::read::GzDecoder;
@@ -38,9 +38,9 @@ pub struct Loaded {
 }
 
 impl Countries {
-    pub fn new(data_dir: PathBuf) -> Self {
+    pub fn new(cache_dir: PathBuf) -> Self {
         Countries {
-            path: data_dir.join(FILE_NAME),
+            path: cache_dir.join(FILE_NAME),
             database: RwLock::new(None),
             loading: tokio::sync::Mutex::new(()),
         }
@@ -165,6 +165,9 @@ pub async fn countries_load(countries: State<'_, Countries>) -> Result<Loaded, S
         let database = Reader::from_source(bytes.clone()).map_err(|e| format!("not a database: {e}"))?;
         // written beside its place and moved in, so a half-written file is never the one read
         let partial = countries.path.with_extension("mmdb.part");
+        if let Some(dir) = countries.path.parent() {
+            tokio::fs::create_dir_all(dir).await.map_err(|e| e.to_string())?;
+        }
         tokio::fs::write(&partial, &bytes).await.map_err(|e| e.to_string())?;
         tokio::fs::rename(&partial, &countries.path)
             .await

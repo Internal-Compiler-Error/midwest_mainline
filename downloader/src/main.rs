@@ -1,5 +1,5 @@
 //! The command-line client: one torrent, on the same `Session` the GUI uses, with the user's
-//! settings from the data directory. Progress goes to the log every few seconds; the process
+//! saved settings. Progress goes to the log every few seconds; the process
 //! exits once the download is complete (or keeps seeding with `--seed`) and on Ctrl-C, saving
 //! resume data either way, so running the same command again carries on where it stopped.
 //!
@@ -11,7 +11,7 @@ use downloader::api::Token;
 use downloader::control::Control;
 use downloader::feed::{FeedKey, Version};
 use downloader::{
-    LogBuffer, PauseReason, ResumeData, Session, SessionConfig, Settings, Telemetry, TorrentId, TorrentState, data_dir,
+    Dirs, LogBuffer, PauseReason, ResumeData, Session, SessionConfig, Settings, Telemetry, TorrentId, TorrentState,
     is_magnet_uri, parse_magnet, parse_torrent,
 };
 use midwest_mainline::dht::item::SigningKey;
@@ -35,7 +35,7 @@ const USAGE: &str = "usage: downloader [--seed] [--super-seed] <path-to-.torrent
                  the magnet link that follows the key
   daemon         run every torrent in the data directory with no window, driven over the HTTP
                  control API (docs/api.md); the token is $DOWNLOADER_API_TOKEN, else the one
-                 in api-token in the data directory, made there the first time
+                 in api-token in the state directory, made there the first time
   --listen       where the API listens; 127.0.0.1:9180 if not given. Anywhere but loopback
                  lets other machines reach it";
 
@@ -167,12 +167,12 @@ fn download(source: String, dir: Option<PathBuf>, seed: bool, super_seed: bool) 
         move || interrupted.store(true, Ordering::SeqCst)
     })?;
 
-    let data_dir = data_dir();
-    let settings = load_settings(&data_dir);
+    let dirs = Dirs::of_user();
+    let settings = load_settings(&dirs.config);
     let root = dir.unwrap_or_else(|| settings.download_dir.clone());
     let mut session = match Session::new(SessionConfig {
         peer_id: None,
-        data_dir,
+        dirs,
         settings,
     }) {
         Ok(session) => session,
@@ -193,16 +193,16 @@ fn download(source: String, dir: Option<PathBuf>, seed: bool, super_seed: bool) 
 /// Serves the control API on `listen` over a session with everything the data directory
 /// holds, until Ctrl-C or SIGTERM. Returns the exit status.
 fn daemon(listen: SocketAddr, logs: LogBuffer) -> anyhow::Result<i32> {
-    let data_dir = data_dir();
-    let token = Token::load_or_create(&data_dir)?;
+    let dirs = Dirs::of_user();
+    let token = Token::load_or_create(&dirs.state)?;
     // bound before the session starts, so a port in use costs nothing
     let listener = std::net::TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
-    let settings = load_settings(&data_dir);
+    let settings = load_settings(&dirs.config);
     let mut session = match Session::new(SessionConfig {
         peer_id: None,
-        data_dir,
+        dirs,
         settings,
     }) {
         Ok(session) => session,
@@ -258,8 +258,8 @@ async fn stop_signal() {
 
 /// The user's settings, or the defaults if they can't be read; the command line never saves
 /// them, so the file stays as it is either way.
-fn load_settings(data_dir: &Path) -> Settings {
-    Settings::load(data_dir).unwrap_or_else(|e| {
+fn load_settings(config_dir: &Path) -> Settings {
+    Settings::load(config_dir).unwrap_or_else(|e| {
         tracing::warn!("{e:#}; carrying on with the default settings");
         Settings::default()
     })
@@ -364,11 +364,11 @@ fn publish(key_file: &Path, target: &str, salt: &[u8]) -> anyhow::Result<()> {
         }
     };
 
-    let data_dir = data_dir();
+    let dirs = Dirs::of_user();
     let session = Session::new(SessionConfig {
         peer_id: None,
-        settings: load_settings(&data_dir),
-        data_dir,
+        settings: load_settings(&dirs.config),
+        dirs,
     })?;
     let published = session.publish_update(&signing, salt, &version, Duration::from_secs(90))?;
     let key = FeedKey::of(&signing, salt);
@@ -504,7 +504,7 @@ mod test {
         data.write(&path).unwrap();
         let session = Session::new(SessionConfig {
             peer_id: Some(*b"-DL0100-cli-test...."),
-            data_dir: dir.clone(),
+            dirs: Dirs::under(&dir),
             settings: Settings {
                 listen_port: 0,
                 dht: false,

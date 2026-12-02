@@ -5,6 +5,23 @@ torrent in the data directory, as the app would, with the settings the app saved
 the daemon can't run on the same data directory at once. Why it's built this way is in
 [ADR 1](adr/0001-control-api.md).
 
+## Where the client keeps its files
+
+Each kind of file is in the directory the platform has for it. On Linux that is the XDG Base
+Directory Specification, so `$XDG_CONFIG_HOME` and the rest move them. macOS has one
+directory for the first three.
+
+| | Linux | macOS |
+| --- | --- | --- |
+| Settings: `settings.json`, the app's `gui.json` | `~/.config/baikor` | `~/Library/Application Support/baikor` |
+| Data: `resume/` (the torrents), `lock` | `~/.local/share/baikor` | the same |
+| State: `api-token`, `dht.db` | `~/.local/state/baikor` | the same |
+| Cache: the app's country database | `~/.cache/baikor` | `~/Library/Caches/baikor` |
+
+`DOWNLOADER_DATA_DIR` puts all of it in the one directory it names, for a client apart from
+the user's own. A version from before the directories were told apart kept everything in the
+data directory; the first start of this one moves those files to their places.
+
 ## Starting it
 
 ```sh
@@ -17,7 +34,7 @@ DOWNLOADER_DATA_DIR=/srv/torrents downloader daemon
 Once it listens it prints one line to stdout:
 
 ```
-control API on http://127.0.0.1:9180/api/v1, token in /home/me/.local/share/baikor/api-token
+control API on http://127.0.0.1:9180/api/v1, token in /home/me/.local/state/baikor/api-token
 ```
 
 Ctrl-C or SIGTERM stops it, saving every torrent's progress first. `RUST_LOG` sets how much it
@@ -35,7 +52,7 @@ Authorization: Bearer <token>
 ```
 
 The token is `$DOWNLOADER_API_TOKEN` if that's set (16 printable characters at least, no
-spaces), else the contents of `api-token` in the data directory, which the first run creates
+spaces), else the contents of `api-token` in the state directory, which the first run creates
 with a random token, readable by its owner only. Delete the file and restart to get a new one.
 
 Without the token, or with a wrong one, every request (whatever its path) is answered `401`
@@ -45,10 +62,10 @@ The examples below assume
 
 ```sh
 API=http://127.0.0.1:9180/api/v1
-AUTH="Authorization: Bearer $(cat ~/.local/share/baikor/api-token)"
+AUTH="Authorization: Bearer $(cat ~/.local/state/baikor/api-token)"
 ```
 
-(the data directory is `~/Library/Application Support/baikor` on macOS).
+(the file is in `~/Library/Application Support/baikor` on macOS).
 
 ## Conventions
 

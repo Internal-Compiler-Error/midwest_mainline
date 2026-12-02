@@ -16,8 +16,8 @@ mod tray;
 
 use downloader::control::{Control, LogChunk, TorrentRow};
 use downloader::{
-    CategoryInfo, Events, FilePriority, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus, Settings,
-    Telemetry, TorrentId, data_dir,
+    CategoryInfo, Dirs, Events, FilePriority, LogBuffer, ResumeSummary, Session, SessionConfig, SessionStatus,
+    Settings, Telemetry, TorrentId,
 };
 use opened::Opened;
 use shell::Shell;
@@ -305,9 +305,9 @@ fn forward_events(app: tauri::AppHandle) {
 /// Runs once the single-instance check has let this copy live, since a session takes the
 /// listen port and the data directory.
 fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
-    let data_dir = data_dir();
+    let dirs = Dirs::of_user();
     // the session refuses to save over a file it couldn't read, so nothing of it is lost
-    let saved = Settings::load(&data_dir).unwrap_or_else(|e| {
+    let saved = Settings::load(&dirs.config).unwrap_or_else(|e| {
         tracing::error!("{e:#}; running with the default settings");
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
@@ -321,7 +321,7 @@ fn start(logs: LogBuffer, telemetry: Telemetry) -> App {
     let mut session = match Session::new(SessionConfig {
         peer_id: None,
         settings: saved,
-        data_dir,
+        dirs,
     }) {
         Ok(session) => session,
         Err(e) => {
@@ -384,7 +384,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Opened::default())
-        .manage(countries::Countries::new(data_dir()))
+        .manage(countries::Countries::new(Dirs::of_user().cache))
         .invoke_handler(tauri::generate_handler![
             chooser::choose,
             chooser::cancel_chooser,
@@ -466,7 +466,7 @@ fn main() {
                 let _ = window.set_background_color(Some(tauri::window::Color(shade, shade, shade, 255)));
             }
             chooser::warm(app.handle());
-            app.manage(Shell::load(&data_dir()));
+            app.manage(Shell::load(&Dirs::of_user().config));
             app.manage(start(logs, telemetry));
             forward_events(app.handle().clone());
             tray::install(app.handle())?;

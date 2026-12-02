@@ -17,6 +17,7 @@ use crate::events::{Event, EventBus, Events};
 use crate::feed::{Feed, FeedKey, Found};
 use crate::labels::{Category, CategoryInfo, Labels};
 use crate::net::{InterfaceStatus, Net};
+use crate::paths::Dirs;
 use crate::peer::{PeerSnapshot, PeerTransport};
 use crate::portmap::MappingState;
 use crate::resume::{
@@ -2002,7 +2003,8 @@ pub struct Session {
     /// resume writes
     tasks: Vec<JoinHandle<()>>,
     events: EventBus,
-    data_dir: PathBuf,
+    /// where the settings are saved
+    config_dir: PathBuf,
     settings: watch::Sender<Settings>,
     blocklist: watch::Receiver<BlocklistStatus>,
     /// the exclusive lock on `<data dir>/lock`, held until shutdown
@@ -2014,7 +2016,7 @@ pub struct Session {
 }
 
 /// `Session::new`'s error when another session, in this process or another (the GUI and the
-/// command line share a data directory), already uses the data directory. Two sessions would
+/// command line share their directories), already uses the data directory. Two sessions would
 /// download into the same files, write the same resume files, and share one DHT database.
 #[derive(Debug)]
 pub struct AlreadyRunning {
@@ -2073,9 +2075,9 @@ pub struct SessionConfig {
     /// `None` for a fresh one of whichever client the settings name (`Settings::client_id`)
     pub peer_id: Option<[u8; 20]>,
     /// where the session keeps its own files: resume data, the DHT database, and the
-    /// settings. See `paths::data_dir` for the usual answer.
-    pub data_dir: PathBuf,
-    /// the settings to start with; `Settings::load(&data_dir)` for what the user saved
+    /// settings. `Dirs::of_user` is the usual answer.
+    pub dirs: Dirs,
+    /// the settings to start with; `Settings::load(&dirs.config)` for what the user saved
     pub settings: Settings,
 }
 
@@ -2099,9 +2101,9 @@ impl Session {
     /// or another, makes this fail with [`AlreadyRunning`].
     pub fn new(config: SessionConfig) -> anyhow::Result<Self> {
         raise_fd_limit();
-        let resume_dir = config.data_dir.join("resume");
+        let resume_dir = config.dirs.data.join("resume");
         std::fs::create_dir_all(&resume_dir)?;
-        let lock = lock_data_dir(&config.data_dir)?;
+        let lock = lock_data_dir(&config.dirs.data)?;
         let rt = Runtime::new()?;
         let shutdown = CancellationToken::new();
         let client = config.settings.client_id();
@@ -2142,8 +2144,11 @@ impl Session {
         let (client, dht) = {
             let _on_runtime = rt.enter();
             let dht = run_dht.then(|| {
+                if let Err(e) = std::fs::create_dir_all(&config.dirs.state) {
+                    tracing::warn!("couldn't create {}: {e}", config.dirs.state.display());
+                }
                 Dht::start(
-                    config.data_dir.join("dht.db"),
+                    config.dirs.state.join("dht.db"),
                     identity.dht_port(),
                     config.settings.dht_read_only,
                     events.clone(),
@@ -2170,7 +2175,7 @@ impl Session {
             next_id: 1,
             resume_dir,
             dht,
-            data_dir: config.data_dir,
+            config_dir: config.dirs.config,
             settings: settings_tx,
             blocklist: blocklist_status,
             lock,
@@ -2208,7 +2213,7 @@ impl Session {
         }
         settings.check_categories().map_err(anyhow::Error::msg)?;
         settings.tuning.check().map_err(anyhow::Error::msg)?;
-        settings.save(&self.data_dir)?;
+        settings.save(&self.config_dir)?;
         let restart = settings.restart_needed(&self.settings.borrow());
         self.slots.set_limit(slot_count(&settings));
         let _ = self.settings.send(settings);
@@ -3676,7 +3681,7 @@ mod test {
     fn test_config(dir: &Path) -> SessionConfig {
         SessionConfig {
             peer_id: Some(*b"-DL0100-session-tst."),
-            data_dir: dir.to_path_buf(),
+            dirs: Dirs::under(dir),
             settings: Settings {
                 listen_port: 0,
                 dht: false,

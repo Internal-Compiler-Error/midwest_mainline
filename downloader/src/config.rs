@@ -537,13 +537,13 @@ impl Settings {
         }
     }
 
-    /// The settings in `data_dir`, or the defaults if there's no file yet. A file that
+    /// The settings in `config_dir`, or the defaults if there's no file yet. A file that
     /// doesn't parse is treated as absent rather than blocking startup, and moved aside to
     /// `settings.json.bad` so the next save doesn't destroy what the user had. One that can't
     /// be read at all (its permissions, say) is an error: it may hold perfectly good settings,
     /// and `save` leaves it alone until it can be read.
-    pub fn load(data_dir: &Path) -> anyhow::Result<Self> {
-        let path = data_dir.join(FILE_NAME);
+    pub fn load(config_dir: &Path) -> anyhow::Result<Self> {
+        let path = config_dir.join(FILE_NAME);
         match std::fs::read(&path) {
             Ok(bytes) => Ok(Self::read(&bytes, &path).unwrap_or_else(|e| {
                 let bad = path.with_extension("json.bad");
@@ -589,11 +589,11 @@ impl Settings {
         Ok((settings, unknown))
     }
 
-    /// Writes the settings to `data_dir`, unless a file is there that can't be read: that one
+    /// Writes the settings to `config_dir`, unless a file is there that can't be read: that one
     /// is the user's to sort out, not to be replaced by whatever this session runs with.
-    pub fn save(&self, data_dir: &Path) -> anyhow::Result<()> {
-        std::fs::create_dir_all(data_dir)?;
-        let path = data_dir.join(FILE_NAME);
+    pub fn save(&self, config_dir: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(config_dir)?;
+        let path = config_dir.join(FILE_NAME);
         if let Err(e) = std::fs::File::open(&path)
             && e.kind() != std::io::ErrorKind::NotFound
         {

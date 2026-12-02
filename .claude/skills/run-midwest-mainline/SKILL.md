@@ -229,8 +229,9 @@ cargo test -p midwest_mainline
 
 ## Run (human path)
 
-Without `DOWNLOADER_DATA_DIR` both use the user's real data directory (`~/Library/Application
-Support/baikor`), resuming their torrents; keep it set unless that's the point.
+Without `DOWNLOADER_DATA_DIR` both use the user's real directories (`~/Library/Application
+Support/baikor` on macOS; `docs/api.md` has the Linux ones), resuming their torrents; keep it
+set unless that's the point.
 
 ```bash
 cd gui && DOWNLOADER_DATA_DIR=/tmp/midwest-mainline-run/data pnpm tauri dev   # Vite plus the debug app, window in ~10 s; Ctrl-C stops both (pnpm then says "Command failed", harmless)
