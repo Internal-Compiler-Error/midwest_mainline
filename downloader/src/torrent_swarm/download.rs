@@ -124,6 +124,13 @@ impl TorrentSwarm {
         }
     }
 
+    /// Writes the blocks that have waited `memory.write_wait` for more of their piece to come.
+    pub(super) fn write_waiting(&mut self) {
+        for (piece, writes, runs) in self.in_flight.take_waited(self.tuning.memory.write_wait) {
+            self.disk.write(piece, &writes, runs);
+        }
+    }
+
     /// The piece's last block is in: what's left of it in memory is written, and once all of
     /// it is, it's read back and hashed (see `disk`). `piece_done` takes it from there.
     fn piece_assembled(&mut self, piece: u32, mut in_flight: InFlight) {
@@ -557,6 +564,29 @@ mod test {
         tokio::time::timeout(Duration::from_secs(10), serving).await.unwrap();
         wait_until_complete(&mut stats).await;
         assert_eq!(std::fs::read(&path).unwrap(), content());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A block whose piece gets no more for a while is written by the time `write_wait` is up,
+    /// though fewer than `write_behind` of the piece's blocks are waiting.
+    #[tokio::test]
+    async fn a_block_left_waiting_is_written_after_a_while() {
+        let (mut swarm, handle, path) = swarm("write-wait");
+        assert!(
+            swarm.tuning.memory.write_behind > 1,
+            "one block alone isn't written for the count"
+        );
+        swarm.tuning.memory.write_wait = Duration::from_millis(50);
+        tokio::spawn(swarm.work_loop());
+
+        let mut seeder = fake_peer(&handle, "10.0.0.1:6881").await;
+        open_as_seeder(&mut seeder).await;
+        let Some(Ok(BtMessage::Request(first))) = seeder.next().await else {
+            panic!("expected a request");
+        };
+        seeder.send(block(first)).await.unwrap();
+        let at = first.index as usize * PIECE + first.begin as usize;
+        wait_for_bytes_on_disk(&path, at, &content()[at..at + first.length as usize]).await;
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

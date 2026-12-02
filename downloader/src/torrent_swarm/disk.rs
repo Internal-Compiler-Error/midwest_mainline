@@ -1,7 +1,7 @@
 //! Writing blocks as they arrive and checking a piece from disk once it's all there.
 //!
-//! Writes run on the blocking pool, as many at once as there are, since each knows its place
-//! in the files. Two things about their timing matter, because a piece that fails its hash
+//! Writes run on the client's disk threads (`DiskPool`), as many at once as it has threads,
+//! since each knows its place in the files. Two things about their timing matter, because a piece that fails its hash
 //! convicts the peer that sent it (`piece_failed`), and it mustn't be for something we did:
 //!
 //! - A piece is read back only after every write of its blocks. Each piece counts the writes
@@ -12,6 +12,7 @@
 //!   piece is only downloaded afresh after a check, which is to say after all its writes.
 
 use super::SwarmEvent;
+use crate::disk_pool::DiskPool;
 use crate::storage::TorrentStorage;
 use crate::tally::Tally;
 use bytes::Bytes;
@@ -80,6 +81,7 @@ pub(super) struct Disk {
     /// bytes of blocks that have arrived and aren't written yet, this torrent's and the
     /// client's: the swarm adds a block's as it takes it, `write` takes them off
     pub(super) unwritten: Arc<Tally>,
+    pub(super) pool: DiskPool,
 }
 
 impl Disk {
@@ -91,7 +93,7 @@ impl Disk {
         let bytes: usize = runs.iter().map(Run::len).sum();
         writes.one_more();
         let (disk, writes) = (self.clone(), writes.clone());
-        tokio::task::spawn_blocking(move || {
+        self.pool.spawn(move || {
             let written = runs
                 .iter()
                 .try_for_each(|run| disk.storage.write_at(piece, run.begin, &run.blocks));
@@ -123,7 +125,7 @@ impl Disk {
         let _ = writes.check.set(Check { senders, span });
         if writes.one_fewer() {
             let disk = self.clone();
-            tokio::task::spawn_blocking(move || disk.check(piece, &writes));
+            self.pool.spawn(move || disk.check(piece, &writes));
         }
     }
 

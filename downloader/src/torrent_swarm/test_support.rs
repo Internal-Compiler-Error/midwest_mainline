@@ -163,6 +163,7 @@ pub(super) fn shared(settings: crate::config::SettingsWatch) -> Shared {
         external: ExternalAddress::default(),
         unwritten: Arc::default(),
         unsent: Arc::default(),
+        disk: Default::default(),
         shutdown: tokio_util::sync::CancellationToken::new(),
     }
 }

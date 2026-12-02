@@ -40,6 +40,19 @@ describe('the peer table', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  it('draws the rows in view of a swarm of a few dozen, with room kept for the rest', async () => {
+    // a private torrent's swarm: every row drawn is a row whose rates move, in sight or not
+    const peers = Array.from({ length: 60 }, (_, i) => peer(`10.0.0.${i + 1}:6881`))
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers })] }))
+    await $$(ADDRESSES)[0].waitForDisplayed()
+    await settled()
+    const rows = $$(`${PANEL} tbody tr[data-key]`)
+    expect(await rows.length).toBeLessThan(40)
+    const row = await rows[0].getSize('height')
+    expect(await $(`${PANEL} tbody`).getSize('height')).toBeCloseTo(peers.length * row, -1)
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('says how many peers it tried beside the ones it has, and by what they failed when asked', async () => {
     const reach = { connected: 34, incoming: 0, trying: 8, refused: 26, no_answer: 1429, no_route: 16, turned_away: 145, other: 0, limit: null }
     const peers = Array.from({ length: 34 }, (_, i) => peer(`10.0.0.${i + 1}:6881`))

@@ -8,6 +8,7 @@ pub mod config;
 pub mod control;
 mod defs;
 pub mod dht;
+mod disk_pool;
 pub mod eta;
 pub mod events;
 pub mod external;

@@ -230,17 +230,24 @@ impl TorrentStorage {
     /// One block of a piece, as a peer would request it: `begin` and `length` are relative to
     /// the piece. Reads only those bytes. A request reaching past the end of the piece is an
     /// error rather than being clamped -- BEP 3 has no notion of a short block on the wire.
+    #[cfg(test)]
     pub fn read_block(&self, piece: u32, begin: u32, length: u32) -> anyhow::Result<Box<[u8]>> {
+        self.read_range(self.block_range(piece, begin, length)?)
+    }
+
+    /// Where in the torrent the block lies.
+    pub fn block_range(&self, piece: u32, begin: u32, length: u32) -> anyhow::Result<Range<u64>> {
         let piece_range = self.piece_range(piece)?;
         let start = piece_range.start + begin as u64;
         let end = start + length as u64;
         if end > piece_range.end {
             anyhow::bail!("block {begin}+{length} runs past the end of piece {piece}");
         }
-        self.read_range(start..end)
+        Ok(start..end)
     }
 
-    fn read_range(&self, range: Range<u64>) -> anyhow::Result<Box<[u8]>> {
+    /// The bytes of `range` of the torrent, which mustn't run past its end.
+    pub fn read_range(&self, range: Range<u64>) -> anyhow::Result<Box<[u8]>> {
         let mut buf = vec![0u8; (range.end - range.start) as usize];
         self.read_into(range.start, &mut buf)?;
         Ok(buf.into_boxed_slice())

@@ -278,6 +278,10 @@ tunables! {
         /// enough that a fast peer's piece goes to disk in a few writes rather than one per
         /// block, few enough that what waits is small beside what's on the wire.
         write_behind: Count = 16.0, 1.0 => 4096.0, Live;
+        /// How long a piece's blocks may wait in memory for `write_behind` of them to be
+        /// there. A slow peer's piece is written by this and not by the count, so what it
+        /// holds of `unwritten` it holds no longer than this. Looked at once a second.
+        write_wait: Secs = 2.0, 0.0 => 5.0 * MINUTE, Live;
         /// How much of what is queued for a peer goes to its socket in one write.
         write_batch: Bytes = 256.0 * KIB, 16.0 * KIB => 16.0 * MIB, NewConnections;
     }

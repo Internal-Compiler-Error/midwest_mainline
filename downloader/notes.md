@@ -1016,6 +1016,21 @@ was good.
   together were 224 MiB.
 - A write that fails stops the torrent (`WriteFailed`), and its piece's check reports the
   failure rather than a hash that couldn't have matched.
+- The blocking pool was the wrong place for any of it. It starts a thread whenever a task
+  comes and none is idle, up to 512, and an upload was a task a requested block: twenty
+  peers with 500 requests each (`sharing.queued_requests`) had the client at 526 threads,
+  which showed in the GUI as 586 and as time in the kernel. Writes were a stalled disk away
+  from the same, 128 MiB of `unwritten` being 512 writes of 16 blocks. The swarms' disk work
+  now runs on 16 threads of the client's own (`disk_pool.rs`), what's beyond them waiting
+  its turn. And a peer has one read under way at a time, of everything it asked for during
+  the last, blocks that follow one another read as one (`read_for`, `read_runs`). Against
+  `examples/seeds.rs` on loopback, 20 leechers asking for 500 blocks at a time, in order:
+  1.65 GiB/s up on 526 threads before, 3.06 GiB/s on 30 after, and the kernel's share of a
+  GiB sent down from 2.2 core-seconds to 1.5. Downloading from 200 seeds was 0.94 GiB/s
+  before and about 1 GiB/s after.
+- A piece's blocks that wait for `write_behind` of them are written after `write_wait`
+  (2 s) whatever their number, so a slow peer's piece doesn't hold 15 blocks of `unwritten`
+  for as long as the peer takes.
 - Uploads were already limited to verified pieces (`serve_request`), so nothing unverified
   is served from disk.
 - The bytes queued and not yet written (`TorrentSwarm::unwritten`) count against the

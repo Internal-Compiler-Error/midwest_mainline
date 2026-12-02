@@ -41,6 +41,16 @@
   },
   {
     "group": "memory",
+    "name": "write_wait",
+    "about": "How long a piece's blocks may wait in memory for `write_behind` of them to be there. A slow peer's piece is written by this and not by the count, so what it holds of `unwritten` it holds no longer than this. Looked at once a second.",
+    "unit": "secs",
+    "default": 2.0,
+    "min": 0.0,
+    "max": 300.0,
+    "applies": "live"
+  },
+  {
+    "group": "memory",
     "name": "write_batch",
     "about": "How much of what is queued for a peer goes to its socket in one write.",
     "unit": "bytes",

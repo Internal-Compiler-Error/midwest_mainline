@@ -42,9 +42,14 @@ often as it likes and for the one torrent it's showing the details of.
   speed the swarm measures it at (`Rates::from`), where starting from nothing would show
   everything it ever sent as sent in the last half second.
 
-**The page draws what's in view.** A `DataTable` of more than 80 rows draws the rows in its
-scrolled window and a dozen either side, with spacer rows for the rest; shorter tables are
-whole, as before, and keep their fades and glides. The details panel is one panel for
+**The page draws what's in view.** A `DataTable` draws the rows in its scrolled window and a
+dozen either side, with spacer rows for the rest. It first did so only past 80 rows, shorter
+tables being drawn whole to keep their fades and glides. But a private torrent's swarm is a
+few dozen peers in a panel that shows seven: with 79 peers sorted by a rate, all drawn, the
+page's thread was busy 52% of the time and held frames for 150 ms, against 12% with the rows
+in view drawn (Chrome, twice each). So there is no number now: every table draws what's in
+view, and rows fade and glide in a table whose rows are all drawn, which is one that fits or
+nearly does. The details panel is one panel for
 whichever torrent is shown (it was built anew per torrent), told whose rows a table's are
 (`of`) so that another torrent's arrive at once and from the top.
 
