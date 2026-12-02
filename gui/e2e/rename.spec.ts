@@ -49,7 +49,12 @@ describe("renaming a torrent's files", () => {
     expect(await files()).toEqual([`${NAME}/sub/a.bin`, `${NAME}/b.txt`])
     expect(existsSync(join(downloads(), NAME, 'b.txt'))).toBe(true)
 
-    await $('(//main//table)[1]//tbody/tr[1]').click()
+    // The only torrent's details open by themselves, unless they were shut before, which the
+    // page remembers from one run to the next. A click on its row opens them then, and would
+    // shut them otherwise: it's only clicked when it isn't the one showing.
+    const listed = $('(//main//table)[1]//tbody/tr[1]')
+    await listed.waitForDisplayed()
+    if ((await listed.getAttribute('data-state')) !== 'selected') await listed.click()
     await pick(`${NAME}/b.txt`, 'Rename “b.txt”')
     await field().waitForDisplayed()
     await field().setValue('notes.txt')
