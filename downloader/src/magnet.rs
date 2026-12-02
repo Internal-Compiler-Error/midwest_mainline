@@ -513,4 +513,17 @@ mod test {
         assert!(!is_magnet_uri("/home/me/file.torrent"));
         assert!(!is_magnet_uri("./relative.torrent"));
     }
+
+    /// The fuzzer starts from the links in `fuzz/seeds/parse_magnet`, so each has to be a
+    /// magnet link, or one to a feed.
+    #[test]
+    fn the_fuzz_seeds_are_magnet_links() {
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../fuzz/seeds/parse_magnet");
+        for seed in std::fs::read_dir(seeds).unwrap() {
+            let path = seed.unwrap().path();
+            let uri = std::fs::read_to_string(&path).unwrap();
+            let feed = matches!(parse_feed(&uri), Ok(Some(_)));
+            assert!(feed || parse_magnet(&uri).is_ok(), "{path:?}");
+        }
+    }
 }

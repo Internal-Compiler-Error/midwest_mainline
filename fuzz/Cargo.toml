@@ -1,0 +1,45 @@
+# The fuzz targets, run with cargo-fuzz (`cargo +nightly fuzz run <target>`; see README.md).
+# A workspace of its own: it needs a nightly compiler, which the rest does not.
+[package]
+name = "midwest-mainline-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+midwest_mainline = { path = "../dht" }
+downloader = { path = "../downloader" }
+
+[[bin]]
+name = "krpc_decode"
+path = "fuzz_targets/krpc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_torrent"
+path = "fuzz_targets/parse_torrent.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_magnet"
+path = "fuzz_targets/parse_magnet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "peer_wire"
+path = "fuzz_targets/peer_wire.rs"
+test = false
+doc = false
+bench = false

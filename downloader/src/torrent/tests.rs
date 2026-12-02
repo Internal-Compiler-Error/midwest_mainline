@@ -917,3 +917,13 @@ fn a_files_bytes_are_those_of_the_verified_pieces_it_is_in() {
     // a bitfield too short to be this torrent's says nothing of the files past its end
     assert_eq!(t.bytes_had(&bitvec![u8, Msb0; 1; 3]), [250, 10, 0, 0]);
 }
+
+/// The fuzzer starts from the files in `fuzz/seeds/parse_torrent`, so each has to be a torrent.
+#[test]
+fn the_fuzz_seeds_are_torrents() {
+    let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../fuzz/seeds/parse_torrent");
+    for seed in std::fs::read_dir(seeds).unwrap() {
+        let path = seed.unwrap().path();
+        parse_torrent(&std::fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{path:?}: {e:#}"));
+    }
+}

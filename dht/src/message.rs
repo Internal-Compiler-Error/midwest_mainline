@@ -36,6 +36,8 @@ pub mod get_peers_query;
 pub mod item_queries;
 pub mod ping_announce_peer_response;
 pub mod ping_query;
+#[cfg(test)]
+mod proptests;
 pub mod sample_infohashes_query;
 
 /// Compact peer info: 4 (IPv4) or 16 (IPv6) address bytes, then the port, all big endian.

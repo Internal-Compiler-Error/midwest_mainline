@@ -227,6 +227,15 @@ unit tests on in-memory SQLite, which is the fastest loop for a change there:
 cargo test -p midwest_mainline
 ```
 
+The parsers of untrusted bytes (DHT packets, .torrent files, magnet links, peer messages) each
+have a fuzz target in `fuzz/`, a workspace of its own that wants a nightly compiler and
+cargo-fuzz. `fuzz/README.md` has the commands; one target for a minute:
+
+```bash
+RUSTFLAGS="--cfg tokio_unstable" cargo +nightly fuzz run krpc_decode \
+    fuzz/corpus/krpc_decode fuzz/seeds/krpc_decode -- -dict=fuzz/bencode.dict -max_total_time=60
+```
+
 ## Run (human path)
 
 Without `DOWNLOADER_DATA_DIR` both use the user's real directories (`~/Library/Application
