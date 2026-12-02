@@ -729,6 +729,7 @@ impl TorrentSwarm {
         self.drop_blocked_peers();
         self.time_out_peers();
         self.request_layers();
+        self.write_waiting();
         self.schedule();
         self.send_held_uploads();
         self.prune_known();

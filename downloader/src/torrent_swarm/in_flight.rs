@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// One claimant's share of an in-flight piece: where it is in requesting the blocks.
 struct Claim {
@@ -71,6 +72,8 @@ pub(super) struct InFlight {
     blocks: Vec<Option<Bytes>>,
     /// how many of `blocks` there are
     unwritten: usize,
+    /// when the first of them came
+    waiting_since: Option<Instant>,
     /// the writes of its blocks under way, which its check waits for
     pub(super) writes: Arc<PieceWrites>,
     /// the piece's length
@@ -123,6 +126,7 @@ impl InFlight {
         Self {
             blocks: vec![None; received.len()],
             unwritten: 0,
+            waiting_since: None,
             writes: PieceWrites::new(),
             size,
             wire_len: torrent.wire_piece_len(piece).expect("piece index in range"),
@@ -275,6 +279,7 @@ impl InFlight {
         }
         self.blocks[n] = Some(block.data.clone());
         self.unwritten += 1;
+        self.waiting_since.get_or_insert_with(Instant::now);
         Stored::Added { blocks_left: self.left }
     }
 
@@ -310,6 +315,7 @@ impl InFlight {
             open = whole;
         }
         self.unwritten = 0;
+        self.waiting_since = None;
         runs
     }
 
@@ -366,6 +372,16 @@ impl InFlightPieces {
     pub(super) fn take_unwritten(&mut self, piece: u32, at_least: usize) -> Option<(Arc<PieceWrites>, Vec<Run>)> {
         let f = self.pieces.get_mut(&piece)?;
         (f.unwritten() >= at_least.max(1)).then(|| (f.writes.clone(), f.take_unwritten()))
+    }
+
+    /// `InFlight::take_unwritten` of every piece whose blocks have waited `wait` or longer.
+    pub(super) fn take_waited(&mut self, wait: Duration) -> Vec<(u32, Arc<PieceWrites>, Vec<Run>)> {
+        let waited = |f: &&mut InFlight| f.waiting_since.is_some_and(|since| since.elapsed() >= wait);
+        let pieces = self.pieces.iter_mut().map(|(&piece, f)| (piece, f));
+        pieces
+            .filter(|(_, f)| waited(f))
+            .map(|(piece, f)| (piece, f.writes.clone(), f.take_unwritten()))
+            .collect()
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (u32, &InFlight)> {
