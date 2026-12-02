@@ -28,6 +28,7 @@ let built = $state<Date | null>(null)
 let error = $state('')
 /** an address's country, as a lower-case ISO code; null when the database has none for it */
 const known = new SvelteMap<string, string | null>()
+// eslint-disable-next-line svelte/prefer-svelte-reactivity -- a note of what was asked for, which nothing is drawn from
 const asked = new Set<string>()
 
 async function load() {

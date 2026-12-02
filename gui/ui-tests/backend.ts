@@ -46,6 +46,7 @@ export function install(initial: string, opening: string) {
   const listeners = new Map<string, number>()
   let nextCallback = 1
   let nextId = 1000
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each command has arguments of its own
   const handlers: Record<string, (args: any) => unknown> = {
     // as the app's: the list without each torrent's lists, and one torrent with them
     torrents: () =>

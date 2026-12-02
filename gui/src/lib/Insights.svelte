@@ -14,6 +14,9 @@
   let pieceTorrent = $state<string | null>(null)
 
   /** an axis tick: a round number, so the zeros rate() pads to three figures are dropped */
+  /// What a cell of the piece map is drawn in: the theme's colours for one, which its legend
+  /// is drawn in too. A chart is a canvas, and has to be told them.
+  const piece = (which: 'held' | 'early' | 'late' | 'failed') => getComputedStyle(document.documentElement).getPropertyValue(`--piece-${which}`).trim()
   const rateTick = (bps: number) => rate(bps).replace(/\.0+ |(\.\d*?[1-9])0+ /, '$1 ')
   const short = (addr: string) => addr.replace(/^\[?([^\]]+)\]?:(\d+)$/, '$1:$2')
 
@@ -248,13 +251,13 @@
         show: false,
         type: 'piecewise',
         pieces: [
-          { value: -2, color: '#ef4444' },
-          { value: -1, color: '#64748b' },
-          { min: 0, max: 0.2, color: '#22d3ee' },
+          { value: -2, color: piece('failed') },
+          { value: -1, color: piece('held') },
+          { min: 0, max: 0.2, color: piece('early') },
           { min: 0.2, max: 0.4, color: '#38bdf8' },
           { min: 0.4, max: 0.6, color: '#3b82f6' },
           { min: 0.6, max: 0.8, color: '#8b5cf6' },
-          { min: 0.8, max: 1.01, color: '#a855f7' },
+          { min: 0.8, max: 1.01, color: piece('late') },
         ],
       },
       series: [
@@ -273,8 +276,8 @@
   let shownFeed = $derived((filter ? insights.feed.filter((e) => e.kind === filter) : insights.feed).slice(-200).reverse())
 
   function describe(e: Stamped): string {
-    const { seq: _s, at_ms: _a, kind: _k, ...rest } = e
-    return Object.entries(rest)
+    return Object.entries(e)
+      .filter(([k]) => k !== 'seq' && k !== 'at_ms' && k !== 'kind')
       .map(([k, v]) => `${k}=${typeof v === 'object' && v !== null ? JSON.stringify(v) : typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(3) : String(v)}`)
       .join('  ')
   }
@@ -286,7 +289,7 @@
     <span><b class="text-foreground">{connected.length}</b> peers connected</span>
     <span><b class="text-foreground">{insights.dialsFailed}</b> dials failed</span>
     <span><b class="text-foreground">{humanBytes(insights.wasted)}</b> wasted in {insights.wastedBlocks} blocks</span>
-    {#if insights.lagged > 0}<span class="text-amber-600 dark:text-amber-400">{insights.lagged} events missed (the panel fell behind)</span>{/if}
+    {#if insights.lagged > 0}<span class="text-warning">{insights.lagged} events missed (the panel fell behind)</span>{/if}
     <Button variant="ghost" size="xs" class="ml-auto" onclick={() => insights.clear()}>reset</Button>
   </div>
 
@@ -304,11 +307,11 @@
           <h3 class="font-medium">Piece map</h3>
           {#if pieceMaps.length > 1}
             <Select.Root type="single" value={shownPieces?.info_hash} onValueChange={(v) => (pieceTorrent = v)}>
-              <Select.Trigger size="sm" class="max-w-64 px-1.5 text-xs data-[size=sm]:h-6" aria-label="torrent">
+              <Select.Trigger size="xs" class="max-w-64" aria-label="torrent">
                 <span class="truncate">{shownPieces?.name}</span>
               </Select.Trigger>
               <Select.Content>
-                {#each pieceMaps as m (m.info_hash)}<Select.Item class="text-xs" value={m.info_hash} label={m.name} />{/each}
+                {#each pieceMaps as m (m.info_hash)}<Select.Item size="xs" value={m.info_hash} label={m.name} />{/each}
               </Select.Content>
             </Select.Root>
           {:else if shownPieces}
@@ -322,9 +325,9 @@
         </div>
       {/snippet}
       <div class="flex gap-3 text-muted-foreground">
-        <span><i class="inline-block size-2 rounded-sm bg-slate-500"></i> had at start</span>
-        <span><i class="inline-block size-2 rounded-sm bg-cyan-400"></i> early <i class="inline-block size-2 rounded-sm bg-purple-500"></i> late</span>
-        <span><i class="inline-block size-2 rounded-sm bg-red-500"></i> failed a hash check</span>
+        <span><i class="inline-block size-2 rounded-sm bg-piece-held"></i> had at start</span>
+        <span><i class="inline-block size-2 rounded-sm bg-piece-early"></i> early <i class="inline-block size-2 rounded-sm bg-piece-late"></i> late</span>
+        <span><i class="inline-block size-2 rounded-sm bg-piece-failed"></i> failed a hash check</span>
       </div>
     </Panel>
     <Panel title="Peers found, by source" chart={discovery} height="h-44" />
@@ -335,7 +338,7 @@
     <Panel title="Why dials failed" note="(every attempt, retries too)" chart={dialFailures} height="h-44" />
 
     <Panel title="Announces">
-      <ul class="mt-1 max-h-44 overflow-auto font-mono text-[11px] leading-4">
+      <ul class="mt-1 max-h-44 overflow-auto font-mono text-2xs leading-4">
         {#each [...insights.announces].reverse() as a (a.seq)}
           <li class="truncate" class:text-destructive={!a.ok}>
             {timeOfDay(a.at)} {a.url.replace(/^\w+:\/\//, '').slice(0, 32)} → {a.ok ? `${a.peers} peers, ${a.detail}` : a.detail}
@@ -346,7 +349,7 @@
       </ul>
     </Panel>
     <Panel class="xl:col-span-2" title="Lifecycle">
-      <ul class="mt-1 max-h-44 overflow-auto font-mono text-[11px] leading-4">
+      <ul class="mt-1 max-h-44 overflow-auto font-mono text-2xs leading-4">
         {#each [...insights.lifecycle].reverse() as e (e.seq)}
           <li class="truncate">{timeOfDay(e.at_ms)} <b>{e.kind}</b> {describe(e)}</li>
         {:else}
@@ -372,7 +375,7 @@
           {/each}
         </div>
       {/snippet}
-      <ul class="mt-1 max-h-56 overflow-auto font-mono text-[11px] leading-4 select-text">
+      <ul class="mt-1 max-h-56 overflow-auto font-mono text-2xs leading-4 select-text">
         {#each shownFeed as e (e.seq + '-' + e.at_ms)}
           <li class="truncate"><span class="text-muted-foreground">{timeOfDay(e.at_ms)}</span> <b>{e.kind}</b> {describe(e)}</li>
         {/each}

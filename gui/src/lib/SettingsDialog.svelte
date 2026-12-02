@@ -307,7 +307,7 @@
             title="A free port is found at each start, and the status bar shows which. Port mapping follows it; a port forwarded by hand on the router can't, and needs a fixed one."
           >
             <Switch id="any-port" bind:checked={anyPort} />
-            <Label for="any-port" class="font-normal">A different one each start</Label>
+            <Label for="any-port"><span class="font-normal">A different one each start</span></Label>
           </span>
         </div>
 
@@ -369,7 +369,7 @@
 
         <Label
           for="blocklist"
-          class="self-start pt-1.5"
+          class="mt-1.5 self-start"
           title="Address ranges never dialled or accepted: a file of P2P lines (name:first-last) or CIDR ones (1.2.3.0/24). Read again whenever it's chosen."
           >Blocklist</Label
         >
@@ -381,11 +381,11 @@
               <Button
                 variant="outline"
                 size="sm"
-                class="min-w-0 flex-[1_1_9rem] shrink justify-start font-normal"
+                class="min-w-0 flex-[1_1_9rem] shrink justify-start"
                 aria-label="blocklist file, click to choose another"
                 onclick={pickBlocklist}
               >
-                <MiddleTruncate text={blocklistPath} tail={12} />
+                <span class="contents font-normal"><MiddleTruncate text={blocklistPath} tail={12} /></span>
               </Button>
             {:else}
               <span class="text-muted-foreground">None</span>
@@ -396,7 +396,7 @@
           {/if}
         </div>
 
-        <Label for="blocked-address" class="self-start pt-1.5" title="Single addresses never dialled or accepted, besides the blocklist's"
+        <Label for="blocked-address" class="mt-1.5 self-start" title="Single addresses never dialled or accepted, besides the blocklist's"
           >Blocked addresses</Label
         >
         <div class="flex min-w-0 flex-col gap-2">
@@ -598,7 +598,7 @@
           <Label for="identity-prefix" title="The first characters of the 20-byte peer id, sent in every handshake and tracker announce. Most clients use -XX1234-: two letters for the client, four for its version."
             >Peer id starts with</Label
           >
-          <Input id="identity-prefix" bind:value={draft.client.peer_id_prefix} maxlength={20} spellcheck={false} class="h-8 font-mono" />
+          <Input id="identity-prefix" bind:value={draft.client.peer_id_prefix} maxlength={20} spellcheck={false} data-mono class="h-8" />
 
           <Label for="identity-fill" title="How the rest of the peer id is made up, fresh at each start. Clients differ, and a tracker can see the difference."
             >Rest of the peer id</Label
@@ -649,8 +649,8 @@
              chosen, Save or no Save, and Cancel doesn't take it back -->
         <Label for="theme">Colour scheme</Label>
         <!-- opens the schemes laid out as previews: a name tells nobody what a scheme looks like -->
-        <Button id="theme" variant="outline" size="sm" class="w-48 max-w-full min-w-0 justify-between font-normal" onclick={() => (pickingTheme = true)}>
-          <span class="truncate">{THEMES.find((t) => t.id === theme.current)?.name}</span>
+        <Button id="theme" variant="outline" size="sm" class="w-48 max-w-full min-w-0 justify-between" onclick={() => (pickingTheme = true)}>
+          <span class="truncate font-normal">{THEMES.find((t) => t.id === theme.current)?.name}</span>
           <Palette class="text-muted-foreground" />
         </Button>
         <ThemePicker bind:open={pickingTheme} />
@@ -699,7 +699,7 @@
     {/if}
     </div>
     <Dialog.Footer class="flex-row items-center justify-end">
-      <Button variant="link" size="sm" class="mr-auto px-0 text-muted-foreground" onclick={() => (showingLicences = true)}>Licences</Button>
+      <Button variant="quiet" size="sm" class="mr-auto -ml-2.5" onclick={() => (showingLicences = true)}>Licences</Button>
       <Licences bind:open={showingLicences} />
       <Button variant="outline" onclick={() => (isOpen = false)}>Cancel</Button>
       <Button onclick={save} disabled={!draft}>Save</Button>

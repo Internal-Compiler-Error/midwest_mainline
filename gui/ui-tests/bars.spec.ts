@@ -10,7 +10,7 @@ const bars = () =>
       [...document.querySelectorAll('main table')][0]
         ? [...[...document.querySelectorAll('main table')][0].querySelectorAll('tbody tr')].map((row) => [
             row.querySelector('td')!.textContent!.trim(),
-            (row.querySelector('[data-bar]') as HTMLElement).style.width,
+            (row.querySelector('[data-bar]') as HTMLElement).style.getPropertyValue('--done'),
           ])
         : [],
     ),

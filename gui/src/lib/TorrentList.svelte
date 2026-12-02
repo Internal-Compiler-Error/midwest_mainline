@@ -53,7 +53,7 @@
   import * as ContextMenu from '$lib/components/ui/context-menu'
   import * as Dialog from '$lib/components/ui/dialog'
   import { isMagnetUri, sourceName, type TorrentId } from './api'
-  import DataTable, { type Column } from './DataTable.svelte'
+  import { DataTable, type Column } from '$lib/components/ui/data-table'
   import { REVEAL, dayOf, humanBytes, percent } from './format'
   import Flip from './Flip.svelte'
   import Num from './Num.svelte'
@@ -160,7 +160,6 @@
   selected={selected === null ? null : String(selected)}
   onrow={(t) => onselect(t.id)}
   many
-  class="[&_tbody_td]:pb-5"
   actionsWidth={36}
 >
   {#snippet cell(t, col)}
@@ -282,8 +281,9 @@
       <div class="mx-2 mb-1.5 h-2 overflow-hidden rounded-full bg-foreground/10">
         <div
           data-bar
-          class="h-full rounded-full transition-[width] duration-300 ease-linear"
-          style="width: {+(done * 100).toFixed(2)}%; background: {tone(t)}"
+          class="h-full w-(--done) rounded-full bg-(--tone) transition-width duration-300 ease-linear"
+          style:--done="{+(done * 100).toFixed(2)}%"
+          style:--tone={tone(t)}
         ></div>
       </div>
     {/if}

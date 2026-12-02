@@ -8,7 +8,7 @@
 </script>
 
 <div role="status" aria-label="loading" class="flex animate-pulse flex-col gap-2.5 p-2.5 motion-reduce:animate-none">
-  {#each { length: rows } as _, row (row)}
+  {#each { length: rows }, row (row)}
     <div class="flex items-center gap-3">
       <span class={['h-3 rounded-sm bg-foreground/10', NAMES[row % NAMES.length]]}></span>
       <span class="ml-auto h-3 w-12 rounded-sm bg-foreground/10"></span>

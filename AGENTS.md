@@ -16,6 +16,10 @@ Single-context: one root `CONTEXT.md` + `docs/adr/`. See `docs/agents/domain.md`
 
 What's implemented, in progress, and next (in order) is in `docs/beps.md`. Keep it current when you implement one.
 
+### GUI lint
+
+After a change under `gui/`, run `pnpm lint` there and fix every error. ESLint checks the code, and `@shadcn/lint` checks that classes and styles keep to the design system. `gui/eslint.config.js` keeps every rule at its default, and there is no list of accepted findings, so fix the code and leave the rules alone. A look that a caller wants from a component in `gui/src/lib/components/ui` goes into that component as a size, a variant or an option. A value computed from data reaches a class through a CSS custom property (`style:--share="{x}%"` with `w-(--share)`). Where neither is possible, disable the rule on that line and give the reason.
+
 ## Branches and commit messages
 
 Loosely the Linux mailing list's conventions, adapted. The key words MUST, SHOULD and MAY are as in RFC 2119. SHOULD means there is a default and you need a reason to leave it; where another shape reads better for a particular change, use it.

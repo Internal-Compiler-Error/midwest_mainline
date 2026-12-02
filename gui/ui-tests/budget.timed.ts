@@ -2,6 +2,7 @@
 // the one that's shown, every figure moving at every poll. The limits are loose, to catch a
 // change of kind (everything drawn, everything kept) and not a change of degree. Timed, so run
 // apart from the other specs and alone (`pnpm test:ui:timed`, see wdio.ui.conf.ts).
+import type { TorrentRow } from '../src/lib/api'
 import { open, trouble } from './backend'
 import { downloading, peer, state, tracker } from './fixtures'
 
@@ -17,7 +18,7 @@ const TORRENTS = [
 const live = () =>
   browser.execute(() => {
     setInterval(() => {
-      for (const t of window.__backend.state.torrents as any[]) {
+      for (const t of window.__backend.state.torrents as Extract<TorrentRow, { kind: 'downloading' }>[]) {
         t.download_bps = Math.round(Math.random() * 5e6)
         t.upload_bps = Math.round(Math.random() * 1e5)
         t.downloaded += 1000

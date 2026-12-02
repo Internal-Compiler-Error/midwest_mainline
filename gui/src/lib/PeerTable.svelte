@@ -4,7 +4,7 @@
   import type { Peer } from './api'
   import { TRANSPORTS, peerFlagPlaces, peerFlags } from './api'
   import { countries } from './countries.svelte'
-  import DataTable, { type Column } from './DataTable.svelte'
+  import { DataTable, type Column } from '$lib/components/ui/data-table'
   import { humanBytes, percent } from './format'
   import Num from './Num.svelte'
   import Rate from './Rate.svelte'
@@ -43,7 +43,8 @@
   rows={peers}
   rowKey={(p) => p.addr}
   {columns}
-  class={stopped ? 'text-xs text-muted-foreground' : 'text-xs'}
+  small
+  muted={stopped}
 >
   {#snippet cell(peer, col)}
     {#if col.key === 'addr'}
@@ -60,7 +61,7 @@
         <span class="inline-flex items-center gap-1.5" title={countries.name(code)}>
           {#if countries.flag(code)}
             <!-- the hairline keeps a flag with a white edge from running into a light page -->
-            <img src={countries.flag(code)} alt="" class="h-3 w-4 shrink-0 rounded-[2px] object-cover ring-1 ring-foreground/15" />
+            <img src={countries.flag(code)} alt="" class="h-3 w-4 shrink-0 rounded-xs object-cover ring-1 ring-foreground/15" />
           {/if}
           <span class="uppercase">{code}</span>
         </span>

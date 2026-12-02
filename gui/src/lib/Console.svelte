@@ -17,13 +17,13 @@
 
   function level(line: string): string {
     if (line.includes(' ERROR ')) return 'text-destructive'
-    if (line.includes('  WARN ')) return 'text-amber-600 dark:text-amber-400'
+    if (line.includes('  WARN ')) return 'text-warning'
     return ''
   }
 </script>
 
 <div
-  class="h-full overflow-auto bg-card px-3 py-1 font-mono text-[11.5px] leading-4 whitespace-pre select-text"
+  class="h-full overflow-auto bg-card px-3 py-1 font-mono text-2xs leading-4 whitespace-pre select-text"
   bind:this={scroller}
   {onscroll}
 >

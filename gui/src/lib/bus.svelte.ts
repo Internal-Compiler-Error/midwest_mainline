@@ -120,8 +120,10 @@ export class Insights {
   wastedBlocks = $state(0)
 
   /** last traffic totals per torrent, to turn them into rates */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping between batches, which nothing is drawn from
   private lastTraffic = new Map<string, { at: number; down: number; up: number }>()
   /** rates land in one-second buckets across torrents */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- published by hand, once a batch (see `ratesChanged`)
   private buckets = new Map<number, RatePoint>()
   private departed: string[] = []
   /** what this batch adds to `picks`, and whether `buckets` changed; both are published once
@@ -129,6 +131,7 @@ export class Insights {
   private newPicks: Pick[] = []
   private ratesChanged = false
   /** peers whose `pieces` went up in place this batch: set again once, at its end */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping within a batch, which nothing is drawn from
   private recounted = new Set<string>()
 
   private queued: Stamped[] = []

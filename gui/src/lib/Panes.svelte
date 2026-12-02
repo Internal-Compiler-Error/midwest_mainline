@@ -78,10 +78,10 @@
   /// How tall the pane's box is. One the user has dragged is exactly as tall as it was left,
   /// whatever is in it. One nobody has touched is as tall as what's in it up to the height it
   /// came with, or, for the last, at least that height and then whatever room there is.
-  function boxed(pane: Pane): string {
+  function boxed(pane: Pane): { is: 'set' | 'filling' | 'free'; px: number } {
     const set = heights[pane.key]
-    if (set !== undefined) return `height: ${Math.max(MIN_HEIGHT, set)}px; flex: none`
-    return fills(pane) ? `flex: 1 0 ${pane.height}px` : `max-height: ${pane.height}px`
+    if (set !== undefined) return { is: 'set', px: Math.max(MIN_HEIGHT, set) }
+    return { is: fills(pane) ? 'filling' : 'free', px: pane.height }
   }
 
   /// whether every pane is showing, in the order and at the heights the stack came with
@@ -247,8 +247,9 @@
     <!-- a carried pane's own goes faint: it marks where it would land -->
     <section
       aria-label={pane.label}
-      class={['flex min-w-0 flex-col', fills(pane) ? 'flex-1' : 'shrink-0', drag?.key === pane.key && 'opacity-30']}
-      style="translate: 0 {carried.get(pane.key) ?? 0}px; transition: translate {drag ? GLIDE : 0}ms {EASE}"
+      class={['flex min-w-0 translate-y-(--carried) flex-col transition-transform duration-(--glide) ease-glide', fills(pane) ? 'flex-1' : 'shrink-0', drag?.key === pane.key && 'opacity-30']}
+      style:--carried="{carried.get(pane.key) ?? 0}px"
+      style:--glide="{drag ? GLIDE : 0}ms"
     >
       <!-- the heading is the handle; what's in it (a tab, a count) still takes its own clicks.
            A focusable handle that moves its pane is a widget Svelte's checks don't know -->
@@ -263,19 +264,26 @@
         <GripVertical class="size-3.5 shrink-0 text-muted-foreground/50 group-hover:text-muted-foreground" />
         {@render heading(pane.key)}
         <!-- its own press mustn't pick the pane up -->
+        <span class="ml-auto flex shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
         <Button
           variant="ghost"
           size="icon-xs"
-          class="ml-auto shrink-0 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
           title="hide this section (the sections menu brings it back)"
           onpointerdown={(e: PointerEvent) => e.stopPropagation()}
           onclick={() => put(pane.key, true)}><X /></Button
         >
+        </span>
       </header>
       <!-- The scrollbar's room is kept whether it shows or not: a table in here is as wide as
            the room it's given, so where a scrollbar takes room, one coming or going would
            resize the table, which can bring it back or send it away again. -->
-      <div class="min-h-0 overflow-auto rounded-md border [scrollbar-gutter:stable]" style={boxed(pane)}>
+      <div
+        class={[
+          'min-h-0 overflow-auto rounded-md border [scrollbar-gutter:stable]',
+          { set: 'h-(--box) flex-none', filling: 'shrink-0 grow basis-(--box)', free: 'max-h-(--box)' }[boxed(pane).is],
+        ]}
+        style:--box="{boxed(pane).px}px"
+      >
         {@render body(pane.key)}
       </div>
       <!-- taller than the line it draws, so it's easy to take hold of -->

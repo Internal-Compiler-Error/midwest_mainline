@@ -94,6 +94,12 @@
 :root,
 [data-theme] {
 	--success: oklch(0.596 0.145 163.225);
+	--warning: oklch(0.666 0.179 58.318);
+	/* a cell of the piece map: had at the start, come early, come late, failed its hash */
+	--piece-held: #64748b;
+	--piece-early: #22d3ee;
+	--piece-late: #a855f7;
+	--piece-failed: #ef4444;
 	--destructive-text: color-mix(in oklab, oklch(from var(--destructive) min(l, 0.58) c h) 75%, var(--foreground));
 	--radius: 0.625rem;
 	--font-sans: 'Inter Variable', sans-serif;
@@ -113,6 +119,7 @@
 .dark,
 :where([data-theme]).dark {
 	--success: oklch(0.765 0.177 163.223);
+	--warning: oklch(0.828 0.189 84.429);
 	--destructive-text: oklch(from var(--destructive) max(l, 0.7) c h);
 }
 
@@ -155,6 +162,11 @@
 	--color-destructive: var(--destructive);
 	--text-color-destructive: var(--destructive-text);
 	--color-success: var(--success);
+	--color-warning: var(--warning);
+	--color-piece-held: var(--piece-held);
+	--color-piece-early: var(--piece-early);
+	--color-piece-late: var(--piece-late);
+	--color-piece-failed: var(--piece-failed);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-accent: var(--accent);
 	--color-muted-foreground: var(--muted-foreground);
@@ -171,6 +183,12 @@
 	--color-background: var(--background);
 	/* motion.ts's `settle`, for what CSS moves */
 	--ease-settle: cubic-bezier(0.3, 0, 0.2, 1);
+	/* what a pane glides on when another is carried past it */
+	--ease-glide: cubic-bezier(0.22, 1, 0.36, 1);
+	--transition-property-width: width;
+	--transition-property-grow: flex-grow;
+	/* logs and lists of events, which are read a line at a time and want many lines */
+	--text-2xs: 0.6875rem;
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
 	--radius-lg: var(--radius);

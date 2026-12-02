@@ -8,7 +8,7 @@ import { SCHEMES } from 'virtual:themes'
 /** The schemes on offer: the app's own, then the others. */
 export const THEMES = [{ id: 'default', name: 'Default', group: '', only: null }, ...SCHEMES]
 /** the lists they're offered under, in order; the app's own comes first, under no heading */
-export const GROUPS = [...new Set(THEMES.map((t) => t.group))]
+export const GROUPS = THEMES.map((t) => t.group).filter((group, i, all) => all.indexOf(group) === i)
 
 export const MODES = [
   ['system', 'Match the system'],

@@ -106,6 +106,7 @@
   })
   /// in the library's order, a group's tunables together
   const groups = $derived.by(() => {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- filled and spread here, before anything can watch it
     const groups = new Map<string, Tunable[]>()
     for (const t of matching) groups.set(t.group, [...(groups.get(t.group) ?? []), t])
     return [...groups]

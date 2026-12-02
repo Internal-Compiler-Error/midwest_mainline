@@ -55,7 +55,7 @@ const spring = bezier(0.32, 0.72, 0, 1)
  * `tuck` does, has everything in it laid out again on every frame, and a panel of tables
  * can't be laid out sixty times a second; a slide is the compositor's work alone and keeps
  * the display's own rate. Its parent has to be positioned, and the sheet opaque. */
-export function rise(_node: HTMLElement): TransitionConfig {
+export const rise: (node: HTMLElement) => TransitionConfig = () => {
   return {
     duration: MOTION && 380,
     easing: spring,
