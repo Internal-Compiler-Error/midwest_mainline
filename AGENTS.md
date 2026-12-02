@@ -16,6 +16,10 @@ Single-context: one root `CONTEXT.md` + `docs/adr/`. See `docs/agents/domain.md`
 
 What's implemented, in progress, and next (in order) is in `docs/beps.md`. Keep it current when you implement one.
 
+### GUI lint
+
+After a change under `gui/`, run `pnpm lint` there and fix every error. ESLint checks the code, and `@shadcn/lint` checks that classes and styles keep to the design system; the rules, and the reason for each one that departs from a default, are in `gui/eslint.config.js`. `gui/eslint-suppressions.json` lists the findings that were there when the linter was added. Do not add to it: fix the code, or change a rule for a reason that holds everywhere. When you fix a listed finding, run `pnpm exec eslint . --prune-suppressions`.
+
 ## Branches and commit messages
 
 Loosely the Linux mailing list's conventions, adapted. The key words MUST, SHOULD and MAY are as in RFC 2119. SHOULD means there is a default and you need a reason to leave it; where another shape reads better for a particular change, use it.

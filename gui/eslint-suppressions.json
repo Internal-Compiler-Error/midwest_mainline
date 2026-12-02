@@ -1,0 +1,75 @@
+{
+  "src/App.svelte": {
+    "shadcn/no-restyle": {
+      "count": 1
+    }
+  },
+  "src/lib/AddDialog.svelte": {
+    "shadcn/no-arbitrary-values": {
+      "count": 2
+    },
+    "shadcn/no-restyle": {
+      "count": 1
+    }
+  },
+  "src/lib/Console.svelte": {
+    "shadcn/no-arbitrary-values": {
+      "count": 1
+    }
+  },
+  "src/lib/DataTable.svelte": {
+    "shadcn/no-inline-styles": {
+      "count": 7
+    },
+    "shadcn/no-restyle": {
+      "count": 5
+    },
+    "shadcn/require-static-classes": {
+      "count": 1
+    }
+  },
+  "src/lib/Insights.svelte": {
+    "shadcn/no-arbitrary-values": {
+      "count": 3
+    },
+    "shadcn/no-raw-colors": {
+      "count": 6
+    },
+    "shadcn/no-restyle": {
+      "count": 3
+    }
+  },
+  "src/lib/Panes.svelte": {
+    "shadcn/no-inline-styles": {
+      "count": 1
+    },
+    "shadcn/no-restyle": {
+      "count": 3
+    }
+  },
+  "src/lib/ProgressBar.svelte": {
+    "shadcn/no-restyle": {
+      "count": 4
+    }
+  },
+  "src/lib/Reach.svelte": {
+    "shadcn/no-restyle": {
+      "count": 1
+    }
+  },
+  "src/lib/SettingsDialog.svelte": {
+    "shadcn/no-restyle": {
+      "count": 7
+    }
+  },
+  "src/lib/TorrentList.svelte": {
+    "shadcn/no-inline-styles": {
+      "count": 1
+    }
+  },
+  "src/lib/TrackerTable.svelte": {
+    "shadcn/no-restyle": {
+      "count": 3
+    }
+  }
+}
