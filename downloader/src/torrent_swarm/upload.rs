@@ -186,7 +186,7 @@ impl TorrentSwarm {
     }
 
     /// BEP 52: hashes at or above the piece layer come from the layers we have; below it,
-    /// from the data of pieces we've verified, read on the blocking pool (`answer_from_data`).
+    /// from the data of pieces we've verified, read on the disk threads (`answer_from_data`).
     /// A hybrid whose halves disagree answers nothing: its v2 hashes aren't to be trusted.
     pub(super) fn answer_hash_request(&mut self, idx: usize, req: HashRequest) {
         let reply = match layers::pieces_for(&self.torrent, &req) {
@@ -209,7 +209,7 @@ impl TorrentSwarm {
                 Answer::Queued => return,
                 Answer::Build(build) => {
                     let events = self.events_tx.clone();
-                    tokio::task::spawn_blocking(move || {
+                    self.shared.disk.spawn(move || {
                         let answers = build();
                         if let Some(events) = events.upgrade() {
                             let _ = events.blocking_send(SwarmEvent::HashTreeBuilt(answers));
@@ -307,7 +307,7 @@ impl TorrentSwarm {
         let storage = self.storage.clone();
         let events = self.events_tx.clone();
         let to = peer.remote_addr;
-        tokio::task::spawn_blocking(move || {
+        self.shared.disk.spawn(move || {
             let block = storage
                 .read_block(request.index, request.begin, request.length)
                 .map(|data| Piece {
@@ -326,12 +326,12 @@ impl TorrentSwarm {
     }
 
     /// Answers a hash request below the piece layer from `pieces`' data, read and hashed on the
-    /// blocking pool; the answer (or a reject, if the data didn't hash right) comes back as
+    /// disk threads; the answer (or a reject, if the data didn't hash right) comes back as
     /// `HashesRead`.
     pub(super) fn answer_from_data(&mut self, to: SocketAddr, req: HashRequest, pieces: std::ops::Range<u32>) {
         self.uploads.hash_reads += 1;
         let (torrent, storage, events) = (self.torrent.clone(), self.storage.clone(), self.events_tx.clone());
-        tokio::task::spawn_blocking(move || {
+        self.shared.disk.spawn(move || {
             let answer = layers::answer_from_data(&torrent, &req, |piece| {
                 debug_assert!(pieces.contains(&piece));
                 storage.read_piece(piece).ok()

@@ -62,6 +62,7 @@ pub struct BtClient {
     external: ExternalAddress,
     /// bytes waiting in memory to be written, of every torrent
     unwritten: Arc<std::sync::atomic::AtomicUsize>,
+    disk: crate::disk_pool::DiskPool,
     /// bytes read off disk for peers and not yet on a socket, of every torrent
     unsent: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -150,6 +151,7 @@ impl BtClient {
             external: ExternalAddress::default(),
             unwritten: Arc::default(),
             unsent: Arc::default(),
+            disk: Default::default(),
         };
         if hidden {
             return client;
@@ -359,6 +361,7 @@ impl BtClient {
             external: self.external.clone(),
             unwritten: self.unwritten.clone(),
             unsent: self.unsent.clone(),
+            disk: self.disk.clone(),
             shutdown: self.shutdown.clone(),
         };
         let handle = TorrentSwarm::spawn(torrent.clone(), storage, verified, shared);
