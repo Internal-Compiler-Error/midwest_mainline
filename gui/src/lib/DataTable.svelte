@@ -210,24 +210,25 @@
     return [...placed, ...rows.filter((row) => !placedKeys.has(rowKey(row)))]
   })
 
-  /// A long table draws only the rows in view, and a few either side: hundreds of live rows
-  /// are hundreds of things to lay out and update at every poll, most of them out of sight.
-  /// The rest are room kept above and below, a row's height each (the rows of a table are
-  /// all one height). A short table is drawn whole, as a table is.
-  const WINDOWED_FROM = 80
+  /// A table draws only the rows in view, and a few either side: live rows are things to lay
+  /// out and update at every poll, and in a table that doesn't fit most are out of sight. The
+  /// rest are room kept above and below, a row's height each (the rows of a table are all one
+  /// height). There's no size a table has to be for this: one that fits has all its rows in
+  /// view, and a row out of sight costs what one in sight does, its rates rolling and its
+  /// line redrawn every second. With 79 peers sorted by a rate, all drawn, the page's thread
+  /// was busy half the time and held frames for 150 ms; with the rows in view drawn, a tenth.
   const OVERSCAN = 12
-  let windowed = $derived(shown.length > WINDOWED_FROM)
   /// the rows drawn, as places in `shown`: from the first, up to and not including the second
   let span = $state<[number, number]>([0, 3 * OVERSCAN])
   let rowHeight = $state(33)
-  let first = $derived(windowed ? Math.min(span[0], Math.max(0, shown.length - 1)) : 0)
-  let last = $derived(windowed ? Math.min(span[1], shown.length) : shown.length)
-  let drawnRows = $derived(windowed ? shown.slice(first, last) : shown)
+  let first = $derived(Math.min(span[0], Math.max(0, shown.length - 1)))
+  let last = $derived(Math.min(span[1], shown.length))
+  let drawnRows = $derived(shown.slice(first, last))
   /// the boxes that scroll or clip the table, found once
   let clips: HTMLElement[] | undefined
   /// Works out which rows are in view, from where the table's body is in what clips it.
   function look() {
-    if (!body || !windowed) return
+    if (!body) return
     const row = body.querySelector<HTMLElement>('tr[data-key]')?.getBoundingClientRect().height
     if (row && Math.abs(row - rowHeight) > 0.5) rowHeight = row
     if (!clips) {
@@ -249,16 +250,15 @@
     from = Math.max(0, from)
     to = Math.min(count, Math.max(to, from + 1))
     const now = untrack(() => span)
-    if (now[0] !== from || now[1] !== to) span = [from, to]
+    if (now[0] === from && now[1] === to) return
+    span = [from, to]
   }
   $effect(() => {
-    if (!windowed) return
     // the rows changing (a poll, a sort) is also when the table may have moved or grown
     shown
     look()
   })
   $effect(() => {
-    if (!windowed) return
     let due = 0
     const soon = () => (due ||= requestAnimationFrame(() => ((due = 0), look())))
     // scrolls don't bubble; caught on their way down, whichever box it is that scrolls
@@ -279,6 +279,15 @@
 
   /// set while the rows of another `of` come in, which is no time for a row to fade or glide
   let swapping = false
+  /// Whether every row is drawn. In a table that's drawn in part rows come and go as it's
+  /// scrolled and as a sort brings others into view, which are no events to mark, and a fade
+  /// for each is the page laid out once a row.
+  let whole = true
+  // a variable and not something derived: it's read as rows leave, in the middle of the
+  // update that takes them, and what's derived worked out there left the rows stale
+  $effect.pre(() => {
+    whole = first === 0 && last === shown.length
+  })
   let shownOf = untrack(() => whose)
   $effect.pre(() => {
     if (whose === shownOf) return
@@ -288,7 +297,7 @@
     void tick().then(() => requestAnimationFrame(() => (swapping = false)))
   })
   /// how long a row's move takes just now, of the `full` it would
-  const paced = (full: number) => (windowed || swapping ? 0 : full)
+  const paced = (full: number) => (!whole || swapping ? 0 : full)
   /// A row fading in or out, when it's to take any time at all: a fade reads the row's style
   /// to know where it starts from, and a table's worth of rows each read between being put
   /// in the page is the page laid out once a row.
@@ -384,7 +393,7 @@
     if (to === at) return
     onrow?.(shown[to])
     // a row out of view isn't drawn until it's asked for
-    if (windowed && (to < first || to >= last)) span = [Math.max(0, to - OVERSCAN), Math.min(shown.length, to + OVERSCAN)]
+    if (to < first || to >= last) span = [Math.max(0, to - OVERSCAN), Math.min(shown.length, to + OVERSCAN)]
     const key = rowKey(shown[to])
     void tick().then(() => [...(body?.rows ?? [])].find((row) => row.dataset.key === key)?.focus())
   }
@@ -647,7 +656,7 @@
          them glide to where that leaves them, as they do when the order changes: a
          swarm's peers come and go all the time, and a table that jumps at each is hard
          to read. A plain `tr`, which is what a transition can be put on. -->
-    <!-- In a windowed table rows come and go as it's scrolled, which is no event to mark. -->
+    <!-- Only in a table drawn whole (`whole`). -->
     <tr
       data-slot="table-row"
       data-key={rowKey(row)}
