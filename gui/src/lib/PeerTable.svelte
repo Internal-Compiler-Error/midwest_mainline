@@ -60,7 +60,7 @@
         <span class="inline-flex items-center gap-1.5" title={countries.name(code)}>
           {#if countries.flag(code)}
             <!-- the hairline keeps a flag with a white edge from running into a light page -->
-            <img src={countries.flag(code)} alt="" class="h-3 w-4 shrink-0 rounded-[2px] object-cover ring-1 ring-foreground/15" />
+            <img src={countries.flag(code)} alt="" class="h-3 w-4 shrink-0 rounded-xs object-cover ring-1 ring-foreground/15" />
           {/if}
           <span class="uppercase">{code}</span>
         </span>

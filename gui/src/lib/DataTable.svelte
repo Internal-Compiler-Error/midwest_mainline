@@ -175,8 +175,8 @@
   /// whenever anything it's worked out from changes, which may be every poll
   let whose = $derived(of)
   $effect(() => {
-    clock.tick
-    whose
+    void clock.tick
+    void whose
     // the columns that show, as they stand from the left
     const by = columns.filter((c) => sorts[c.key]).map((c) => ({ value: c.value, flip: sorts[c.key] === 'descending' ? -1 : 1 }))
     const current = untrack(() => rows)
@@ -255,7 +255,7 @@
   }
   $effect(() => {
     // the rows changing (a poll, a sort) is also when the table may have moved or grown
-    shown
+    void shown
     look()
   })
   $effect(() => {
@@ -485,7 +485,7 @@
   /// where the table's body was when its rows were last measured for a glide
   let bodyWas: DOMRect | undefined
   $effect.pre(() => {
-    shown
+    void shown
     bodyWas = body?.getBoundingClientRect()
   })
   /// A row glides to its new place among the rows, and only that: Svelte measures every row

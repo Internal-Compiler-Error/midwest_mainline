@@ -276,7 +276,7 @@
       aria-valuenow={Math.floor(share * 100)}
       data-had
     >
-      <span class={['absolute inset-y-0 left-0 transition-[width] duration-[280ms] ease-settle motion-reduce:transition-none', share === 1 ? 'bg-success/25' : 'bg-primary/25']} style="width: {(share * 100).toFixed(1)}%"></span>
+      <span class={['absolute inset-y-0 left-0 transition-[width] duration-280 ease-settle motion-reduce:transition-none', share === 1 ? 'bg-success/25' : 'bg-primary/25']} style="width: {(share * 100).toFixed(1)}%"></span>
       <span class={['relative px-1', share === 1 ? 'text-foreground' : 'text-muted-foreground']}>{Math.floor(share * 100)}%</span>
     </span>
   {/if}

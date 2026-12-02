@@ -136,11 +136,11 @@
   /// a new object at every poll
   let shown = $derived(torrent.id)
   $effect.pre(() => {
-    shown
+    void shown
     for (const asked of [files, priorities, sequential, edgesFirst, superSeed]) asked.forget()
   })
   $effect(() => {
-    shown
+    void shown
     const top = untrack(() => root)
     for (const box of [top?.parentElement, ...(top?.querySelectorAll('*') ?? [])]) if (box?.scrollTop) box.scrollTop = 0
   })

@@ -65,7 +65,7 @@
   /// anything it's worked out from changes, which for a torrent is every poll
   let whose = $derived(of)
   $effect.pre(() => {
-    whose
+    void whose
     clearTimeout(clearing)
     ;[url, note] = ['', null]
   })
