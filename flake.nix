@@ -203,5 +203,37 @@
           dht_node = workspaceBinary "dht_node";
         }
       );
+
+      # `nix develop`: what the app is built with (the toolchain, Node and pnpm, the libraries
+      # it links) and what working on it wants beside that.
+      devShells = forEachSystem (
+        pkgs:
+        let
+          inherit (pkgs.stdenv.hostPlatform) isLinux system;
+          inherit (self.packages.${system}) baikor;
+        in
+        {
+          default = (crane.mkLib pkgs).devShell (
+            {
+              inputsFrom = [ baikor ];
+              packages = [ pkgs.rust-analyzer ];
+              # As the packages are built, and for their reason: .cargo/config.toml links with
+              # /usr/bin/mold, which is there on some machines and not in here. A `target`
+              # built outside the shell is built again inside it, and the other way round.
+              inherit (baikor) RUSTFLAGS;
+            }
+            // lib.optionalAttrs isLinux {
+              inherit (baikor) CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER;
+              # What the wrapper gives the installed app, for one run from `target`: the tray
+              # icon's library, opened by name, and the window's TLS and settings.
+              LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.libayatana-appindicator ];
+              GIO_EXTRA_MODULES = "${pkgs.glib-networking}/lib/gio/modules";
+              shellHook = ''
+                export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+              '';
+            }
+          );
+        }
+      );
     };
 }
