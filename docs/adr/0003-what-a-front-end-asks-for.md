@@ -170,7 +170,16 @@ the animation of each roll ends cancelled and off its timeline.
 - **The peers of the shown torrent come whole.** 500 peers are 133 kB a poll for that one
   torrent. A page of them, or changes only, when swarms of thousands show it up.
 - **Svelte's `Spring` leak isn't reported upstream.**
-- **No test runs the page in WebKit.** The page tests and the budget are Chrome's, and the
-  two faults above were out of their sight until the tests were made to imitate them. A run
-  of the budget in WebKitGTK (the built page and the fake backend in MiniBrowser, the web
-  process's size read from `/proc`) would see the next one of the kind.
+- **One test runs the page in WebKit, and only in WebKitGTK.** `pnpm test:webkit`
+  (`gui/ui-tests/webkit`, 2026-12-03) opens the built page and the fake backend in
+  WebKitGTK's MiniBrowser with a busy download played in the page and its peers scrolled,
+  and reads the web process's size from `/proc` for eight minutes. It fails when the page
+  stops answering for 15 seconds or its process grows more than 10 MB a minute after the
+  third minute. On the page as it is: level, 308 MB at the third minute and 319 MB at the
+  eighth. With the table's fix taken out it fails 20 seconds in, the page silent; with the
+  animations kept, at the eighth minute, on 53 MB a minute (451 MB to 688 MB). CI runs it
+  as a job of its own on a display made by `xvfb-run`, where the process is larger for
+  being drawn without a graphics card and as level: 560 MB to 571 MB, measured in an Ubuntu
+  24.04 container with WebKitGTK 2.52. The other page tests and the Chrome budget are still
+  Chrome's. Nothing runs the page in WKWebView, which is the app's window on macOS: the
+  end-to-end tests there drive the app, and hold it to no budget.

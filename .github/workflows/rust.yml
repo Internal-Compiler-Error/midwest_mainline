@@ -55,6 +55,35 @@ jobs:
     - name: Run tests
       run: cargo test --workspace
 
+  # The page in WebKitGTK, which is what the app's window is on Linux, held to a budget for
+  # eight minutes (gui/ui-tests/webkit). A job of its own, so that nothing waits for it. The
+  # browser it opens the page in, MiniBrowser, comes with the library; the window is drawn on
+  # a display that xvfb-run makes.
+  webkit:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: gui
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: System packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb
+    - uses: pnpm/action-setup@v6
+      with:
+        version: 11
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 26
+        cache: pnpm
+        cache-dependency-path: gui/pnpm-lock.yaml
+    - run: pnpm install --frozen-lockfile
+    - name: Page budget in WebKitGTK
+      run: pnpm test:webkit
+
   # The app itself, driven through its window (gui/e2e). On macOS: it's where the app is
   # developed, and its webview is the one the tests have been run against.
   e2e:
