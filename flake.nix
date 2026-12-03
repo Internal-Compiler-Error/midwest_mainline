@@ -146,7 +146,7 @@
                 fetcherVersion = 5;
                 # Changes whenever gui/pnpm-lock.yaml does: a build with the old hash fails and
                 # prints the new one.
-                hash = "sha256-ayFKMAj0ygSHXPM38SjWZZkPyPEqMAJPkgRgQAfdsHs=";
+                hash = "sha256-SaMsvOJYHMhJY9uPtMMxQY7RT+q2BCqXbwZ19RYLZN0=";
               };
 
               nativeBuildInputs =
