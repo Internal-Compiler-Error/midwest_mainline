@@ -96,6 +96,54 @@ two-frame animation on an element that stays, which measured the same as not ani
 (23.0% and 22.8%); as Svelte transitions, each a new element, the thread was busy 31% of
 the time by the clock against 13% with no animation (a noisier measure, on a loaded machine).
 
+**Two faults that only WebKit shows (2026-12-02).** The app's window is WebKit (WebKitGTK on
+Linux, WKWebView on macOS), and everything above but the process sizes was measured in
+Chrome, where the page tests run. Scrolling the peers of a busy torrent grew the app's web
+process without end and froze the machine once it was short of memory; Chrome stayed flat
+through the same session. Both causes were found by opening the built page, with the page
+tests' fake backend put in before it, in WebKitGTK's own MiniBrowser, and reading the web
+process's `/proc/<pid>/smaps_rollup`.
+
+- *A table that couldn't settle on its rows.* A table took the height of the first row it drew
+  for the height of every row, in an effect that ran again whenever that height changed. A
+  row's box takes in half of the line between it and the next row, so the row under the room
+  kept above the drawn rows, which has no line, is shorter: half a pixel in Chrome, up to a
+  whole one in WebKit, which was past the half pixel the table let pass. With one height the
+  table drew from one row, measured it, and took the other height; with that it drew from
+  another row, measured it, and took the first height back, all inside one update that never
+  returned to the browser. With 500 peers the page stopped answering five seconds into a
+  scroll and the process grew 1.8 GB a minute; with 120, 35 seconds and 800 MB before Svelte
+  gave up after a thousand rounds (`effect_update_depth_exceeded`), and then again. The
+  height is now the median of the drawn rows' heights, which is the same whichever rows are
+  drawn, and working out the rows in view reads nothing that would run it again (`typical`
+  and `look` in the data table).
+- *Finished animations kept.* WebKit keeps the object of an animation made with
+  `element.animate()` for as long as the page is open, unless the animation is cancelled or
+  taken off its timeline (`WebAnimation::virtualHasPendingActivity`; WebKit bug 329512, open).
+  Cancelling is enough from WebKitGTK 2.54 (WebKit commit 02706b24ebb2) and, by that bug's
+  report, isn't in Safari 27.2; taking it off its timeline is enough in both. A test page
+  that did nothing but animate 200 places a second grew 120 MB a minute, 10 kB an animation,
+  and gave none of it back when collected or when it stopped. Every digit that rolled was
+  one: 33 MB a minute with a screenful of rates changing and nothing scrolled. `Rolling` now
+  cancels each and takes it off its timeline when it's over, as Svelte does with its own.
+
+With both, the session that locked up levels off. Live rates on 500 peers and everything else
+a download moves (its progress and pieces, peers coming and going, the event stream),
+scrolled without a pause for 12 minutes: 311 MB after the first minute and between 301 and
+323 MB from there to the last, 36,716 rows built on the way. With nothing scrolled, level at
+265 MB from the eighth minute. The first minutes of any run are the page filling what it
+keeps (a minute of every rate); a leak is the line that doesn't bend.
+
+Sorting by a rate is what made the second fault worst. In a swarm most peers are idle, and
+the sort brings the ones whose figures move into view: with nine peers in ten idle, the page
+as it was grew 44 MB a minute sorted by Down and 5 MB a minute unsorted. As it is, the same
+sort is level at 240 to 260 MB from the fourth minute to the eleventh.
+
+Chrome can't show either fault as it is: its rows differ by half a pixel at most, and it lets
+go of a finished animation by itself. So the page tests make every tenth row of a long table
+two pixels shorter and scroll through it (the old table locks up there too), and check that
+the animation of each roll ends cancelled and off its timeline.
+
 ## Consequences
 
 - What a poll costs no longer depends on the swarms, only on how many torrents there are and
@@ -122,3 +170,7 @@ the time by the clock against 13% with no animation (a noisier measure, on a loa
 - **The peers of the shown torrent come whole.** 500 peers are 133 kB a poll for that one
   torrent. A page of them, or changes only, when swarms of thousands show it up.
 - **Svelte's `Spring` leak isn't reported upstream.**
+- **No test runs the page in WebKit.** The page tests and the budget are Chrome's, and the
+  two faults above were out of their sight until the tests were made to imitate them. A run
+  of the budget in WebKitGTK (the built page and the fake backend in MiniBrowser, the web
+  process's size read from `/proc`) would see the next one of the kind.
