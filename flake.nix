@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     crane.url = "github:ipetkov/crane";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -11,6 +15,7 @@
       self,
       nixpkgs,
       crane,
+      rust-overlay,
     }:
     let
       inherit (nixpkgs) lib;
@@ -26,6 +31,13 @@
       # nixpkgs' own as it is, since mold doesn't link for macOS and the adapter refuses to.
       stdenvOf =
         pkgs: if pkgs.stdenv.hostPlatform.isLinux then pkgs.stdenvAdapters.useMoldLinker pkgs.stdenv else pkgs.stdenv;
+      # crane with the Rust that rust-toolchain.toml names, which is the one rustup uses
+      # outside of here, and not the one this nixpkgs happens to have.
+      craneOf =
+        pkgs:
+        (crane.mkLib pkgs).overrideToolchain (
+          p: (rust-overlay.lib.mkRustBin { } p).fromRustupToolchainFile ./rust-toolchain.toml
+        );
     in
     {
       packages = forEachSystem (
@@ -33,7 +45,7 @@
         let
           fs = lib.fileset;
           inherit (pkgs.stdenv.hostPlatform) isLinux isDarwin;
-          craneLib = (crane.mkLib pkgs).overrideScope (final: prev: { stdenvSelector = stdenvOf; });
+          craneLib = (craneOf pkgs).overrideScope (final: prev: { stdenvSelector = stdenvOf; });
           version = (lib.importTOML ./Cargo.toml).workspace.package.version;
 
           rustSources = fs.unions [
@@ -223,7 +235,7 @@
           # `inputsFrom` brings a package's inputs and not the environment it was built in, so
           # the shell is made in `stdenvOf` itself, to link with mold as the packages do.
           default =
-            ((crane.mkLib pkgs).devShell.override {
+            ((craneOf pkgs).devShell.override {
               mkShell = pkgs.mkShell.override { stdenv = stdenvOf pkgs; };
             })
             (

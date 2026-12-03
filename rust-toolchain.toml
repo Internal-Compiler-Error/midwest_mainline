@@ -1,0 +1,4 @@
+# The Rust everything is built with: rustup reads this by itself, and so does flake.nix.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
