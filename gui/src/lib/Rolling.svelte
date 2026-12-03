@@ -36,10 +36,26 @@
 
   function roll(node: HTMLElement, place: string) {
     let was = digit(place)
+    /// the animation the place is playing, if it is
+    let playing: Animation | undefined
     /// rests the strip at `to`
     const rest = (to: number) => {
       node.dataset.digit = ''
       node.style.setProperty('--digit', String(to))
+    }
+    /// Lets go of an animation. WebKit keeps one that has finished for as long as the page is
+    /// open, whether or not anything can reach it (WebKit bug 329512): some 10 kB each, and a
+    /// screenful of rates plays a hundred a second. One taken off its timeline it lets go of;
+    /// cancelling is what stops one that's part-way.
+    const drop = (animation: Animation) => {
+      animation.cancel()
+      animation.timeline = null
+      if (playing === animation) playing = undefined
+    }
+    const play = (...how: Parameters<HTMLElement['animate']>) => {
+      if (playing) drop(playing)
+      const animation = (playing = node.animate(...how))
+      animation.onfinish = () => drop(animation)
     }
     if (was !== null) rest(was)
     return {
@@ -51,7 +67,7 @@
           // past 9; where it ends there shows what the strip at rest does
           const steps = (now - was + 10) % 10
           if (MOTION !== 0 && steps > 0)
-            node.animate([{ transform: `translateY(${was * -LINE}%)` }, { transform: `translateY(${(was + steps) * -LINE}%)` }], {
+            play([{ transform: `translateY(${was * -LINE}%)` }, { transform: `translateY(${(was + steps) * -LINE}%)` }], {
               pseudoElement: '::before',
               duration: steps * STEP,
               easing: 'cubic-bezier(0.3, 0, 0.2, 1)',
@@ -61,13 +77,15 @@
           if (now !== null) rest(now)
           else delete node.dataset.digit
           if (MOTION !== 0)
-            node.animate([{ transform: `translateY(${by * 0.45}em)`, opacity: 0 }, { transform: 'none', opacity: 1 }], {
+            play([{ transform: `translateY(${by * 0.45}em)`, opacity: 0 }, { transform: 'none', opacity: 1 }], {
               duration: 220,
               easing: 'cubic-bezier(0.3, 0, 0.2, 1)',
             })
         }
         was = now
       },
+      // a place that goes mid-roll: its row scrolled out of the table
+      destroy: () => playing && drop(playing),
     }
   }
 </script>

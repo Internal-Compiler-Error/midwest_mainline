@@ -92,4 +92,32 @@ describe('a figure that changes', () => {
     }
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
+
+  // WebKit keeps an animation that has played for as long as the page is open, unless it's
+  // off its timeline (WebKit bug 329512). Chrome lets go of one by itself, so what's checked
+  // here is that the page takes each one off.
+  it('lets go of the animation a roll was, once it is over', async () => {
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers: [peer('10.0.0.1:6881', { progress: 0.31 })] })] }))
+    await $(`${PANEL} tbody tr`).waitForDisplayed()
+    await browser.execute(() => {
+      const made: [Animation, Element][] = ((window as unknown as { made: [Animation, Element][] }).made = [])
+      const animate = Element.prototype.animate
+      Element.prototype.animate = function (...how) {
+        const animation = animate.apply(this, how)
+        made.push([animation, this])
+        return animation
+      }
+    })
+    // two digits roll, then a place comes in beside them
+    expect(await changed(0.59, '59%')).toMatchObject({ reads: '59%' })
+    expect(await changed(1, '100%')).toMatchObject({ reads: '100%' })
+    const left = await browser.execute(async () => {
+      await new Promise(requestAnimationFrame)
+      const made = (window as unknown as { made: [Animation, Element][] }).made
+      return made.filter(([, on]) => on.closest('[role="img"]')).map(([animation]) => [animation.playState, animation.timeline === null])
+    })
+    expect(left.length).toBeGreaterThanOrEqual(3)
+    expect(left).toEqual(left.map(() => ['idle', true]))
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
 })
