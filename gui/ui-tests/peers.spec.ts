@@ -161,6 +161,54 @@ describe('the peer table', () => {
     expect(await trouble()).toEqual({ errors: [], unknown: [] })
   })
 
+  // WebKit, which the app's window is on Linux and macOS, gives a few rows of a table up to a
+  // pixel less than the rest, and which rows depends on which are drawn. Chrome, which runs
+  // these tests, keeps its rows within half a pixel of each other, so here every tenth row is
+  // made two pixels shorter.
+  it('settles on the rows in view where a few rows are shorter than the rest', async () => {
+    const addrs = Array.from({ length: 150 }, (_, n) => `10.1.0.${n}:6881`)
+    await open(state({ torrents: [downloading(1, 'a.iso', { peers: addrs.map((addr) => peer(addr)) })] }))
+    await $$(ADDRESSES)[0].waitForDisplayed()
+    const swept = await browser.execute(async (panel) => {
+      document.head.appendChild(document.createElement('style')).textContent = `${panel} tr[data-key$="0:6881"] > td { padding-top: 6px }`
+      const table = document.querySelector(`${panel} table`)!
+      let box = table.parentElement!
+      while (!(box.scrollHeight > box.clientHeight + 50 && getComputedStyle(box).overflowY !== 'visible')) box = box.parentElement!
+      const frame = () => new Promise(requestAnimationFrame)
+      // down the whole table a little at a time, so that every row is the first drawn at
+      // some step; a table that can't settle on its rows holds the page up while it tries,
+      // and the walk never ends
+      for (let to = 0; to < box.scrollHeight - box.clientHeight; to += 20) {
+        box.scrollTop = to
+        await frame()
+        await frame()
+      }
+      box.scrollTop = box.scrollHeight
+      await new Promise((done) => setTimeout(done, 400))
+      let built = 0
+      const builds = new MutationObserver((changes) => {
+        for (const change of changes) for (const node of change.addedNodes) if (node instanceof HTMLElement && node.matches('tr[data-key]')) built++
+      })
+      builds.observe(table, { childList: true, subtree: true })
+      // several polls go by
+      await new Promise((done) => setTimeout(done, 1200))
+      builds.disconnect()
+      const rows = [...table.querySelectorAll<HTMLElement>('tbody tr[data-key]')]
+      return {
+        built,
+        drawn: rows.length,
+        last: rows[rows.length - 1]?.dataset.key,
+        heights: new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height * 10))).size,
+      }
+    }, PANEL)
+    // the rows did differ, as they were made to
+    expect(swept.heights).toBeGreaterThan(1)
+    // at rest at the end, with the last row drawn and no row built since it came to rest
+    expect(swept).toMatchObject({ built: 0, last: addrs[149] })
+    expect(swept.drawn).toBeLessThan(80)
+    expect(await trouble()).toEqual({ errors: [], unknown: [] })
+  })
+
   it('puts each flag in a place of its own down the table, and says what it means', async () => {
     const peers = [
       peer('1.1.1.1:1001'), // downloading from it, encrypted

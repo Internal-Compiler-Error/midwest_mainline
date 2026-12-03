@@ -216,11 +216,12 @@
 
   /// A table draws only the rows in view, and a few either side: live rows are things to lay
   /// out and update at every poll, and in a table that doesn't fit most are out of sight. The
-  /// rest are room kept above and below, a row's height each (the rows of a table are all one
-  /// height). There's no size a table has to be for this: one that fits has all its rows in
-  /// view, and a row out of sight costs what one in sight does, its rates rolling and its
-  /// line redrawn every second. With 79 peers sorted by a rate, all drawn, the page's thread
-  /// was busy half the time and held frames for 150 ms; with the rows in view drawn, a tenth.
+  /// rest are room kept above and below, a row's height each (the rows of a table are one
+  /// height to within a pixel: see `typical`). There's no size a table has to be for this: one
+  /// that fits has all its rows in view, and a row out of sight costs what one in sight does,
+  /// its rates rolling and its line redrawn every second. With 79 peers sorted by a rate, all
+  /// drawn, the page's thread was busy half the time and held frames for 150 ms; with the rows
+  /// in view drawn, a tenth.
   const OVERSCAN = 12
   /// the rows drawn, as places in `shown`: from the first, up to and not including the second
   let span = $state<[number, number]>([0, 3 * OVERSCAN])
@@ -230,32 +231,47 @@
   let drawnRows = $derived(shown.slice(first, last))
   /// the boxes that scroll or clip the table, found once
   let clips: HTMLElement[] | undefined
-  /// Works out which rows are in view, from where the table's body is in what clips it.
+  /// What a row's height is, going by the rows drawn: the middle one of their heights, and not
+  /// any one row's. A row's box takes in half of the line between it and the next row, so a
+  /// row beside the room kept above or below, which has no line, is shorter than the rest: by
+  /// half a pixel in Chrome, by up to a whole one in WebKit (the app's window on Linux and
+  /// macOS), where rows only just put in are short for a moment too. Which rows those are
+  /// depends on the height the table goes by; the middle height is the same whichever rows
+  /// are drawn.
+  function typical(): number | undefined {
+    const heights = [...(body?.querySelectorAll('tr[data-key]') ?? [])].map((row) => row.getBoundingClientRect().height).sort((a, b) => a - b)
+    return heights[heights.length >> 1]
+  }
+  /// Works out which rows are in view, from where the table's body is in what clips it. The
+  /// rows changing and the page moving are what run it; nothing it reads here does. What it
+  /// works out changes the layout it measures, so if its own result could run it again, only
+  /// the two coming to agree would stop it.
   function look() {
-    if (!body) return
-    const row = body.querySelector<HTMLElement>('tr[data-key]')?.getBoundingClientRect().height
-    if (row && Math.abs(row - rowHeight) > 0.5) rowHeight = row
-    if (!clips) {
-      clips = []
-      for (let el = body.parentElement; el; el = el.parentElement) if (getComputedStyle(el).overflowY !== 'visible') clips.push(el)
-    }
-    let [top, bottom] = [0, window.innerHeight]
-    for (const el of clips) {
-      const box = el.getBoundingClientRect()
-      ;[top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)]
-    }
-    const start = body.getBoundingClientRect().top
-    const count = untrack(() => shown.length)
-    // out of sight altogether (a tab not showing, a panel scrolled away): a few rows, to have
-    // a height to go by
-    let from = Math.floor((top - start) / rowHeight) - OVERSCAN
-    let to = Math.ceil((bottom - start) / rowHeight) + OVERSCAN
-    if (bottom <= top || to <= 0 || from >= count) [from, to] = [Math.max(0, Math.min(from, count - OVERSCAN)), Math.max(0, Math.min(from, count - OVERSCAN)) + OVERSCAN]
-    from = Math.max(0, from)
-    to = Math.min(count, Math.max(to, from + 1))
-    const now = untrack(() => span)
-    if (now[0] === from && now[1] === to) return
-    span = [from, to]
+    untrack(() => {
+      if (!body) return
+      const row = typical()
+      if (row && Math.abs(row - rowHeight) > 0.5) rowHeight = row
+      if (!clips) {
+        clips = []
+        for (let el = body.parentElement; el; el = el.parentElement) if (getComputedStyle(el).overflowY !== 'visible') clips.push(el)
+      }
+      let [top, bottom] = [0, window.innerHeight]
+      for (const el of clips) {
+        const box = el.getBoundingClientRect()
+        ;[top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)]
+      }
+      const start = body.getBoundingClientRect().top
+      const count = shown.length
+      // out of sight altogether (a tab not showing, a panel scrolled away): a few rows, to have
+      // a height to go by
+      let from = Math.floor((top - start) / rowHeight) - OVERSCAN
+      let to = Math.ceil((bottom - start) / rowHeight) + OVERSCAN
+      if (bottom <= top || to <= 0 || from >= count) [from, to] = [Math.max(0, Math.min(from, count - OVERSCAN)), Math.max(0, Math.min(from, count - OVERSCAN)) + OVERSCAN]
+      from = Math.max(0, from)
+      to = Math.min(count, Math.max(to, from + 1))
+      if (span[0] === from && span[1] === to) return
+      span = [from, to]
+    })
   }
   $effect(() => {
     // the rows changing (a poll, a sort) is also when the table may have moved or grown
