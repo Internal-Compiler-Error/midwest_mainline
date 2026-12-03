@@ -20,6 +20,12 @@
         "aarch64-darwin"
       ];
       forEachSystem = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # The build environment of the packages and of the shell. On Linux it's nixpkgs' own
+      # with mold for its linker (`useMoldLinker`: the compiler is given `-fuse-ld=mold` at
+      # every link, and a mold that knows where the store's libraries are). On macOS it's
+      # nixpkgs' own as it is, since mold doesn't link for macOS and the adapter refuses to.
+      stdenvOf =
+        pkgs: if pkgs.stdenv.hostPlatform.isLinux then pkgs.stdenvAdapters.useMoldLinker pkgs.stdenv else pkgs.stdenv;
     in
     {
       packages = forEachSystem (
@@ -27,7 +33,7 @@
         let
           fs = lib.fileset;
           inherit (pkgs.stdenv.hostPlatform) isLinux isDarwin;
-          craneLib = crane.mkLib pkgs;
+          craneLib = (crane.mkLib pkgs).overrideScope (final: prev: { stdenvSelector = stdenvOf; });
           version = (lib.importTOML ./Cargo.toml).workspace.package.version;
 
           rustSources = fs.unions [
@@ -50,9 +56,10 @@
             strictDeps = true;
             # The tests want the network, and CI runs them.
             doCheck = false;
-            # .cargo/config.toml links with clang and /usr/bin/mold on x86_64 Linux, neither of
-            # which is here. RUSTFLAGS replaces every rustflags in it, and the linker is put
-            # back to the build environment's own.
+            # .cargo/config.toml links with clang and the mold at /usr/bin on x86_64 Linux,
+            # neither of which is here. RUSTFLAGS replaces every rustflags in it, and the
+            # linker cargo calls is put back to the build environment's own compiler. That
+            # compiler links with mold too, by `stdenvOf` above and not by a flag here.
             env = {
               RUSTFLAGS = "--cfg tokio_unstable";
             }
@@ -213,13 +220,20 @@
           inherit (self.packages.${system}) baikor;
         in
         {
-          default = (crane.mkLib pkgs).devShell (
+          # `inputsFrom` brings a package's inputs and not the environment it was built in, so
+          # the shell is made in `stdenvOf` itself, to link with mold as the packages do.
+          default =
+            ((crane.mkLib pkgs).devShell.override {
+              mkShell = pkgs.mkShell.override { stdenv = stdenvOf pkgs; };
+            })
+            (
             {
               inputsFrom = [ baikor ];
               packages = [ pkgs.rust-analyzer ];
-              # As the packages are built, and for their reason: .cargo/config.toml links with
-              # /usr/bin/mold, which is there on some machines and not in here. A `target`
-              # built outside the shell is built again inside it, and the other way round.
+              # The flags the packages are built with, and for their reason: .cargo/config.toml
+              # names the mold at /usr/bin, which is there on some machines and not in here.
+              # The flags differ from that file's, so a `target` built outside the shell is
+              # built again inside it, and the other way round.
               inherit (baikor) RUSTFLAGS;
             }
             // lib.optionalAttrs isLinux {
