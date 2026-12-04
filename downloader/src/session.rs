@@ -5759,6 +5759,9 @@ mod test {
     /// the torrent seeding from where it was, and says so.
     #[test]
     fn a_move_that_fails_part_way_leaves_the_torrent_where_it_was() {
+        if !crate::test_support::file_modes_bind_us() {
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
         let dir = scratch("move-fails");
         let (root, elsewhere) = (dir.join("downloads"), dir.join("elsewhere"));

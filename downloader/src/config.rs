@@ -810,6 +810,9 @@ mod test {
     /// save leaves it be.
     #[test]
     fn an_unreadable_file_is_kept() {
+        if !crate::test_support::file_modes_bind_us() {
+            return;
+        }
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("downloader-settings-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

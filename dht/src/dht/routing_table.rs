@@ -948,6 +948,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_tables_of_the_two_families_are_separate() {
+        if !crate::test_support::ipv6_loopback() {
+            return;
+        }
         let pool = memory_pool();
         let v4 = test_routing_table_in(NodeId([0x00; 20]), (Ipv4Addr::LOCALHOST, 0).into(), pool.clone()).await;
         let v6 = test_routing_table_in(NodeId([0x00; 20]), (Ipv6Addr::LOCALHOST, 0).into(), pool).await;

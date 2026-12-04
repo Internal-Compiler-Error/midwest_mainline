@@ -344,6 +344,11 @@ mod test {
     /// refused; and a connected peer the list grows to cover is dropped from the peer list.
     #[tokio::test]
     async fn a_blocked_peer_is_neither_dialled_nor_accepted() {
+        // the address that isn't blocked is IPv6 loopback: on macOS 127.0.0.1 is the only
+        // IPv4 one there is
+        if !crate::test_support::ipv6_loopback() {
+            return;
+        }
         use crate::blocklist::{Blocklist, parse};
         use std::net::{IpAddr, Ipv6Addr};
         let (mut swarm, handle, path) = swarm("blocklist");

@@ -25,6 +25,16 @@ pub(crate) fn memory_pool() -> Pool<ConnectionManager<SqliteConnection>> {
     pool
 }
 
+/// Whether this host has IPv6 on loopback. A container without IPv6 has none, and tests
+/// that need it return early there rather than fail on their first bind.
+pub(crate) fn ipv6_loopback() -> bool {
+    let works = std::net::UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_ok();
+    if !works {
+        eprintln!("skipped: this host has no IPv6 on loopback");
+    }
+    works
+}
+
 /// A running node on loopback, with its own database in `dir`; stops when dropped
 pub(crate) struct Node {
     pub session: Arc<DhtSession>,
